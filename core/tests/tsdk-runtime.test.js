@@ -18,11 +18,12 @@ const {
     resolveTsdkHostProfile,
 } = require('../dist/utils/tsdk-runtime');
 
-// 2026-11-16 随上游 tsdk.wasm / tsdk-wx.wasm 一起更新的向量：
+// 2026-11-28 随官方 QQEX 展开目录的 tsdk.wasm v3.9.0.1795769483 更新。
 // 仅证明本仓库内置包与常量自洽且输出稳定；“与官方包逐字节一致”仍需按
 // core/docs/tsdk-update-runbook.md 用官方 miniapp 源码重新审计。
+// 旧包 v3.9.0.1794737607 的向量为 344e0d77...b4fb71ea1342aadacdd3b8（已随版本更替失效）。
 const EXPECTED_QQ_CREDENTIAL_BYTES = Buffer.from(
-    "344e0d774812caf143fabc83bfe2fef9f863b450d5ee978e5c7b50dfa10f02df7b677d833d0744259b62be263f169ebde2ee3ac19686b134aca37df27e2e55426a271eeac76ef3c642ea50ebe3396a5960febe610d5228cc5f8aa2b4fb71ea1342aadacdd3b8",
+    "344e0d774812caf143fabc83bfe2fef9f863b450d5ee978e5c7b50dfa10f02df7b677d833dc7432527b6a9a3a283ebe7f23da5067254eb4b2565b2cf031e7aa1d956ed5d83d0731639205f9fa6184ff771b9a4087f7a3441277363bd5d2a21a8bbb2b8a0d3b8",
     "hex",
 );
 
@@ -56,7 +57,7 @@ test('bundled TSDK matches the pinned build constants', () => {
     const wasmPath = path.join(__dirname, '..', 'src', 'utils', 'tsdk.wasm');
     const hash = crypto.createHash('sha256').update(fs.readFileSync(wasmPath)).digest('hex');
 
-    assert.equal(TSDK_VERSION, 'v3.9.0.1794737607');
+    assert.equal(TSDK_VERSION, 'v3.9.0.1795769483');
     assert.equal(hash, TSDK_SHA256);
 });
 

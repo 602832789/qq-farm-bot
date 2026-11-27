@@ -70,10 +70,10 @@ test('heartbeat request body reproduces the official capture byte for byte', asy
 });
 
 test('default client version has a release timestamp', () => {
-    // 2026-11-25 按 muyuewang/qq-farm-bot-li 的实机抓包对齐：QQ 与微信两端统一 1.17.1.10。
-    // 旧基线（QQ 1.17.0.3 / 微信 1.17.0.6）已过期，连上去会被回「Code 或版本不符」。
-    assert.equal(DEFAULT_CLIENT_VERSION, '1.17.1.10_20261117');
-    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1795596035361);
+    // 2026-11-28 官方实机抓包（3 条握手全 platform=qq）QQ 升到 1.17.1.13；微信无新抓包，保持 1.17.1.10。
+    // 旧基线（QQ 1.17.0.3 / 微信 1.17.0.6 / 两端 1.17.1.10）已过期，连上去会被回「Code 或版本不符」。
+    assert.equal(DEFAULT_CLIENT_VERSION, '1.17.1.13_20261117');
+    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1795802139428);
     assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.17.1.10_20261117');
 });
 

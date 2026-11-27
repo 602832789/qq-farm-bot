@@ -10,8 +10,11 @@ const { CONFIG } = require('../config/config');
 const { ensureDataDir, getResourcePath } = require('../config/runtime-paths');
 const { log, logWarn } = require('./utils');
 
-const TSDK_VERSION = 'v3.9.0.1794737607';
-const TSDK_SHA256 = 'ab6eb0f0ee86ce8984b0c37a481ff51e7722961ff0b50a9f91e2fa9ff351ce74';
+// 2026-11-28 按官方 QQEX 展开目录（1112386029_3_bc5ac224...，与 1.17.1.13 抓包同批）更新。
+// 新 wasm v3.9.0.1795769483：imports/exports/数据段与旧版逐项兼容，解密常量 1871261153 未变，
+// inspect:tsdk 静态检查 imports/exports/dataSegments 全为 true。旧默认 ab6eb0f0 保留在版本化文件可回退。
+const TSDK_VERSION = 'v3.9.0.1795769483';
+const TSDK_SHA256 = '55dc21884da148879baeb60e06d7bf8b22d5dcb48fb27ef8157533f031230afd';
 const TSDK_BUILDS = Object.freeze({
     qq: { file: 'tsdk.wasm', version: TSDK_VERSION, sha256: TSDK_SHA256 },
     wx: { file: 'tsdk-wx.wasm', version: 'v3.9.0.1794837963', sha256: 'd14a4f5d59c8a27128019dbad25fe3cd3d5243dfc389eb9bcbb345efb1cebc9a' },

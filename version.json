@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 33,
-  "build": 300,
-  "version": "3.39.33",
-  "updatedAt": "2026-11-27T17:17:47.571Z",
+  "patch": 35,
+  "build": 301,
+  "version": "3.39.35",
+  "updatedAt": "2026-11-27T18:34:19.475Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.35",
+      "build": 301,
+      "date": "2026-11-28",
+      "summary": "跟进官方 1.17.1.13 客户端与 TSDK v3.9.0.1795769483",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.33",
       "build": 300,
