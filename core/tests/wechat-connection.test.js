@@ -17,8 +17,8 @@ test('QQ and WeChat versions can be configured independently', () => {
     try {
         CONFIG.clientVersion = '';
         CONFIG.wxClientVersion = '';
-        // 2026-11-28 起 QQ 按抓包升到 1.17.1.13，微信无新抓包仍 1.17.1.10；逐平台断言「取的是自己那一个常量」。
-        assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.17.1.10_20261117');
+        // 2026-11-28 起两端统一 1.17.1.13（用户确认微信客户端同版本）；仍逐平台断言「取的是自己那一个常量」。
+        assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.17.1.13_20261117');
         assert.equal(DEFAULT_CLIENT_VERSION, '1.17.1.13_20261117');
         for (const platform of ['qq', 'wx', 'wechat']) {
             CONFIG.platform = platform;

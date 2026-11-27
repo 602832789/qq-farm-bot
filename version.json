@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 35,
-  "build": 301,
-  "version": "3.39.35",
-  "updatedAt": "2026-11-27T18:34:19.475Z",
+  "patch": 36,
+  "build": 302,
+  "version": "3.39.36",
+  "updatedAt": "2026-11-27T18:58:07.337Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.36",
+      "build": 302,
+      "date": "2026-11-28",
+      "summary": "微信端客户端版本对齐 1.17.1.13_20261117（与 QQ 端统一）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.35",
       "build": 301,

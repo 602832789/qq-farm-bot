@@ -53,14 +53,14 @@ interface RuntimeConfig extends SystemConfig {
 
 // clientVersion 由 CONFIG.clientVersion 动态获取，不写死在预设中
 // 2026-11-28 按官方客户端实机抓包（3 条 wss 握手全是 ver=1.17.1.13_20261117&platform=qq）
-// 把 QQ 端升到 1.17.1.13；同批官方 QQEX 展开包的 tsdk.wasm 也升到 v3.9.0.1795769483。
-// 微信端本次没有新抓包，保持 1.17.1.10 不动——无证据的升级会被码 400「Code 或版本不符」拒连。
+// QQ 与微信两端统一升到 1.17.1.13_20261117（用户确认微信客户端与 QQ 一致）；
+// 同批官方 QQEX 展开包的 tsdk.wasm 升到 v3.9.0.1795769483。
 // 11-25 的 1.17.1.10 是上一轮两端统一基线（更早的 QQ 1.17.0.3 / 微信 1.17.0.6 已废弃）。
 // 已保存的旧版本号不用手动改：resolveClientVersion 只认 updatedAt 更大的值，会自动回落新默认。
 const DEFAULT_CLIENT_VERSION = '1.17.1.13_20261117';
 const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1795802139428;
-const DEFAULT_WX_CLIENT_VERSION = '1.17.1.10_20261117';
-const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1795596035361;
+const DEFAULT_WX_CLIENT_VERSION = '1.17.1.13_20261117';
+const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1795802139428;
 const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 
 function resolveClientVersion(savedVersion: unknown, savedUpdatedAt: unknown, platform = 'qq'): { clientVersion: string; clientVersionUpdatedAt: number } {
