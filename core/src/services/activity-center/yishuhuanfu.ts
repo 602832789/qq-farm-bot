@@ -66,26 +66,10 @@ const AUTO_BALANCE_STALE_MAX_MS = 60 * 60 * 1000;
 
 /** 好友比价结果缓存时间：cmd 92 是实时行情，短缓存只为防连点刷屏。 */
 const FRIEND_SCAN_TTL_MS = 3 * 60 * 1000;
-// 候选池现在是「本账号好友 + 面板其它账号好友」，上限 200；超出时按轮换窗口扫。
-// 窗口默认 60 = 界面上「每轮比价的好友数」的默认值，一轮扫完 60 家大约 15~25 秒。
+// 候选池现在是「本账号好友 + 面板其它账号好友」，上限放宽到 200；超出时按轮换窗口扫。
 const FRIEND_SCAN_DEFAULT_LIMIT = 60;
 const FRIEND_SCAN_MAX_LIMIT = 200;
-/**
- * 并发与节奏：cmd 92 是只读查询，但**前台请求不受流量保险丝约束**
- * （request-governor 只拦自动任务），所以一口气把几百个候选全丢出去时，
- * 网关会把连接判成异常流量直接掐掉 —— 表现就是「一点比价就掉线」。
- * 这里自己限速：每批 2 个、批间隔 250ms，稳态约 3 次/秒，和正常自动化同量级。
- */
-const FRIEND_SCAN_CONCURRENCY = 2;
-const FRIEND_SCAN_BATCH_DELAY_MS = 250;
-/**
- * 单轮时间预算：超过就收工返回已完成的部分。
- *
- * 60 家铺子按「并发 2 + 批间隔 250ms」跑，一批约 RTT+250ms，30 批在 15~25 秒量级，
- * 所以预算给到 30 秒才够把窗口扫完；前端请求超时同步放宽到 40 秒。
- * 预算只是兜底：网络慢到扫不完时，剩下的候选留在 pendingCount 里下一轮继续。
- */
-const FRIEND_SCAN_TIME_BUDGET_MS = 30 * 1000;
+const FRIEND_SCAN_CONCURRENCY = 4;
 
 /**
  * 兑换目录（cmd 97）只下发序号与价格，商品由客户端静态配置按序号映射。
@@ -136,16 +120,8 @@ function createYishuHuanfuActivityService(deps: any) {
     let seedClaimedDateKey = '';
     let sharedDateKey = '';
     let friendScanCache: { at: number; data: any } | null = null;
-    // 好友报价累积池：gid -> 铺子行情。每轮扫描把新扫到的按 gid 合并进来，
-    // 本轮没扫到 / 查询失败的好友保留上一轮价格，避免「重新比价」把已有价格整批覆盖丢失。
-    // 池归属到当前账号（ownGid），切号后自动清空，防止 A 号好友价格串到 B 号。
-    let friendQuotePool = new Map<string, any>();
-    let friendQuotePoolOwner = '';
-    // 轮换游标：单轮只扫一个窗口，下一次点「重新比价」从上一个窗口的末尾接着扫，
-    // 这样多轮下来整个候选池都能覆盖到，又不会一次打满网关。
-    let friendScanCursor = 0;
-    // 正在跑的那一轮扫描（连点 / 超时重试都合并到它上面，不并发打 cmd 92）。
-    let friendScanInFlight: Promise<any> | null = null;
+    // 候选池（本账号好友 + 面板其它账号好友）超过单轮上限时的轮换游标。
+    let friendScanRotation = 0;
     // 背包读取失败时保留原因，随快照一起下发，前端可以显示“余额未知”的具体理由。
     let lastBalanceError = '';
     // 前端轮询很密，同一个超时错误 5 分钟内只记一条，避免把日志刷爆后反而看不到别的信息。
@@ -255,38 +231,21 @@ function createYishuHuanfuActivityService(deps: any) {
     }
 
     /**
-     * 扫描窗口：每轮只扫 `limit` 个候选，其余留给下一次点「重新比价」，
-     * 靠 cursor 轮转把整个候选池走一遍。自家铺子永远排在最前面（不占额度、必须先有数）。
-     *
-     * 为什么不再「一次扫全池」：cmd 92 是前台请求，不受流量保险丝约束，
-     * 候选池动辄两三百个（本号好友 + 面板其它账号好友），并发打满是网关掐连接的典型触发条件。
-     * 现在改成「少量多轮」，已扫到的价格会累积在池子里，界面上只增不减。
-     *
-     * 返回 { window, pending }，pending 是本轮没轮到、等下一轮继续的候选数。
+     * 候选池超过本轮上限时的轮换窗口：自己的铺子永远在内，其余按扫描轮次前后滚动，
+     * 几轮下来能把整个候选池覆盖一遍，不会被「永远只扫前 N 个」卡住。
      */
-    function takeScanWindow(targets: any[], limit: number, hasOwn: boolean): { window: any[]; pending: number } {
-        const raw = Number(limit);
-        const max = Math.max(1, Math.min(
-            Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : FRIEND_SCAN_DEFAULT_LIMIT,
-            FRIEND_SCAN_MAX_LIMIT,
-        ));
-        if (targets.length <= max) {
-            friendScanCursor = 0;
-            return { window: targets.slice(), pending: 0 };
-        }
-        const head = hasOwn ? targets.slice(0, 1) : [];
-        const rest = hasOwn ? targets.slice(1) : targets.slice();
-        const slots = Math.max(0, max - head.length);
-        if (rest.length <= slots) {
-            friendScanCursor = 0;
-            return { window: [...head, ...rest], pending: 0 };
-        }
-        if (friendScanCursor >= rest.length) friendScanCursor = 0;
-        const picked: any[] = [];
-        for (let index = 0; index < slots; index += 1)
-            picked.push(rest[(friendScanCursor + index) % rest.length]);
-        friendScanCursor = (friendScanCursor + picked.length) % rest.length;
-        return { window: [...head, ...picked], pending: targets.length - head.length - picked.length };
+    function takeScanWindow(targets: any[], limit: number, hasOwn: boolean): any[] {
+        if (targets.length <= limit) return targets;
+        const ownEntry = hasOwn ? targets[0] : null;
+        const others = hasOwn ? targets.slice(1) : targets.slice();
+        const capacity = Math.max(1, limit - (ownEntry ? 1 : 0));
+        if (others.length <= capacity) return ownEntry ? [ownEntry, ...others] : others;
+        const start = friendScanRotation % others.length;
+        const window: any[] = [];
+        for (let offset = 0; offset < capacity; offset += 1)
+            window.push(others[(start + offset) % others.length]);
+        friendScanRotation = (start + capacity) % others.length;
+        return ownEntry ? [ownEntry, ...window] : window;
     }
 
     async function operateYshf(requestType: any, payload: any): Promise<any> {
@@ -699,7 +658,7 @@ function createYishuHuanfuActivityService(deps: any) {
      * 好友列表来自 FriendService/GetAll。单个好友查失败不中断整轮扫描，
      * 失败项单独计数返回，避免一个失联账号拖垮整张比价表。
      */
-    async function performYishuHuanfuFriendScan(options: any = {}) {
+    async function scanYishuHuanfuFriendShops(options: any = {}) {
         const limitRaw = Number(options?.limit);
         const limit = Number.isFinite(limitRaw) && limitRaw > 0
             ? Math.min(Math.floor(limitRaw), FRIEND_SCAN_MAX_LIMIT)
@@ -768,33 +727,13 @@ function createYishuHuanfuActivityService(deps: any) {
                 panelAccount: entry.accountName,
             });
         }
-        // 每轮只扫一个窗口：候选池再大也不会一次全丢出去（那正是网关掐连接的原因）。
-        // 没覆盖到的候选数通过 pendingCount 回给前端，前端据此自动续扫。
-        const scanWindow = takeScanWindow(targets, limit, !!own);
-        const slice = scanWindow.window;
+        const slice = takeScanWindow(targets, limit, !!own);
 
-        // 切号后旧账号的累积价格不再适用，整池丢弃（轮换游标一起归零）。
-        const poolOwnerKey = own || '';
-        if (friendQuotePoolOwner !== poolOwnerKey) {
-            friendQuotePool = new Map<string, any>();
-            friendQuotePoolOwner = poolOwnerKey;
-            friendScanCursor = 0;
-        }
-
-        const scannedNow: any[] = [];
-        // 本轮真正发过 cmd 92 的 gid：查询失败的不算「还没比过」，否则前端会为了
-        // 一个永远失败的好友一直续扫。
-        const attemptedGids = new Set<string>();
+        const shops: any[] = [];
         let failed = 0;
         let failureMessage = '';
-        const scanStartedAt = Date.now();
         for (let start = 0; start < slice.length; start += FRIEND_SCAN_CONCURRENCY) {
-            // 时间预算到了就收工：本轮已查到的照常入池，剩下的什么都不记，
-            // 不把前端的 HTTP 超时（15 秒）耗满，也不让一次点击长时间占着连接。
-            if (start > 0 && Date.now() - scanStartedAt > FRIEND_SCAN_TIME_BUDGET_MS)
-                break;
             const batch = slice.slice(start, start + FRIEND_SCAN_CONCURRENCY);
-            for (const entry of batch) attemptedGids.add(String(entry.gid));
             const settled = await Promise.allSettled(batch.map(entry => fetchShopQuote(entry.gid)));
             settled.forEach((result, index) => {
                 const entry = batch[index];
@@ -804,7 +743,7 @@ function createYishuHuanfuActivityService(deps: any) {
                     return;
                 }
                 const quotedOwner = result.value.shop;
-                const shop = {
+                shops.push({
                     ...entry,
                     // 其它账号好友在这里没有本地名字：cmd 92 回包自带铺主昵称 / 头像 / 等级，
                     // 用它补齐，界面上就不用只显示一串 GID。
@@ -820,25 +759,11 @@ function createYishuHuanfuActivityService(deps: any) {
                     canSell: result.value.canSell,
                     // 自家铺子不占好友额度：界面显示「不限」，也只能靠 can_sell 判断能不能卖。
                     unlimited: result.value.own === true,
-                    quotedAt: now,
-                };
-                scannedNow.push(shop);
-                // 按 gid 合并进累积池：本轮查到的覆盖同 gid 旧值；本轮没查到 / 查失败的好友
-                // 保留上一轮价格，整体列表只增不减（直到卖薯成功或切号清空）。
-                friendQuotePool.set(shop.gid, shop);
+                });
             });
-            // 批间隔：给网关留出喘息时间。后台任务有流量保险丝兜着，前台请求没有，
-            // 所以这里的 250ms 是「不把连接打崩」的硬性节奏，不要为了快而调小。
-            if (start + FRIEND_SCAN_CONCURRENCY < slice.length)
-                await new Promise(resolve => setTimeout(resolve, FRIEND_SCAN_BATCH_DELAY_MS));
         }
 
-        // 不做「本轮没返回就删掉」的清理：好友列表每次返回可能有波动，
-        // 删掉会让上一轮扫到的价格又被覆盖丢失。价格池只增不减，
-        // 只在切号 / 卖薯成功时清空（见下方 sellYishuHuanfuSweetPotato）。
-
         // 按游戏界面显示的成交价（基础价 + 加成）排序，而不是只比基础价。
-        const shops = Array.from(friendQuotePool.values());
         shops.sort((left, right) => {
             const priceDiff = BigInt(right.totalPrice) - BigInt(left.totalPrice);
             if (priceDiff !== 0n) return priceDiff > 0n ? 1 : -1;
@@ -846,67 +771,30 @@ function createYishuHuanfuActivityService(deps: any) {
             return quotaDiff === 0n ? 0 : quotaDiff > 0n ? 1 : -1;
         });
 
-        const heldOver = Math.max(0, shops.length - scannedNow.length);
-        // pendingCount = 候选池里既没有报价、这一轮也没查过的 gid 数（本轮排队没轮到的
-        // + 时间预算之外剩下的）。前端看到 >0 就自动再扫一轮，<=0 说明覆盖完了。
-        const quotedGids = new Set(shops.map((entry: any) => String(entry.gid)));
-        const pendingCount = targets.filter(entry => !quotedGids.has(String(entry.gid)) && !attemptedGids.has(String(entry.gid))).length;
         const data = {
             shops,
             best: shops[0] || null,
             ownShop: shops.find(entry => entry.own) || null,
-            // scanned = 本轮实际查了几个铺子；shops.length 是累积后的总数。
-            scanned: scannedNow.length,
+            scanned: slice.length,
             failed,
-            heldOver,
             // 候选池 = 本账号好友 + 面板里其它账号的已知好友（去重后）。
             friendCount: targets.length - (own ? 1 : 0),
             panelFriendCount: panelCount,
             candidateCount: targets.length - (own ? 1 : 0),
-            // 还没比过价的候选数（前端 >0 就自动续扫下一窗口）；nextCursor 供排查用。
-            pendingCount,
-            nextCursor: friendScanCursor,
-            // 本轮窗口大小（不是候选池总数，池子大小见 candidateCount）。
-            limit: slice.length,
+            // 候选池超过本轮上限时按轮换窗口扫，这里告诉界面还有多少没轮到。
+            pendingCount: Math.max(0, targets.length - (own ? 1 : 0) - slice.filter(entry => !entry.own).length),
+            limit,
             friendListError,
             message: shops.length === 0
                 ? (friendListError || '没有可查询的铺子')
-                : `已扫描 ${shops.length} 个铺子${heldOver ? `（其中 ${heldOver} 个沿用上次报价）` : ''}`
-                    + `${panelCount ? `（含其它账号好友 ${panelCount} 个）` : ''}，`
-                    + `最高收购价 ${shops[0].totalPrice}`
-                    + `${pendingCount ? `；还有 ${pendingCount} 个候选，再点一次「重新比价」继续（轮换扫描，避免一次打满网关）` : ''}`,
+                : `已扫描 ${shops.length} 个铺子${panelCount ? `（含其它账号好友 ${panelCount} 个）` : ''}，`
+                    + `最高收购价 ${shops[0].totalPrice}`,
             errorMessage: failureMessage,
             cached: false,
             scannedAt: now,
         };
         friendScanCache = { at: now, data };
         return data;
-    }
-
-    /**
-     * 好友比价的对外入口：同一时刻只允许一轮扫描在跑。
-     *
-     * 为什么需要这层：前端 15 秒超时会把请求 abort，但后端那轮扫描不会因此停下，
-     * 用户看到「扫描失败」会马上再点一次 —— 于是 2 份、3 份 cmd 92 并发打到网关，
-     * 这正是「一扫描就掉线」的直接成因。这里把并发请求合并到同一轮结果上。
-     */
-    async function scanYishuHuanfuFriendShops(options: any = {}) {
-        if (friendScanInFlight) {
-            try {
-                return await friendScanInFlight;
-            }
-            catch {
-                // 上一轮自己失败了：不把旧错误甩给这次，继续往下重新扫。
-            }
-        }
-        const run = performYishuHuanfuFriendScan(options);
-        friendScanInFlight = run;
-        try {
-            return await run;
-        }
-        finally {
-            if (friendScanInFlight === run) friendScanInFlight = null;
-        }
     }
 
     /**
@@ -981,8 +869,6 @@ function createYishuHuanfuActivityService(deps: any) {
             const result = reply?.yshf_sell;
             // 成交会改变目标铺子的剩余额度与自己的福气币，比价缓存必须失效。
             friendScanCache = null;
-            // 成交 / 分享会改变价格，累积池里的旧报价一并作废，下轮全量重扫。
-            friendQuotePool = new Map<string, any>();
             const isOwn = targetGid === own;
             const soldCount = result ? int64String(result.count) : count;
             const price = result ? int64String(result.price) : '0';
@@ -1181,8 +1067,6 @@ function createYishuHuanfuActivityService(deps: any) {
             sharedDateKey = getSystemDateKey();
             // 分享暴击会抬高本人铺子收购价，比价里的自己那行要跟着变。
             friendScanCache = null;
-            // 成交 / 分享会改变价格，累积池里的旧报价一并作废，下轮全量重扫。
-            friendQuotePool = new Map<string, any>();
 
             // cmd 98 只是“活动内的分享动作”，官方客户端还会走一次
             // ShareService.CheckCanShare → ReportShare{field_1:28, field_4:2017}，

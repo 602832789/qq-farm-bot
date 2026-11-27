@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 32,
-  "build": 299,
-  "version": "3.39.32",
-  "updatedAt": "2026-11-27T15:19:49.642Z",
+  "patch": 33,
+  "build": 300,
+  "version": "3.39.33",
+  "updatedAt": "2026-11-27T17:17:47.571Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.33",
+      "build": 300,
+      "date": "2026-11-28",
+      "summary": "对照上游修复以薯换福好友报价扫描失败（「已扫描 1 个铺子，20 个查询失败」）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.32",
       "build": 299,

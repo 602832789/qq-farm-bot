@@ -109,8 +109,6 @@ function createHarness(options = {}) {
             }
             if (method === 'Operate') {
                 const cmd = readRequestCmd(Buffer.from(body));
-                // 让用例能模拟「一轮扫描还没跑完就又被点了一次」。
-                if (options.operateDelayMs) await new Promise(resolve => setTimeout(resolve, options.operateDelayMs));
                 // 模拟服务端业务拒绝（比如 1034177 今日种子已领取）。
                 const thrown = options.operateThrows ? options.operateThrows(cmd) : null;
                 if (thrown) throw thrown;
@@ -738,7 +736,7 @@ test('yishuhuanfu commission stays unclaimable when nobody sold into the shop', 
     assert.equal(snapshot.commission.claimable, false);
 });
 
-test('yishuhuanfu scan pools every panel account, dedupes and rotates the candidate window', async () => {
+test('yishuhuanfu scan pools friends from every panel account, dedupes and rotates the window', async () => {
     const quotes = {
         1220537209: { price: '100', quota: '8000', name: '自己' },
         900001: { price: '210', quota: '3000', name: '本号好友' },
@@ -757,94 +755,28 @@ test('yishuhuanfu scan pools every panel account, dedupes and rotates the candid
             { gid: '910003', accountName: 'B号' },
         ],
     });
-    // limit: 2 表示「本轮只扫 2 个」：自家铺子 + 轮换窗口里的 1 个好友。
-    // 一次扫全池会把几百个 cmd 92 全丢给网关，前台请求又没有流量保险丝兜着，
-    // 直接表现就是「一点比价就掉线」，所以必须分批轮换。
-    const first = await harness.service.scanYishuHuanfuFriendShops({ force: true, limit: 2 });
-    assert.equal(first.panelFriendCount, 3);
-    assert.equal(first.friendCount, 4);
-    assert.equal(first.scanned, 2, '本轮只扫自家 + 1 个好友');
-    assert.equal(first.pendingCount, 3, '其余候选留给下一轮');
-    assert.equal(first.limit, 2, 'limit 返回本轮窗口大小');
+    // 上限 4：自己 + 3 个候选，候选池 4 个好友里有一个要等下一轮。
+    const result = await harness.service.scanYishuHuanfuFriendShops({ force: true, limit: 4 });
+    assert.equal(result.panelFriendCount, 3);
+    assert.equal(result.friendCount, 4);
+    assert.equal(result.scanned, 4);
+    assert.equal(result.pendingCount, 1);
+    assert.equal(result.limit, 4);
 
-    // 同一轮之内不能把同一个 GID 查两次（面板好友与本号好友重叠时尤其容易重复）。
-    const firstRoundQueries = harness.operateRequest()
+    const queried = harness.operateRequest()
         .map(entry => String(types.YshfShopQueryRequest.decode(Buffer.from(entry.body)).params?.shop_gid));
-    assert.equal(firstRoundQueries.length, 2, 'limit 2 → 本轮只发 2 条 cmd 92');
-    assert.equal(new Set(firstRoundQueries).size, firstRoundQueries.length, '同一轮内不能重复查同一个 GID');
+    assert.equal(new Set(queried).size, queried.length, '重复 GID 不能查两次');
 
-    const seen = new Set(first.shops.map(shop => shop.gid));
-    let round = first;
-    for (let index = 0; index < 4 && round.pendingCount > 0; index += 1) {
-        round = await harness.service.scanYishuHuanfuFriendShops({ force: true, limit: 2 });
-        for (const shop of round.shops) seen.add(shop.gid);
-    }
-    // 轮换若干轮之后，整个候选池都能覆盖到，且价格累积不丢。
-    assert.deepEqual(seen, new Set(Object.keys(quotes).map(String)), '轮换能把全部候选扫完');
-    assert.equal(round.pendingCount, 0, '全部候选都有报价后 pendingCount 归零');
-
-    const panelRows = round.shops.filter(entry => entry.via === 'panel');
+    const panelRows = result.shops.filter(entry => entry.via === 'panel');
     assert.ok(panelRows.length >= 1);
     // 面板好友没有本地备注，界面上用 cmd 92 回包的铺主昵称补齐。
     assert.ok(panelRows.every(entry => entry.name && entry.name !== entry.gid));
     assert.ok(panelRows.every(entry => entry.panelAccount === 'A号' || entry.panelAccount === 'B号'));
-    assert.equal(round.shops.find(entry => entry.gid === '900001').via, 'friend');
-    assert.equal(round.shops.find(entry => entry.gid === '1220537209').via, 'own');
-});
+    assert.equal(result.shops.find(entry => entry.gid === '900001').via, 'friend');
+    assert.equal(result.shops.find(entry => entry.gid === '1220537209').via, 'own');
 
-test('yishuhuanfu scan coalesces concurrent clicks into a single sweep', async () => {
-    const harness = createHarness({
-        // 每个 cmd 92 慢 20ms：保证第二次点击时上一轮确实还在跑。
-        operateDelayMs: 20,
-        shopQuotes: {
-            1220537209: { price: '100', quota: '8000', name: '自己' },
-            900001: { price: '210', quota: '3000', name: '好友甲' },
-            900002: { price: '150', quota: '3000', name: '好友乙' },
-        },
-        getAllFriends: async () => ({ game_friends: [{ gid: '900001' }, { gid: '900002' }] }),
-    });
-    const [first, second] = await Promise.all([
-        harness.service.scanYishuHuanfuFriendShops({ force: true }),
-        harness.service.scanYishuHuanfuFriendShops({ force: true }),
-    ]);
-    const queries = harness.operateRequest()
-        .filter(entry => readRequestCmd(Buffer.from(entry.body)) === 92);
-    // 前端 15 秒超时后用户会再点一次：两次请求必须合并到同一轮，
-    // 否则 cmd 92 会成倍并发，网关直接把连接掐掉。
-    assert.equal(queries.length, 3, '并发两次点击只发一轮 cmd 92（自家 + 2 个好友）');
-    assert.equal(first.scanned, second.scanned, '第二次请求复用同一轮结果');
-    assert.equal(second.shops.length, 3);
-});
-
-test('yishuhuanfu scan accumulates quotes across rounds without dropping previously seen friends', async () => {
-    let friendBatch = ['900001'];
-    const quotes = {
-        1220537209: { price: '100', quota: '8000', name: '自己' },
-        900001: { price: '210', quota: '3000', name: '好友甲' },
-        910001: { price: '260', quota: '2000', name: '好友乙' },
-    };
-    const harness = createHarness({
-        shopQuotes: quotes,
-        getAllFriends: async () => ({ game_friends: friendBatch.map(gid => ({ gid, name: quotes[gid].name })) }),
-        getPanelFriendGids: () => [],
-    });
-
-    // 第一轮只有好友甲：自己 + 甲，共 2 个。
-    const first = await harness.service.scanYishuHuanfuFriendShops({ force: true });
-    assert.equal(first.shops.length, 2);
-    assert.deepEqual(new Set(first.shops.map(entry => entry.gid)), new Set(['1220537209', '900001']));
-
-    // 第二轮好友列表换成只有好友乙：甲本轮没扫到，但价格必须在累积池里保留。
-    friendBatch = ['910001'];
-    const second = await harness.service.scanYishuHuanfuFriendShops({ force: true });
-    const gids = new Set(second.shops.map(entry => entry.gid));
-    assert.ok(gids.has('900001'), '上一轮的好友甲不能被本轮覆盖丢失');
-    assert.ok(gids.has('910001'), '本轮新好友乙要进池');
-    assert.ok(gids.has('1220537209'), '自家铺子仍在');
-    assert.equal(second.shops.length, 3, '累积池只增不减');
-    assert.equal(second.heldOver, 1, '有 1 个沿用上次报价');
-
-    // 第三轮仍是空好友列表：累积池里的三家价格继续保持，不会被越清越少。
-    const third = await harness.service.scanYishuHuanfuFriendShops({ force: true });
-    assert.equal(third.shops.length, 3, '连续空列表也不清空已获取的好友价格');
+    // 下一轮从游标接着扫：上一轮没轮到的 GID 必须出现，且自己的铺子仍在。
+    const next = await harness.service.scanYishuHuanfuFriendShops({ force: true, limit: 4 });
+    const allGids = new Set([...result.shops, ...next.shops].map(entry => entry.gid));
+    assert.equal(allGids.size, 5, '两轮轮换应覆盖自己 + 4 个候选好友');
 });

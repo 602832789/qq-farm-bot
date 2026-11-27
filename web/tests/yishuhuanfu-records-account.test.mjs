@@ -131,14 +131,13 @@ test('switching accounts clears the friend shop ranking too', async () => {
   assert.deepEqual(store.yishuHuanfuFriendShops.map(entry => entry.gid), ['900002'])
 })
 
-// 比价扫描「一次一窗口 + 自动续扫」的硬性契约：
-// 1. 请求必须带 limit 与更长的 timeout（后端单轮 30 秒预算，全局 15 秒会提前 abort）；
-// 2. pendingCount > 0 时要接着扫下一窗口，直到覆盖完或达到轮数上限（2 轮）。
-test('friend scan requests a window with its own timeout and keeps sweeping while pending', async () => {
+// 好友比价恢复成「单次请求」：一次点击只发一个 HTTP 请求，由后端一次性扫完候选池。
+// 之前的前端续扫（limit + 40s 超时 + pendingCount 多轮）会让同一轮 cmd 92 被重复触发，
+// 是「一点比价就掉线 / 大量查询失败」的直接诱因，必须锁死不再回潮。
+test('friend scan issues exactly one request without limit or extended timeout', async () => {
   const calls = []
   api.get = async (_url, config) => {
     calls.push(config)
-    const round = calls.length
     return {
       data: {
         ok: true,
@@ -146,8 +145,7 @@ test('friend scan requests a window with its own timeout and keeps sweeping whil
           shops: [{ gid: '900001', name: '阿甲', price: '99', bonus: '66', quota: '8000', canSell: true }],
           scanned: 1,
           failed: 0,
-          // 第一轮还有 2 个候选没比过；第二轮覆盖完。
-          pendingCount: round === 1 ? 2 : 0,
+          pendingCount: 99, // 即便后端还有候选待扫，前端也不再自行续扫
         },
       },
     }
@@ -155,21 +153,30 @@ test('friend scan requests a window with its own timeout and keeps sweeping whil
   const store = freshStore()
 
   assert.equal(await store.scanYishuHuanfuFriendShops('A', true), true)
-  assert.equal(calls.length, 2, 'pendingCount > 0 要自动再扫一轮')
-  assert.equal(calls[0].params.limit, 60, '一轮窗口默认 60 家')
-  assert.equal(calls[0].timeout >= 40000, true, '比价请求要覆盖后端 30 秒扫描预算，不能沿用全局 15 秒')
-  assert.equal(calls[1].params.force, 1, '续扫要绕过 3 分钟缓存')
+  assert.equal(calls.length, 1, '一次点击只发一个请求，绝不自动续扫')
+  assert.equal(calls[0].params.limit, undefined, '不再自建窗口 limit，交给后端候选池')
+  assert.equal(calls[0].timeout, undefined, '不再自定义 40s 超时，沿用全局配置')
+  assert.equal(calls[0].params.force, 1, '手动刷新仍要绕过 3 分钟缓存')
   assert.equal(store.yishuHuanfuFriendShopsLoading, false, '扫完要把 loading 还原')
 })
 
-test('friend scan stops at the round cap even when pending never clears', async () => {
-  let requests = 0
-  api.get = async () => {
-    requests += 1
-    return { data: { ok: true, data: { shops: [], scanned: 0, failed: 0, pendingCount: 99 } } }
-  }
+// 有查询失败时，把后端 errorMessage（第一个真实失败原因）透出到提示里，
+// 而不是只显示「N 个查询失败」让用户看不到是掉线/限额/回包不匹配。
+test('friend scan surfaces the backend failure reason when queries fail', async () => {
+  api.get = async () => ({
+    data: {
+      ok: true,
+      data: {
+        shops: [{ gid: '900001', name: '阿甲', price: '99', bonus: '66', quota: '8000', canSell: true }],
+        scanned: 1,
+        failed: 20,
+        errorMessage: '连接未打开：Operate',
+      },
+    },
+  })
   const store = freshStore()
-  await store.scanYishuHuanfuFriendShops('A', true)
-  // 上限 2 轮：一轮 60 家已经够久，失败/查不到的候选不能让界面无限转圈。
-  assert.equal(requests, 2)
+
+  assert.equal(await store.scanYishuHuanfuFriendShops('A', true), true)
+  assert.match(store.yishuHuanfuFriendScanNote, /20 个查询失败/)
+  assert.match(store.yishuHuanfuFriendScanNote, /连接未打开：Operate/, '真实失败原因必须显示出来')
 })
