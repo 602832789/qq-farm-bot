@@ -129,7 +129,10 @@ test('v3.23.3 / .5 / .6 / .7 的关键修复仍在，没有被后续改动冲掉
     assert.match(read('src/services/stats.ts'), /const dateKey: string = currentDateKey \|\| getTodayKey\(\)/);
     assert.match(read('src/services/account-runtime-state.ts'), /onlyFrom/);
     assert.match(read('src/services/wx-keepalive.ts'), /function cancelPendingRelogin/);
-    assert.match(read('src/core/worker.ts'), /workerScheduler\.has\('activity_automation_interval'\)/);
+    // 活动调度改成按活动拆开的生命周期管理器后，这条锁改成等价的幂等保证：
+    // 已注册的任务不重建（保存设置不会把周期清零），心跳也不重复注册。
+    assert.match(read('src/core/worker.ts'), /startActivitySchedulerSupervisor\(workerScheduler\)/);
+    assert.match(read('src/services/activity-scheduler-registry.ts'), /if \(!schedulerHas\(scheduler, HEARTBEAT_TASK\)\)/);
     assert.match(read('src/services/preflight-stats.ts'), /\.corrupt-/);
     assert.match(read('src/services/account-visibility.ts'), /wxCanRecover/);
     assert.match(plugin(), /'getOpenAuth'/);

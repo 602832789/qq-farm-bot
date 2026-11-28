@@ -712,35 +712,72 @@ function stopMysteryShopTimer(): void {
     workerScheduler.clear('mystery_shop_after_save');
 }
 
-/** 活动自动化：与农场主循环同进程，按 automation 开关逐项执行活动领取。 */
+/**
+ * 活动调度器管理器入口（活动级调度 + 结束销毁 / 恢复重建）。
+ *
+ * 以前这里直接 startActivityAutomation 建一条 5 分钟大循环，所有活动共用一次预算；
+ * 现在交给 activity-scheduler-registry 按活动拆成独立任务，并负责：
+ * - 活动结束 / 下架：销毁该活动的调度任务与运行态；
+ * - 活动恢复 / 新周期：自动重建；
+ * - 60 秒盘查 + activitiesChanged 即时盘查。
+ *
+ * 幂等：内部按调度器实际任务名去重，保存设置不会把周期清零。
+ */
 function startActivityAutomationTimer(): void {
     if (!loginReady) return;
-    // 开启状态每轮由 getAutomationSnapshot() 现读，所以配置下发时无需重建；
-    // 而重建会把 5 分钟周期清零——面板上频繁保存设置时，活动自动化会被无限推后。
-    // 保存后立即生效由 scheduleActivityAutomationAfterSave 的 2 秒补跑负责。
-    if (workerScheduler.has('activity_automation_interval')) return;
-    const { startActivityAutomation } = require('../services/activity-automation');
-    startActivityAutomation(workerScheduler);
+    const { startActivitySchedulerSupervisor } = require('../services/activity-scheduler-registry');
+    startActivitySchedulerSupervisor(workerScheduler);
 }
 
 // ==================== 牧歌初启自动化（BUGDey 版） ====================
 // BUGDey 同款：独立 5 分钟定时器 + 世代守卫 + 指纹去重 + guard/beforeWrite 护栏；
 // 不走 activity-automation 的窗口闸门——牧歌窗口完全以服务端回包（state.active）为准。
+//
+// 调度生命周期由 activity-scheduler-registry 统一管理（kind='dedicated'）：
+// 牧歌与「活动奖励巡检」是两条互不相干的调度，牧歌结束/报错不会影响奖励巡检，反之亦然；
+// 牧歌活动窗口结束或下架时，注册表会把这条专属调度销毁，恢复或换期时自动重建。
 
 let mugeAutomationRunning = false;
 /** 跨 tick（含重连）共享的指纹去重集合：activityId + 起止时间 + 动作 + 已达成条目。 */
 const mugeSubmitted = new Set<string>();
+/** 牧歌活动窗口 ID（与 activity-gameplay-registry 的 muge 适配器保持一致）。 */
+const MUGE_ACTIVITY_IDS = ['2026111700', '2026111702', '2026111703', '2026111704', '2026111705'];
 
 function stopMugeAutomationTimer(): void {
+    const { unregisterActivityScheduler } = require('../services/activity-scheduler-registry');
+    unregisterActivityScheduler('muge');
+    // 兼容历史任务名：老版本直接注册的 muge_automation。
     workerScheduler.clear('muge_automation');
     mugeAutomationRunning = false;
 }
 
 function startMugeAutomationTimer(): void {
-    stopMugeAutomationTimer();
-    workerScheduler.setIntervalTask('muge_automation', 5 * 60 * 1000, () => {
-        void tickMugeAutomation().catch(() => null);
-    }, { preventOverlap: true });
+    const { AUTO_ACTIONS } = require('../services/muge-automation');
+    const {
+        registerActivityScheduler,
+        reconcileActivitySchedulers,
+    } = require('../services/activity-scheduler-registry');
+
+    registerActivityScheduler({
+        key: 'muge',
+        label: '牧歌初启',
+        kind: 'dedicated',
+        intervalMs: 5 * 60 * 1000,
+        activityIds: MUGE_ACTIVITY_IDS,
+        enabled: () => {
+            const automation = getAutomation() || {};
+            return Object.keys(AUTO_ACTIONS).some((key: string) => automation[key] === true);
+        },
+        isReady: () => loginReady,
+        run: () => tickMugeAutomation(),
+        dispose: () => {
+            // 销毁时清掉「正在跑」标记与去重指纹：新一期从干净状态开始。
+            mugeAutomationRunning = false;
+            mugeSubmitted.clear();
+        },
+    });
+    // 只盘查这一条专属调度：reward 巡检的任务已在 supervisor 启动时建好，不重建。
+    reconcileActivitySchedulers(workerScheduler, 'muge_register');
 }
 
 async function tickMugeAutomation(): Promise<void> {
@@ -1347,6 +1384,11 @@ function quiesceBot(reason: string): void {
         // 种植引擎尚未加载时无需复位
     }
     workerScheduler.clearAll();
+    // 活动调度器管理器还要清掉内存状态（各活动的 running/retired 记录与运行态），
+    // 否则重登后旧账号的「已销毁」判定会被带进新会话。
+    try {
+        require('../services/activity-scheduler-registry').stopActivitySchedulerSupervisor();
+    } catch {}
     detachRuntimeListeners();
     cleanup(reason);
     syncStatus(true);
@@ -1831,7 +1873,12 @@ async function handleApiCall(msg: any): Promise<void> {
                     result = await require('../services/commerce').purchaseMysteryOffer(args[0], 'manual');
                     break;
                 case 'getSchedulers':
-                    result = getSchedulerRegistrySnapshot();
+                    result = {
+                        ...getSchedulerRegistrySnapshot(),
+                        // 活动级调度（每个活动一条任务）：面板/排障时能看到
+                        // 哪个活动在跑、哪个已因结束/下架被销毁、销毁原因是什么。
+                        activitySchedulers: require('../services/activity-scheduler-registry').getActivitySchedulerSnapshot(),
+                    };
                     break;
                 default:
                     error = 'Unknown method';

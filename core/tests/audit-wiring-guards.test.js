@@ -84,13 +84,19 @@ test('面板状态归一化收敛负数与 Infinity', () => {
     assert.match(source, /Number\.isFinite\(n\) && n >= 0 \? n : 0/);
 });
 
-test('保存设置不会把活动自动化 / 神秘商人的巡检周期清零', () => {
+test('保存设置不会把活动调度 / 神秘商人的巡检周期清零', () => {
     const worker = read('src/core/worker.ts');
+    const registry = read('src/services/activity-scheduler-registry.ts');
 
+    // 活动调度已按活动拆开：worker 只调 supervisor，幂等由注册表负责。
     const activityStart = worker.slice(worker.indexOf('function startActivityAutomationTimer('));
     const activityBody = activityStart.slice(0, activityStart.indexOf('\n}\n'));
-    assert.match(activityBody, /if \(workerScheduler\.has\('activity_automation_interval'\)\) return;/,
-        '已注册就不要重建：setIntervalTask 会先 clear 再注册，等于每次保存都把 5 分钟推后一轮');
+    assert.match(activityBody, /startActivitySchedulerSupervisor\(workerScheduler\)/,
+        '活动调度必须走生命周期管理器，不能再自建一条大循环');
+    assert.match(registry, /if \(!schedulerHas\(scheduler, HEARTBEAT_TASK\)\)/,
+        '盘查心跳已注册就不要重建：setIntervalTask 会先 clear 再注册，等于每次保存都把周期推后');
+    assert.match(registry, /if \(!alive\) \{\s*\n\s*startEntry\(/,
+        '任务已存在时不能重建，否则保存设置会把该活动的 5 分钟周期清零');
 
     const mysteryStart = worker.slice(worker.indexOf('function startMysteryShopTimer('));
     const mysteryBody = mysteryStart.slice(0, mysteryStart.indexOf('\n}\n'));
@@ -101,15 +107,25 @@ test('保存设置不会把活动自动化 / 神秘商人的巡检周期清零',
         '停用分支要在去重之前，否则关掉开关定时器还在跑');
 });
 
-test('停机 / 切号时活动自动化的主循环定时器也会被清掉', () => {
-    const source = read('src/services/activity-automation.ts');
-    const stopBody = source.slice(source.indexOf('function stopActivityAutomation('));
-    const body = stopBody.slice(0, stopBody.indexOf('\n}\n'));
-    assert.match(body, /workerSchedulerRef\.clear\('activity_automation_interval'\)/,
-        '漏清主循环会让 stop 之后每个周期仍按旧账号的开关跑一轮');
-    assert.match(body, /clearTimeout\(fallbackInitialTimer\)/,
-        '降级通道那条 10 秒首跑的句柄必须能取消');
-    // 注册与清理要成对出现
-    assert.match(source, /setIntervalTask\('activity_automation_interval'/);
-    assert.match(source, /fallbackInitialTimer = initial;/);
+test('停机 / 切号时活动调度任务与盘查心跳都会被清掉', () => {
+    const registry = read('src/services/activity-scheduler-registry.ts');
+    const worker = read('src/core/worker.ts');
+
+    const stopStart = registry.indexOf('function stopActivitySchedulerSupervisor(');
+    assert.ok(stopStart > 0, '找不到 stopActivitySchedulerSupervisor');
+    const stopBody = registry.slice(stopStart, registry.indexOf('\n}\n', stopStart));
+    assert.match(stopBody, /name\.startsWith\(TASK_PREFIX\)\) clearTask\(active, name\)/,
+        '漏清活动调度任务会让停机后每个周期仍按旧账号的开关跑');
+    assert.match(stopBody, /clearTask\(active, HEARTBEAT_TASK\)/,
+        '盘查心跳也要停，否则会继续重建刚被销毁的调度');
+    assert.match(stopBody, /states\.clear\(\)/,
+        '内存状态必须一起清，否则重登会带着旧账号的 retired 判定');
+
+    // 注册与清理成对：心跳有 setIntervalTask 就必须有 clear。
+    assert.match(registry, /scheduler\.setIntervalTask\(HEARTBEAT_TASK/);
+    // 停机流程必须真的调用它。
+    const quiesce = worker.slice(worker.indexOf('function quiesceBot('));
+    const quiesceBody = quiesce.slice(0, quiesce.indexOf('\n}\n'));
+    assert.match(quiesceBody, /stopActivitySchedulerSupervisor\(\)/,
+        'quiesceBot 必须停掉活动调度管理器，否则切号后旧账号的活动还在跑');
 });

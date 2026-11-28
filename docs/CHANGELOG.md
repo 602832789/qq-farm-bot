@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.39.38 | #305 | 2026-11-28 | 活动调度按活动拆分，活动结束/下架自动销毁调度器、恢复/换期自动重建 | — |
 | v3.39.37 | #303 | 2026-11-28 | 修复首页日志首屏不显示、移动端日志不贴底、设置计数标签、推送弹窗与牧场活动页滚动 | — |
 | v3.39.36 | #302 | 2026-11-28 | 微信端客户端版本对齐 1.17.1.13_20261117（与 QQ 端统一） | — |
 | v3.39.35 | #301 | 2026-11-28 | 跟进官方 1.17.1.13 客户端与 TSDK v3.9.0.1795769483 | — |
@@ -288,6 +289,43 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-11-28 · v3.39.38（#305） · 活动调度按活动拆分，活动结束/下架自动销毁调度器、恢复/换期自动重建
+
+老的 `activity-automation` 是一条 5 分钟大循环：30 多个操作共享一次 24 次预算，排在后面的奶茶 / 秋祈良愿经常整轮轮不到；某个活动持续失败也会拖慢整轮，把其它活动的窗口错过。这一版把「一个活动」变成一个独立的调度单元，并交给新的生命周期管理器统一盘查。
+
+**新增 `core/src/services/activity-scheduler-registry.ts`：活动调度器生命周期管理器**
+
+- **按活动拆调度**：每个活动一条独立定时任务 `activity_sched_<key>`，独立开关判定、独立周期、独立预算、独立失败隔离。活动分组表在 `activity-automation.ts` 的 `ACTIVITY_GROUPS`（general / qingmei / qixi / charity / share / pet / rain / milk / wish），`groupForOp()` 按 `activityIds` 自动归属，不再需要单独维护一份键表。
+- **活动结束 / 下架自动盘查并销毁**：以 `ActivityList` 的本地窗口缓存为准，明确过期（`endTime` 已过）或未开始的，销毁该活动的调度任务，并调 `disposeActivityGroup()` 真正释放运行态（冷却记录、一次性事件唤醒）——冷却留在那儿的话，活动恢复后第一轮会被旧时间戳挡住整整 5 分钟。
+- **活动恢复 / 新周期自动重建**：状态从 retired 回到 running 自动重建；同一活动 ID 的 `beginTime/endTime` 被服务端改写（换期）时按新周期重建并清旧运行态。
+- **安全阀**：窗口缓存没加载成功、或服务端没下发该活动 ID 时，一律按「未知」放行，绝不因为一次网络失败把全部调度器杀掉。只有「缓存已加载 + 所有已知窗口都在区间外」才销毁。
+- **盘查机制**：60 秒心跳 + `activitiesChanged` 事件即时盘查；同时清理没有定义的 `activity_sched_*` 无主任务（切号 / 定义移除残留）。
+- **幂等**：running 且任务已存在、窗口签名未变时什么都不做——保存设置不会把 5 分钟周期清零。
+
+**拆分「活动奖励巡检」与「牧歌专属调度」**
+
+- 牧歌初启改为以 `kind='dedicated'` 注册进同一个管理器（`activity_sched_muge`），与 patrol 组完全分开：牧歌结束 / 报错不影响奖励巡检，奖励巡检抖动也不影响牧歌。牧歌活动窗口结束或下架时同样自动销毁，恢复或换期时自动重建。
+- 牧歌调度销毁时清「正在跑」标记与 `mugeSubmitted` 去重指纹，新一期从干净状态开始。
+
+**按组独立预算，避免单一活动饿死其它活动**
+
+- 旧的全局 `MAX_OPS_PER_ROUND=24` 换成每组独立 `MAX_OPS_PER_GROUP=16`；一个活动开再多开关也只能吃掉自己的额度，不会把后面的活动挤掉。
+- `runActivityAutomationOnce({ group })` 支持只跑一个分组，`tickingGroups` 按分组防重入；事件唤醒只重入自己那个活动（`EVENT_GROUP`），`rescheduleActivityEventTimers(automation, gate, groups)` 也只重排本组事件，不会顺手清掉别的活动正在等的定时器。
+
+**省请求：分组调度共享读窗口**
+
+- 按活动拆开后如果每条任务各自建一份轮次缓存，10 个活动就是 10 次 `GetGroup` / 背包读。`utils/activity-round.ts` 新增 `withSharedActivityRound(name, ttlMs, fn)`：同一周期内多条活动任务共享一份读缓存，TTL 4 分钟（略短于巡检周期，下轮自动过期重读）；写操作成功后 `invalidateActivityRound` 会清共享缓存。
+- 事件唤醒（雷雨续场 / 收获补跑 / 押镖开宝）传 `fresh: true` 绕过共享窗口，保证读到最新状态。
+- 停机 / 切号时 `resetSharedActivityRounds()` 清空，避免把上一账号的状态带进新会话。
+
+**接线**
+
+- `worker.ts`：`startActivityAutomationTimer()` 改为启动生命周期管理器（幂等）；`startMugeAutomationTimer()` 注册牧歌专属定义并盘查；`stopMugeAutomationTimer()` 注销定义；`quiesceBot()` 调用 `stopActivitySchedulerSupervisor()` 清任务与内存状态。
+- `worker` 的 `getSchedulers` 增加 `activitySchedulers` 快照（每个活动的状态、原因、重建 / 销毁次数、上次与下次运行时间），`GET /api/scheduler` 可直接排障看哪个活动已因结束被销毁。
+- 秋祈良愿两个操作补上 `activityIds`（`2026092400` / `2026092401`），活动结束后可以被自动销毁。
+
+**测试**：新增 `activity-scheduler-lifecycle.test.js`（12 条：结束销毁、恢复重建、换期重建、缓存未加载不误杀、ID 未下发不误判、分组隔离、开关销毁 / 重建、幂等、无主任务清理、专属与巡检互不影响、未就绪不建、心跳幂等）与 `activity-group-split.test.js`（5 条：分组归属、无交叉、组内开关、wish 窗口、窗口唯一）。既有 `audit-wiring-guards` / `full-review-regression` 的旧断言改为等价的新语义。后端 1186 全绿，`build:core` 通过，服务空跑启动正常。
 
 ### 2026-11-28 · v3.39.37（#303） · 修复首页日志首屏不显示、移动端日志不贴底、设置计数标签、推送弹窗与牧场活动页滚动
 

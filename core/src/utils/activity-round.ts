@@ -59,8 +59,44 @@ function invalidateActivityRound(prefix?: string): void {
     }
 }
 
+/**
+ * 跨任务的共享读窗口。
+ *
+ * 活动调度按活动拆成多条定时任务后，如果每条任务各自建一份轮次缓存，
+ * 10 个活动就是 10 次 GetGroup / 背包读——比原来「一个大循环共享一轮」更费请求。
+ * 这里给同一进程内的多个活动任务共享一份缓存，TTL 略短于巡检周期：
+ * - 同一个周期内（几条任务几乎同时触发）只读一次组数据；
+ * - 下个周期缓存已过期，重新读一遍，不会拿上上轮的陈旧数据做决策；
+ * - 写操作成功后 invalidateActivityRound 会清掉共享缓存，其它任务下次读会重新拉最新。
+ */
+interface SharedRoundEntry {
+    store: Map<string, Promise<any>>;
+    expiresAt: number;
+}
+
+const sharedRounds = new Map<string, SharedRoundEntry>();
+
+function withSharedActivityRound<T>(name: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
+    const key = String(name || 'default');
+    const now = Date.now();
+    const ttl = Math.max(1000, Number(ttlMs) || 60 * 1000);
+    let entry = sharedRounds.get(key);
+    if (!entry || entry.expiresAt <= now) {
+        entry = { store: new Map<string, Promise<any>>(), expiresAt: now + ttl };
+        sharedRounds.set(key, entry);
+    }
+    return roundStorage.run(entry.store, fn);
+}
+
+/** 停机 / 切号：清掉共享窗口，避免把上一账号的读结果带进新会话。 */
+function resetSharedActivityRounds(): void {
+    sharedRounds.clear();
+}
+
 module.exports = {
     withActivityRound,
+    withSharedActivityRound,
+    resetSharedActivityRounds,
     isInActivityRound,
     readActivityRound,
     invalidateActivityRound,

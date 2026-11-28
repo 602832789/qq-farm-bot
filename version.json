@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 37,
-  "build": 303,
-  "version": "3.39.37",
-  "updatedAt": "2026-11-28T04:15:44.075Z",
+  "patch": 38,
+  "build": 305,
+  "version": "3.39.38",
+  "updatedAt": "2026-11-28T07:48:30.926Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.38",
+      "build": 305,
+      "date": "2026-11-28",
+      "summary": "活动调度按活动拆分，活动结束/下架自动销毁调度器、恢复/换期自动重建",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.37",
       "build": 303,

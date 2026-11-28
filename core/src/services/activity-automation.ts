@@ -8,8 +8,7 @@
 export {};
 
 const { log, logWarn, logFileOnly, isTransientGatewaySkip, getServerTimeSec, toNum } = require('../utils/utils');
-const { runWithRequestClass } = require('../utils/request-context');
-const { withActivityRound, readActivityRound, invalidateActivityRound } = require('../utils/activity-round');
+const { withActivityRound, withSharedActivityRound, readActivityRound, invalidateActivityRound } = require('../utils/activity-round');
 
 /**
  * 常态性「本轮无事可做」的报错。
@@ -40,18 +39,24 @@ function isActivityNotOpenMessage(message: string): boolean {
 
 /** 单个操作的最小重试间隔；对齐老版 5 分钟轮询节奏（老版无冷却，靠状态守卫，这里用 5 分钟上限兑底）。 */
 const OP_COOLDOWN_MS = 5 * 60 * 1000;
-/** 每轮最多执行的操作数，防止一轮里串太久。奶茶/活动开关较多时按单键预留。 */
-const MAX_OPS_PER_ROUND = 24;
 
 const lastRunAt = new Map<string, number>();
 const warnedKeys = new Set<string>();
 
-let ticking = false;
-let timer: any = null;
-/** 降级通道（无 workerScheduler）里那条 10 秒首跑的句柄，stop 时必须能取消。 */
-let fallbackInitialTimer: any = null;
-/** 启动/停止之间记住 scheduler，便于 stop 时清理一次性任务（含三个事件驱动唤醒）。 */
-let workerSchedulerRef: any = null;
+/** 正在跑的调度分组；每个分组独立防重入，一个活动卡住不会挡住其它组。 */
+const tickingGroups = new Set<string>();
+/**
+ * 活动调度器管理器注入的 scheduler。
+ *
+ * 事件唤醒（雷雨续场 / 收获补跑 / 押镖开宝）与保存后补跑都是一次性任务，
+ * 必须挂在同一个 scheduler 上，停机时才能被 clearAll 一起清掉。
+ */
+let boundScheduler: any = null;
+
+/** 由活动调度器管理器在启动时注入。重复注入只更新引用，不影响正在跑的分组。 */
+function bindActivityScheduler(scheduler: any): void {
+    boundScheduler = scheduler || null;
+}
 
 /**
  * 事件驱动定时器的任务名（对齐老版 worker.js 的同名任务）。
@@ -75,7 +80,43 @@ const WINDOW_IDS = {
     rainPoem: ['2026070300'],
     milkTea: ['2026110100', '2026110101', '2026110102', '2026110103'],
     shareReward: ['2026092500', '2026092501', '2026110104'],
+    wish: ['2026092400', '2026092401'],
 };
+
+/**
+ * 活动调度分组。
+ *
+ * 每个分组是一个**独立的调度单元**：独立开关判定、独立周期、独立预算、独立失败隔离。
+ * 分组的意义是「单一活动结束 / 卡住 / 报错不能拖累其它活动」：
+ * - 旧版一轮 35+ 个操作共享 24 次预算，排在后面的奶茶 / 秋祈良愿经常整轮轮不到；
+ * - 旧版一个活动持续失败会让整轮变慢，把其它活动的窗口错过。
+ * 分组后每个活动各自跑自己的 op 子集，预算不互相挤占。
+ */
+const ACTIVITY_GROUPS = {
+    /** 通用奖励巡检：星旅通行证 / 节气 / 点券礼包这类没有活动窗口约束的领取。 */
+    general: { label: '活动奖励巡检', activityIds: [] as string[] },
+    qingmei: { label: '青莓酿酒', activityIds: WINDOW_IDS.qingmei },
+    qixi: { label: '七夕鹊桥', activityIds: WINDOW_IDS.qixi },
+    charity: { label: '公益红花', activityIds: WINDOW_IDS.charity },
+    share: { label: '分享奖励', activityIds: WINDOW_IDS.shareReward },
+    pet: { label: '萌宠日记', activityIds: WINDOW_IDS.petDiary },
+    rain: { label: '雨落成诗', activityIds: WINDOW_IDS.rainPoem },
+    milk: { label: '奶茶热销中', activityIds: WINDOW_IDS.milkTea },
+    wish: { label: '秋祈良愿', activityIds: WINDOW_IDS.wish },
+};
+
+type ActivityGroupKey = keyof typeof ACTIVITY_GROUPS;
+
+/** 每个分组每轮最多执行的操作数。独立计预算，不再让一个活动吃掉全轮额度。 */
+const MAX_OPS_PER_GROUP = 16;
+
+/**
+ * 分组调度共享读窗口的 TTL。
+ *
+ * 略短于 5 分钟巡检周期：同一周期内多条活动任务只读一次组数据，
+ * 下个周期缓存已过期会重新读，不会拿上一轮的陈旧状态做决策。
+ */
+const SHARED_ROUND_TTL_MS = 4 * 60 * 1000;
 
 interface AutomationOp {
     /** automation 字段名 */
@@ -94,6 +135,38 @@ interface AutomationOp {
      * 不发任何请求；窗口未知（未加载/服务端没下发）时放行，交给 op 自身的状态守卫。
      */
     activityIds?: string[];
+    /** 显式指定所属调度分组；不填时按 activityIds 自动归属。 */
+    group?: ActivityGroupKey;
+}
+
+const GROUP_BY_WINDOW_ID = new Map<string, ActivityGroupKey>();
+for (const [group, meta] of Object.entries(ACTIVITY_GROUPS) as Array<[ActivityGroupKey, { activityIds: readonly string[] }]>) {
+    for (const id of meta.activityIds) GROUP_BY_WINDOW_ID.set(String(id), group);
+}
+
+/**
+ * op 归属哪个调度分组。
+ *
+ * 优先用显式 group；否则按窗口 ID 反推（窗口 ID 是活动与分组的天然一一映射）；
+ * 都没有的归 general（星旅通行证 / 节气这类不受活动窗口约束的通用奖励）。
+ */
+function groupForOp(op: AutomationOp): ActivityGroupKey {
+    if (op.group && ACTIVITY_GROUPS[op.group]) return op.group;
+    for (const id of op.activityIds || []) {
+        const group = GROUP_BY_WINDOW_ID.get(String(id));
+        if (group) return group;
+    }
+    return 'general';
+}
+
+/** 某个分组下的 automation 开关字段（由 op 表推导，不再单独维护一份键表）。 */
+function automationKeysForGroup(group: ActivityGroupKey): string[] {
+    return buildOps().filter(op => groupForOp(op) === group).map(op => op.key);
+}
+
+function isGroupEnabled(group: ActivityGroupKey, automation: any): boolean {
+    const snapshot = automation || {};
+    return automationKeysForGroup(group).some(key => snapshot[key] === true);
 }
 
 function getAutomationSnapshot(): any {
@@ -149,8 +222,8 @@ async function buildActivityWindowGate(): Promise<(ids?: string[]) => boolean> {
 }
 
 function clearEventTimer(key: string): void {
-    if (workerSchedulerRef && typeof workerSchedulerRef.clear === 'function') {
-        try { workerSchedulerRef.clear(key); } catch {}
+    if (boundScheduler && typeof boundScheduler.clear === 'function') {
+        try { boundScheduler.clear(key); } catch {}
     }
     const handle = eventTimerHandles.get(key);
     if (handle != null) {
@@ -163,18 +236,26 @@ function clearAllEventTimers(): void {
     for (const key of EVENT_TIMER_KEYS) clearEventTimer(key);
 }
 
-/** 一次性精准唤醒：触发后重入同一轮活动自动化（与老版 setTimeoutTask 回调一致）。 */
+/** 事件定时器 → 调度分组：事件唤醒只跑自己那个活动，不再拖起全部活动。 */
+const EVENT_GROUP: Record<string, ActivityGroupKey> = {
+    pet_diary_treasure_ready: 'pet',
+    rain_poem_weather_renew: 'rain',
+    rain_poem_after_harvest: 'rain',
+};
+
+/** 一次性精准唤醒：触发后只重入该事件所属的活动分组（与老版 setTimeoutTask 回调一致）。 */
 function scheduleEventTimer(key: string, delayMs: number): void {
     clearEventTimer(key);
     const delay = Math.max(1000, Math.round(Number(delayMs) || 0));
+    const group = EVENT_GROUP[key] || 'general';
     const fire = () => {
         eventTimerHandles.delete(key);
         const { runExclusiveAutomationTask } = require('./automation-lock');
-        return runExclusiveAutomationTask('activity_automation', () => runActivityAutomationOnce())
+        return runExclusiveAutomationTask(`activity_automation:${group}`, () => runActivityAutomationOnce({ group, fresh: true }))
             .catch(() => null);
     };
-    if (workerSchedulerRef && typeof workerSchedulerRef.setTimeoutTask === 'function') {
-        workerSchedulerRef.setTimeoutTask(key, delay, fire);
+    if (boundScheduler && typeof boundScheduler.setTimeoutTask === 'function') {
+        boundScheduler.setTimeoutTask(key, delay, fire);
         return;
     }
     const handle = setTimeout(fire, delay);
@@ -187,34 +268,47 @@ function scheduleEventTimer(key: string, delayMs: number): void {
  *
  * 三个任务都是「先清后设」：条件不满足就等于取消唤醒，不会留着过期的定时器乱跑。
  * 活动已过期时 windowGate 直接拦掉，连状态请求都不发。
+ *
+ * `groups` 用于按调度分组隔离：只重排本组相关的事件，避免「萌宠组跑一轮」
+ * 顺手把雨落成诗正在等的雷雨续场定时器清掉又重算。
  */
-async function rescheduleActivityEventTimers(automation: any, windowGate: (ids?: string[]) => boolean): Promise<void> {
+async function rescheduleActivityEventTimers(
+    automation: any,
+    windowGate: (ids?: string[]) => boolean,
+    groups?: ActivityGroupKey[],
+): Promise<void> {
     const activityCenter = require('./activity-center');
+    const wanted = Array.isArray(groups) && groups.length ? new Set<string>(groups) : null;
+    const shouldRun = (group: ActivityGroupKey) => !wanted || wanted.has(group);
 
     // 1) 萌宠日记：押镖/护送结束的那一刻准时开宝藏。
-    clearEventTimer('pet_diary_treasure_ready');
-    if (automation.pet_diary_treasure_open && windowGate(WINDOW_IDS.petDiary)) {
-        const pet = await readRoundActivityState('pet', () => activityCenter.getPetDiary());
-        if (pet && pet.active === true) {
-            const nowMs = getServerTimeSec() * 1000;
-            const nextEnd = (Array.isArray(pet.treasures) ? pet.treasures : [])
-                .filter((item: any) => toNum(item?.status) === 2 && toNum(item?.endTime) > nowMs)
-                .map((item: any) => toNum(item.endTime))
-                .sort((a: number, b: number) => a - b)[0];
-            if (nextEnd) scheduleEventTimer('pet_diary_treasure_ready', nextEnd - nowMs + 2000);
+    if (shouldRun('pet')) {
+        clearEventTimer('pet_diary_treasure_ready');
+        if (automation.pet_diary_treasure_open && windowGate(WINDOW_IDS.petDiary)) {
+            const pet = await readRoundActivityState('pet', () => activityCenter.getPetDiary());
+            if (pet && pet.active === true) {
+                const nowMs = getServerTimeSec() * 1000;
+                const nextEnd = (Array.isArray(pet.treasures) ? pet.treasures : [])
+                    .filter((item: any) => toNum(item?.status) === 2 && toNum(item?.endTime) > nowMs)
+                    .map((item: any) => toNum(item.endTime))
+                    .sort((a: number, b: number) => a - b)[0];
+                if (nextEnd) scheduleEventTimer('pet_diary_treasure_ready', nextEnd - nowMs + 2000);
+            }
         }
     }
 
     // 2) 雨落成诗：雷电变异每日目标未做满时，雷雨一结束就续下一场。
-    clearEventTimer('rain_poem_weather_renew');
-    if (automation.rain_poem_summon_use && windowGate(WINDOW_IDS.rainPoem)) {
-        const weather = await readRoundActivityState('weather', () => activityCenter.getCurrentWeatherActivity());
-        if (weather && weather.active !== false) {
-            const own = weather.ownWeather || {};
-            const endSec = toNum(own.endTime);
-            const lightningComplete = weather?.lightningHarvest?.complete === true;
-            if (!lightningComplete && own.isThunderstorm === true && endSec > 0) {
-                scheduleEventTimer('rain_poem_weather_renew', (endSec - getServerTimeSec() + 2) * 1000);
+    if (shouldRun('rain')) {
+        clearEventTimer('rain_poem_weather_renew');
+        if (automation.rain_poem_summon_use && windowGate(WINDOW_IDS.rainPoem)) {
+            const weather = await readRoundActivityState('weather', () => activityCenter.getCurrentWeatherActivity());
+            if (weather && weather.active !== false) {
+                const own = weather.ownWeather || {};
+                const endSec = toNum(own.endTime);
+                const lightningComplete = weather?.lightningHarvest?.complete === true;
+                if (!lightningComplete && own.isThunderstorm === true && endSec > 0) {
+                    scheduleEventTimer('rain_poem_weather_renew', (endSec - getServerTimeSec() + 2) * 1000);
+                }
             }
         }
     }
@@ -804,6 +898,7 @@ function buildOps(): AutomationOp[] {
             // 秋祈良愿-祈愿抽签：wish_sign_draw 开关 + wish_sign_choice 指定祈愿方向（默认取第一个）。
             key: 'wish_sign_draw',
             label: '秋祈良愿-祈愿抽签',
+            activityIds: WINDOW_IDS.wish,
             run: async (automation: any) => {
                 const autumn = require('./autumn-activities');
                 const state = await autumn.getAutumnActivity('wish').catch(() => null);
@@ -822,6 +917,7 @@ function buildOps(): AutomationOp[] {
         {
             key: 'wish_sign_claim',
             label: '秋祈良愿-领取祈愿奖励',
+            activityIds: WINDOW_IDS.wish,
             run: async () => {
                 const autumn = require('./autumn-activities');
                 const state = await autumn.getAutumnActivity('wish').catch(() => null);
@@ -834,35 +930,102 @@ function buildOps(): AutomationOp[] {
     ];
 }
 
+/** 只取某个调度分组的操作表（调度器按活动拆开时用）。 */
+function buildOpsForGroup(group: ActivityGroupKey | string): AutomationOp[] {
+    const key = String(group || '');
+    return buildOps().filter(op => groupForOp(op) === key);
+}
+
 /**
  * 跑一轮活动自动化。返回本轮实际执行成功的操作名列表。
+ *
+ * - 不传 group：跑全部分组（保留旧的「一次巡检全部活动」语义，一轮内共享读缓存）。
+ * - 传 group：只跑该分组（活动调度器管理器按活动拆开调度时走这条路径）。
+ * 两种模式都用 `tickingGroups` 按分组防重入，一个分组在跑不会挡住另一个分组。
  */
-async function runActivityAutomationOnce(): Promise<string[]> {
-    if (ticking) return [];
-    ticking = true;
+async function runActivityAutomationOnce(options: { group?: ActivityGroupKey | string, fresh?: boolean } = {}): Promise<string[]> {
+    const requested = options && options.group ? String(options.group) : '';
+    const groups: ActivityGroupKey[] = requested
+        ? (Object.prototype.hasOwnProperty.call(ACTIVITY_GROUPS, requested) ? [requested as ActivityGroupKey] : [])
+        : (Object.keys(ACTIVITY_GROUPS) as ActivityGroupKey[]);
+    if (groups.length === 0) return [];
+
     const executed: string[] = [];
     const now = Date.now();
+    const lockKey = requested || 'all';
+    if (tickingGroups.has(lockKey)) return [];
+    tickingGroups.add(lockKey);
     try {
-        // 一轮只读一次组数据再分发：奶茶 9 个 op + 分享 3 个 op 在本轮内共享同一份
-        // GetGroup / 背包 / 页面读；写操作成功后自动失效，下一个 op 重新读最新再决策。
-        // 作用域是 AsyncLocalStorage，面板手动操作不在轮内，永远读实时数据。
-        await withActivityRound(() => runActivityAutomationRound(executed, now));
+        const runner = () => runActivityAutomationRound(executed, now, requested ? groups : null);
+        if (!requested) {
+            // 全量巡检：一轮只读一次组数据再分发，奶茶 9 个 op + 分享 3 个 op 共享同一份
+            // GetGroup / 背包 / 页面读；写操作成功后自动失效，下一个 op 重新读最新再决策。
+            // 作用域是 AsyncLocalStorage，面板手动操作不在轮内，永远读实时数据。
+            await withActivityRound(runner);
+        } else if (options.fresh) {
+            // 事件唤醒（雷雨续场 / 收获补跑 / 押镖开宝）必须读最新状态，不复用共享窗口。
+            await withActivityRound(runner);
+        } else {
+            // 分组调度：多个活动任务在同一周期内共享一份读缓存（省 GetGroup / 背包读），
+            // 写操作成功后 invalidateActivityRound 会清掉共享缓存，别的活动下次读会重新拉最新。
+            await withSharedActivityRound('activity-scheduler', SHARED_ROUND_TTL_MS, runner);
+        }
     } finally {
-        ticking = false;
+        tickingGroups.delete(lockKey);
     }
     return executed;
 }
 
+/**
+ * 只跑某个活动分组（调度器管理器与事件唤醒用）。
+ * 与 runActivityAutomationOnce({ group }) 等价，单独导出便于调用方语义清晰。
+ * `fresh=true` 时绕过共享读窗口，直接读最新状态（事件唤醒用）。
+ */
+async function runActivityAutomationGroup(
+    group: ActivityGroupKey | string,
+    options: { fresh?: boolean } = {},
+): Promise<string[]> {
+    return runActivityAutomationOnce({ group, fresh: options.fresh === true });
+}
+
+/**
+ * 销毁某个活动分组的运行态：清冷却、清事件唤醒。
+ *
+ * 活动结束 / 下架时由调度器管理器调用，目的是「真正释放」而不是只停定时器：
+ * 冷却记录留着的话，活动恢复后的第一轮会被旧时间戳挡住整整 5 分钟。
+ */
+function disposeActivityGroup(group: ActivityGroupKey | string): void {
+    const key = String(group || '') as ActivityGroupKey;
+    if (!Object.prototype.hasOwnProperty.call(ACTIVITY_GROUPS, key)) return;
+    for (const op of buildOps()) {
+        if (groupForOp(op) === key) lastRunAt.delete(op.key);
+    }
+    if (key === 'pet') clearEventTimer('pet_diary_treasure_ready');
+    if (key === 'rain') {
+        clearEventTimer('rain_poem_weather_renew');
+        clearEventTimer('rain_poem_after_harvest');
+    }
+}
+
 /** 轮次主体：必须在 withActivityRound 作用域内执行，读请求才会被合并分发。 */
-async function runActivityAutomationRound(executed: string[], now: number): Promise<void> {
+async function runActivityAutomationRound(
+    executed: string[],
+    now: number,
+    groups: ActivityGroupKey[] | null,
+): Promise<void> {
     const automation = getAutomationSnapshot();
     const ops = buildOps();
     // 活动窗口闸门：明确过期的活动连状态都不读、请求都不发（对齐老版「不进分支」）。
     const windowGate = await buildActivityWindowGate();
-    let budget = MAX_OPS_PER_ROUND;
+    const wanted = groups && groups.length ? new Set<string>(groups) : null;
+    // 预算按分组独立：旧版是全局 24 次，排在后面的奶茶 / 秋祈良愿经常整轮轮不到。
+    const budgetByGroup = new Map<string, number>();
 
     for (const op of ops) {
-        if (budget <= 0) break;
+        const group = groupForOp(op);
+        if (wanted && !wanted.has(group)) continue;
+        const remaining = budgetByGroup.has(group) ? budgetByGroup.get(group)! : MAX_OPS_PER_GROUP;
+        if (remaining <= 0) continue;
         if (!automation[op.key]) continue;
         if (!windowGate(op.activityIds)) {
             logFileOnly('活动', `活动自动化：${op.label} 所属活动不在开放区间，本轮跳过`, { event: 'activity_automation' });
@@ -870,7 +1033,7 @@ async function runActivityAutomationRound(executed: string[], now: number): Prom
         }
         if (isCoolingDown(op, now)) continue;
 
-        budget -= 1;
+        budgetByGroup.set(group, remaining - 1);
         lastRunAt.set(op.key, now);
         try {
             const did = await op.run(automation);
@@ -898,7 +1061,7 @@ async function runActivityAutomationRound(executed: string[], now: number): Prom
 
     // 本轮跑完按各活动的时间点重排精准唤醒（老版在这三个活动分支末尾各设一个一次性定时器）。
     try {
-        await rescheduleActivityEventTimers(automation, windowGate);
+        await rescheduleActivityEventTimers(automation, windowGate, groups || undefined);
     } catch (error: any) {
         logFileOnly('活动', `活动自动化：事件定时器重排失败（${String(error?.message || error || '')}）`, { event: 'activity_automation' });
     }
@@ -928,51 +1091,6 @@ async function runActivityAutomationRound(executed: string[], now: number): Prom
     }
 }
 
-function startActivityAutomation(workerScheduler: any, intervalMs: number = 5 * 60 * 1000): void {
-    stopActivityAutomation();
-    workerSchedulerRef = workerScheduler || null;
-    const tick = () => {
-        const { runExclusiveAutomationTask } = require('./automation-lock');
-        return runExclusiveAutomationTask('activity_automation', () => runActivityAutomationOnce())
-            .catch((error: any) => {
-                logWarn('活动', `活动自动化执行异常：${String(error?.message || error || '')}`, { event: 'activity_automation' });
-            });
-    };
-    if (workerScheduler && typeof workerScheduler.setIntervalTask === 'function') {
-        workerScheduler.setIntervalTask('activity_automation_interval', intervalMs, tick, { preventOverlap: true });
-        // 对齐老版 star_activity_claim_initial：启动后 10 秒先跑一轮，不等第一个 5 分钟。
-        workerScheduler.setTimeoutTask('activity_automation_initial', 10 * 1000, () => { void tick(); });
-        timer = true;
-        return;
-    }
-    timer = setInterval(() => runWithRequestClass('farm', tick), intervalMs);
-    if (typeof timer.unref === 'function') timer.unref();
-    const initial = setTimeout(() => runWithRequestClass('farm', tick), 10 * 1000);
-    if (initial && typeof initial.unref === 'function') initial.unref();
-    // 句柄必须留着，否则 stop 之后这条 10 秒后的首跑仍会对旧账号动手。
-    fallbackInitialTimer = initial;
-}
-
-function stopActivityAutomation(): void {
-    if (timer && timer !== true && typeof clearInterval === 'function') {
-        clearInterval(timer);
-    }
-    timer = null;
-    if (fallbackInitialTimer != null) {
-        try { clearTimeout(fallbackInitialTimer); } catch {}
-        fallbackInitialTimer = null;
-    }
-    if (typeof workerSchedulerRef?.clear === 'function') {
-        // activity_automation_interval 是主循环本身：漏清会让 stop 之后的每个周期
-        // 仍然按旧账号的开关跑一轮活动，切号/停机都拦不住。
-        workerSchedulerRef.clear('activity_automation_interval');
-        workerSchedulerRef.clear('activity_automation_initial');
-        workerSchedulerRef.clear('activity_automation_after_save');
-    }
-    // 三个事件唤醒也属于本循环，停机/切号时必须一起清，否则会对旧账号的活动下手。
-    clearAllEventTimers();
-}
-
 /**
  * 收获后 2 秒补一次（对齐老版 farmHarvested 里的 rain_poem_after_harvest）。
  *
@@ -995,22 +1113,24 @@ function scheduleActivityAutomationAfterHarvest(): void {
 /**
  * 保存自动化配置后延迟跑一轮（对齐老版 star_activity_claim_after_save 的 2 秒节奏）。
  * 新开启的开关由 resetCooldownsForEnabledKeys 清掉冷却后，这一轮即可立即生效。
+ *
+ * 所有分组共用一个一次性任务名（保存是低频动作），执行时仍按分组独立预算、独立失败隔离。
  */
 function scheduleActivityAutomationAfterSave(workerScheduler: any, delayMs: number = 2000): void {
+    if (workerScheduler) boundScheduler = workerScheduler;
+    const run = () => {
+        const { runExclusiveAutomationTask } = require('./automation-lock');
+        return runExclusiveAutomationTask('activity_automation:all', () => runActivityAutomationOnce())
+            .catch((error: any) => {
+                logWarn('活动', `活动自动化执行异常：${String(error?.message || error || '')}`, { event: 'activity_automation' });
+            });
+    };
     if (workerScheduler && typeof workerScheduler.setTimeoutTask === 'function') {
-        workerSchedulerRef = workerScheduler;
-        workerScheduler.setTimeoutTask('activity_automation_after_save', delayMs, () => {
-            const { runExclusiveAutomationTask } = require('./automation-lock');
-            return runExclusiveAutomationTask('activity_automation', () => runActivityAutomationOnce())
-                .catch((error: any) => {
-                    logWarn('活动', `活动自动化执行异常：${String(error?.message || error || '')}`, { event: 'activity_automation' });
-                });
-        });
+        workerScheduler.setTimeoutTask('activity_automation_after_save', delayMs, run);
         return;
     }
-    setTimeout(() => {
-        runActivityAutomationOnce().catch(() => null);
-    }, delayMs);
+    const handle = setTimeout(() => { void run(); }, delayMs);
+    if (handle && typeof handle.unref === 'function') handle.unref();
 }
 
 /** 新开启的开关立即生效：清除这些 key 的冷却记录。 */
@@ -1018,14 +1138,35 @@ function resetCooldownsForEnabledKeys(enabledKeys: string[]): void {
     for (const key of enabledKeys) lastRunAt.delete(key);
 }
 
+/** 这些 automation 开关涉及哪些调度分组（保存配置后按组精准补跑用）。 */
+function groupsForAutomationKeys(enabledKeys: string[]): ActivityGroupKey[] {
+    const wanted = new Set<string>(Array.isArray(enabledKeys) ? enabledKeys : []);
+    const groups = new Set<ActivityGroupKey>();
+    for (const op of buildOps()) {
+        if (wanted.has(op.key)) groups.add(groupForOp(op));
+    }
+    return Array.from(groups);
+}
+
 module.exports = {
     runActivityAutomationOnce,
-    startActivityAutomation,
-    stopActivityAutomation,
+    // 按活动分组执行（调度器管理器每个分组一条定时任务）。
+    runActivityAutomationGroup,
+    // 分组销毁：清冷却 + 清该组事件唤醒，活动结束/下架时由调度器管理器调用。
+    disposeActivityGroup,
+    // 调度器注入：事件唤醒与一次性补跑都挂到这个 scheduler 上，停机时一起清。
+    bindActivityScheduler,
+    clearAllEventTimers,
     scheduleActivityAutomationAfterSave,
     scheduleActivityAutomationAfterHarvest,
     resetCooldownsForEnabledKeys,
+    groupsForAutomationKeys,
     buildOps,
+    buildOpsForGroup,
+    groupForOp,
+    automationKeysForGroup,
+    isGroupEnabled,
+    ACTIVITY_GROUPS,
     // 导出供协议状态回归测试直接校验三个事件唤醒的排定条件与延迟。
     rescheduleActivityEventTimers,
     // 奶茶兑换商店的种子购买优先级（活动种子 → 经验种子 → 金币种子）。
