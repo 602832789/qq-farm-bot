@@ -408,7 +408,9 @@ function cancel() {
         <span class="text-gray-700 font-medium dark:text-gray-300">{{ scopedGroupLabel }}自动配置</span>
         <span class="h-1 w-1 rounded-full bg-gray-300 dark:bg-gray-600" />
         <span>{{ currentAccountName ? `正在配置：${currentAccountName}` : '请先在账号管理中选择账号' }}</span>
-        <span class="ml-auto text-xs">已开启 {{ scopedModuleKeys.filter(key => moduleEnabled(key as ModuleKey)).length }} / {{ scopedModuleKeys.length }} 项</span>
+        <span class="settings-count-badge ml-auto" :title="`当前分组共 ${scopedModuleKeys.length} 个模块，已开启 ${scopedModuleKeys.filter(key => moduleEnabled(key as ModuleKey)).length} 个`">
+          已开启 <strong>{{ scopedModuleKeys.filter(key => moduleEnabled(key as ModuleKey)).length }}</strong> / {{ scopedModuleKeys.length }} 项
+        </span>
       </div>
 
       <div v-for="moduleGroup in moduleGroups" :key="moduleGroup.key" class="space-y-3">
@@ -420,7 +422,7 @@ function cancel() {
             {{ moduleGroup.label }}
           </h4>
           <span class="text-xs text-gray-500 dark:text-gray-400">{{ moduleGroup.description }}</span>
-          <span class="ml-auto text-xs text-gray-500 dark:text-gray-400">{{ moduleGroup.items.length }} 个模块</span>
+          <span class="settings-count-badge ml-auto"><strong>{{ moduleGroup.items.length }}</strong> 个模块</span>
         </div>
         <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <article

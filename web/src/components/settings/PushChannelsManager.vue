@@ -688,10 +688,31 @@ function handleClearChannel() {
 
 .push-modal-card {
   width: min(500px, calc(100vw - 32px));
+  /* 手机端弹窗必须自己限高：NCard 默认按内容撑开，
+     标题 + 搜索框 + 渠道列表 + 内边距很容易超过 100dvh，
+     超出部分会被视口裁掉且整层不可滚（列表自身滚到底也看不到）。 */
+  max-height: min(86dvh, 720px);
+  display: flex;
+  flex-direction: column;
 }
 
 .push-modal-card--detail {
   width: min(460px, calc(100vw - 32px));
+}
+
+/* NCard 的头部/底部固定，只让内容区滚；否则列表在内容区里滚，
+   弹窗本身仍然会顶出屏幕。 */
+.push-modal-card :deep(.n-card__header),
+.push-modal-card :deep(.n-card__footer) {
+  flex: none;
+}
+
+.push-modal-card :deep(.n-card__content) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .push-modal-list {
@@ -700,5 +721,15 @@ function handleClearChannel() {
   max-height: min(56vh, 440px);
   overflow-y: auto;
   padding-right: 2px;
+}
+
+@media (max-width: 640px) {
+  .push-modal-card {
+    max-height: calc(100dvh - 24px);
+  }
+
+  .push-modal-list {
+    max-height: none;
+  }
 }
 </style>

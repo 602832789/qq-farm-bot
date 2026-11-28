@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 36,
-  "build": 302,
-  "version": "3.39.36",
-  "updatedAt": "2026-11-27T18:58:07.337Z",
+  "patch": 37,
+  "build": 303,
+  "version": "3.39.37",
+  "updatedAt": "2026-11-28T04:15:44.075Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.37",
+      "build": 303,
+      "date": "2026-11-28",
+      "summary": "修复首页日志首屏不显示、移动端日志不贴底、设置计数标签、推送弹窗与牧场活动页滚动",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.36",
       "build": 302,

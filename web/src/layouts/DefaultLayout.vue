@@ -87,7 +87,13 @@ watch(() => route.path, (path) => {
   sceneStore.setScene(path.startsWith('/ranch') ? 'ranch' : 'farm')
 }, { immediate: true })
 // 活动详情自带标题栏并要求撑满内容区，这时把滚动交给活动自己的外壳。
-const activityDetail = computed(() => route.name === 'activity-center' && activityDetailOpen.value)
+// 农场 `/activity` 与牧场 `/ranch/activity` 是两套路由、同一个活动详情组件。
+// 只认 `activity-center` 会让牧场进来的详情页拿不到 is-activity-detail：
+// 外层仍是普通滚动容器，而页面内部的 `.muge-content` / `.yshf-view` 又各自
+// `overflow-y:auto + overscroll-behavior:contain`，结果整页滑不动。
+const activityDetail = computed(() =>
+  (route.name === 'activity-center' || route.name === 'ranch-activity') && activityDetailOpen.value,
+)
 
 watch(sidebarOpen, async (open) => {
   if (open && !desktop.value) {

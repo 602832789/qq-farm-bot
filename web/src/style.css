@@ -683,6 +683,30 @@ th {
   min-width: 0;
 }
 
+/* 设置页右上角的「已开启 N / M 项」这类计数：原来只继承父级的灰色小字，
+   在浅色背景上几乎看不清。统一做成有边框/底色的胶囊，数字用主题色强调；
+   同类型的「N 个模块」等计数一律复用，避免各页面各写一套。 */
+.settings-count-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 9px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  color: var(--ui-ink);
+  background: var(--ui-surface-soft);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-count-badge strong {
+  color: var(--ui-primary);
+  font-weight: 700;
+}
+
 /* 页面操作区：标题由顶栏统一显示，页面内只放切换与操作。 */
 .page-toolbar {
   display: flex;

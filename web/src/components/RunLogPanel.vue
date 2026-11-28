@@ -39,7 +39,7 @@ const props = withDefaults(defineProps<{
 const statusStore = useStatusStore()
 const accountStore = useAccountStore()
 const toastStore = useToastStore()
-const { logs: statusLogs, realtimeConnected, realtimeLogsEnabled } = storeToRefs(statusStore)
+const { logs: statusLogs, realtimeConnected } = storeToRefs(statusStore)
 const { currentAccountId } = storeToRefs(accountStore)
 
 const modules = LOG_MODULES
@@ -429,9 +429,34 @@ function scheduleLogScroll(force = false) {
 watch(allLogs, () => {
   scheduleLogScroll()
 })
+// 聚合/分组合并后行高会再变一次，只监听 allLogs 会停在「聚合前的高度」。
+watch(logGroups, () => {
+  scheduleLogScroll()
+})
 
 function scrollToBottom() {
   scheduleLogScroll(true)
+}
+
+// 首屏日志要「一进来就是最新」：手机端尤其明显——列表是旧→新，
+// 挂载瞬间滚动容器还可能没拿到最终高度，单次 rAF 会停在顶部。
+// 这里在布局稳定后再补两次强制滚动；只有用户主动上滑（autoScroll=false）才不打扰。
+let settleTimer: ReturnType<typeof setTimeout> | undefined
+let settleTimerLate: ReturnType<typeof setTimeout> | undefined
+let listResizeObserver: ResizeObserver | undefined
+function settleToBottom() {
+  if (settleTimer)
+    clearTimeout(settleTimer)
+  if (settleTimerLate)
+    clearTimeout(settleTimerLate)
+  settleTimer = setTimeout(() => {
+    if (autoScroll.value)
+      scrollToBottom()
+  }, 60)
+  settleTimerLate = setTimeout(() => {
+    if (autoScroll.value)
+      scrollToBottom()
+  }, 240)
 }
 
 onMounted(async () => {
@@ -439,14 +464,31 @@ onMounted(async () => {
   // 但下次切换页面（组件重新挂载）或换账号会重新套用默认筛选。
   if (props.defaultModule)
     filter.module = props.defaultModule
-  const filteredBefore = !realtimeLogsEnabled.value
+  autoScroll.value = true
   statusStore.setRealtimeLogsEnabled(!hasActiveLogFilter.value)
-  await loadLogs(filteredBefore)
+  // 必须强制拉一次：实时连接已建立、store 里还空的时候，原来的条件分支
+  // 会跳过 HTTP，页面就一直「暂无日志」，直到下一条 WS 推送或 10s 轮询。
+  await loadLogs(true)
+  await nextTick()
   scrollToBottom()
+  settleToBottom()
+  if (typeof ResizeObserver !== 'undefined' && logContainer.value) {
+    listResizeObserver = new ResizeObserver(() => {
+      if (autoScroll.value)
+        scheduleLogScroll(true)
+    })
+    listResizeObserver.observe(logContainer.value)
+  }
 })
 onBeforeUnmount(() => {
   if (keywordTimer)
     clearTimeout(keywordTimer)
+  if (settleTimer)
+    clearTimeout(settleTimer)
+  if (settleTimerLate)
+    clearTimeout(settleTimerLate)
+  listResizeObserver?.disconnect()
+  listResizeObserver = undefined
   if (logScrollFrame !== undefined)
     window.cancelAnimationFrame(logScrollFrame)
 })
