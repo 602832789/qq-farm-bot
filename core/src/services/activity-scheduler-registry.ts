@@ -137,7 +137,11 @@ function evaluateDefinition(def: ActivitySchedulerDefinition): EntryVerdict {
     } catch {
         cache = { loaded: false, windows: new Map() };
     }
-    if (!cache.loaded) {
+    // 只有「从没加载过、也没有任何历史窗口数据」才放行。
+    // 断线时 invalidateActivityWindows 会把 loaded 置 false 但保留最后一次的数据：
+    // 这时要沿用旧窗口继续判定，否则掉线瞬间所有已销毁的调度会被误重建，
+    // 掉线结束又被销毁，形成销毁/重建抖动与日志噪音。
+    if (!cache.loaded && (!cache.windows || cache.windows.size === 0)) {
         return { status: 'running', reason: '活动窗口未加载，交给活动状态守卫', signature: '' };
     }
 

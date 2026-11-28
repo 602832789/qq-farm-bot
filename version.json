@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 38,
-  "build": 305,
-  "version": "3.39.38",
-  "updatedAt": "2026-11-28T07:48:30.926Z",
+  "patch": 39,
+  "build": 306,
+  "version": "3.39.39",
+  "updatedAt": "2026-11-28T07:50:28.202Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.39",
+      "build": 306,
+      "date": "2026-11-28",
+      "summary": "活动调度盘查补强：断线时沿用最后一次窗口数据，避免销毁/重建抖动",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.38",
       "build": 305,

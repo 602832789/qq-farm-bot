@@ -145,6 +145,21 @@ test('窗口缓存未加载时绝不销毁调度器', () => {
     assert.ok(scheduler.has('activity_sched_t_unknown_cache'), '网络失败不能导致活动调度被误杀');
 });
 
+test('断线让缓存失效但保留旧窗口时，沿用旧窗口判定（不反复销毁/重建）', () => {
+    const scheduler = createFakeScheduler();
+    registry.registerActivityScheduler(baseDef('t_stale_window', ['9006']));
+
+    // 先按正常数据跑出「已结束」。
+    setWindows([{ id: '9006', beginTime: nowSec() - 7200, endTime: nowSec() - 60 }], true);
+    registry.reconcileActivitySchedulers(scheduler, 'test');
+    assert.ok(!scheduler.has('activity_sched_t_stale_window'));
+
+    // 断线：loaded=false，但旧窗口数据还在。不能因为一次断线就把调度重建起来。
+    setWindows([{ id: '9006', beginTime: nowSec() - 7200, endTime: nowSec() - 60 }], false);
+    registry.reconcileActivitySchedulers(scheduler, 'test');
+    assert.ok(!scheduler.has('activity_sched_t_stale_window'), '断线不能把已结束活动的调度重建');
+});
+
 test('活动 ID 未下发时按未知放行，不误判结束', () => {
     const scheduler = createFakeScheduler();
     registry.registerActivityScheduler(baseDef('t_unknown_id', ['9005']));
