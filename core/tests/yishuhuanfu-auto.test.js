@@ -128,12 +128,20 @@ test('daily seed and share claims run once, then skip on the server flags', asyn
     assert.deepEqual(harness.calls.find(entry => entry[0] === 'claimSeed')[1], { withSnapshot: false });
 
     const second = createHarness({
-        snapshot: makeSnapshot({ daily: { seedClaimed: true, shared: true } }),
+        snapshot: makeSnapshot({ daily: { seedClaimed: true, shared: true, shareKeySaved: true } }),
     });
     await second.automation.runYishuAutomation(ALL_ON);
     assert.deepEqual(second.calls.filter(entry => entry[0] !== 'getActivity').map(entry => entry[0]), []);
     // 每天只记一条跳过，不刷日志。
     assert.ok(second.logs.some(entry => entry.message.includes('今日红薯种子已经领过')));
+    assert.ok(second.logs.some(entry => entry.message.includes('标识也已落盘')));
+
+    // 已分享但标识没落盘：还要再补一次分享，只拿标识、没有奖励。
+    const keyless = createHarness({
+        snapshot: makeSnapshot({ daily: { seedClaimed: true, shared: true, shareKeySaved: false } }),
+    });
+    await keyless.automation.runYishuAutomation(ALL_ON);
+    assert.deepEqual(keyless.calls.filter(entry => entry[0] !== 'getActivity').map(entry => entry[0]), ['shareShop']);
 });
 
 test('commission is claimed only when the server says it is claimable', async () => {
@@ -704,4 +712,51 @@ test('默认不enable高价直卖时行为不变（未到点仍不扫不卖）',
     // ALL_ON 里领种子/分享/提成也开着，所以会读状态，但卖薯被闸门挡住。
     assert.equal(harness.sells().length, 0);
     assert.equal(harness.calls.filter(entry => entry[0] === 'scanFriends').length, 0);
+});
+
+// 2026-11-28 起，比价池本身只包含「自家 + 当天分享过的账号」，
+// 自动任务不再需要按 share_key 二次过滤：缺标识的铺子连 price 都查不到，进不了 shops。
+// 真遇到标识正好被删（文件清掉 / 跨日）时，卖薯会抛 YSHF_SHARE_KEY_MISSING 被跳过。
+test('比价池里最高价直接成交，不再二次筛标识', async () => {
+    const harness = createHarness({
+        snapshot: makeSnapshot({ sweetPotatoBalance: '30' }),
+        shops: [
+            makeShop({ gid: '900', name: '甲', totalPrice: '400', quota: '1000', shareKeyKnown: true }),
+            makeShop({ gid: '901', name: '乙', totalPrice: '300', quota: '1000', shareKeyKnown: true }),
+        ],
+    });
+    await harness.automation.runYishuAutomation(ALL_ON);
+
+    const sells = harness.sells();
+    assert.equal(sells.length, 1);
+    assert.equal(sells[0][1], '900', '池里最高价直接卖，不做额外筛选');
+    assert.ok(harness.logs.some(entry => String(entry.message).includes('卖出 30 个蜜薯')));
+});
+
+// 2026-11-28 晚：铺主重新分享会让旧链接作废（服务端 1034184）。
+// 自动任务遇到它必须换下一家继续卖 —— 服务层已经删了那条死链，
+// 下轮它自然不在候选池，但这一轮剩下的蜜薯不能因此不卖。
+test('售卖撞到分享链接失效时换下一家，不判整轮失败', async () => {
+    const harness = createHarness({
+        snapshot: makeSnapshot({ sweetPotatoBalance: '30' }),
+        shops: [
+            makeShop({ gid: '900', name: '旧链接', totalPrice: '400', quota: '1000' }),
+            makeShop({ gid: '901', name: '正常', totalPrice: '300', quota: '1000' }),
+        ],
+        sell: (friendGid, count) => {
+            if (friendGid === '900') {
+                const error = new Error('900 的分享链接已失效（对方多半重新分享过一次）');
+                error.code = 'YSHF_SHARE_KEY_EXPIRED';
+                throw error;
+            }
+            return { count, price: '300', income: String(Number(count) * 300) };
+        },
+    });
+    await harness.automation.runYishuAutomation(ALL_ON);
+
+    assert.deepEqual(harness.sells().map(entry => entry[1]), ['900', '901']);
+    assert.ok(harness.logs.some(entry => String(entry.message).includes('换下一家')));
+    assert.ok(harness.logs.some(entry => String(entry.message).includes('卖出 30 个蜜薯')));
+    // 不能报「卖薯失败」：那是留给真正该停手的情况（回包不可信等）。
+    assert.equal(harness.logs.some(entry => String(entry.message).includes('卖薯失败')), false);
 });

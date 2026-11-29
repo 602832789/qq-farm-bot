@@ -170,6 +170,8 @@ const INPUT_SURFACE = [
     ['activity-center/yishuhuanfu-routes.ts', 'limit', 'query', 'int', 'service', ['src/services/activity-center/yishuhuanfu.ts', 'FRIEND_SCAN_MAX_LIMIT']],
     // force 只认 true / '1'，其余一律当 false，服务层用 FRIEND_SCAN_TTL_MS 决定要不要走缓存。
     ['activity-center/yishuhuanfu-routes.ts', 'force', 'query', 'text', 'service', ['src/services/activity-center/yishuhuanfu.ts', 'FRIEND_SCAN_TTL_MS']],
+    ['activity-center/yishuhuanfu-routes.ts', 'gid', 'body', 'int', 'service', ['src/services/activity-center/yishuhuanfu.ts', 'INVALID_YSHF_SHOP_GID']],
+    ['activity-center/yishuhuanfu-routes.ts', 'text', 'body', 'text', 'service', ['src/services/activity-center/yishuhuanfu.ts', 'INVALID_YSHF_SHARE_KEY']],
     ['activity-center/qingmei-routes.ts', 'count', 'body', 'int', 'service', ['src/services/activity-center/qingmei.ts', 'positiveDecimal(input, \'INVALID_QINGMEI_COUNT\'']],
     ['activity-center/qingmei-routes.ts', 'ingredients', 'body', 'int-list', 'service', ['src/services/activity-center/qingmei.ts', 'positiveDecimal(entry?.uid']],
     ['activity-center/qixi-routes.ts', 'friendGid', 'body', 'int', 'service', ['src/services/activity-center/qixi.ts', 'positiveDecimal(friendGidInput']],

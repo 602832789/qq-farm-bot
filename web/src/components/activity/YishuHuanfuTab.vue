@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { YishuHuanfuActivityDto, YishuHuanfuCatalogEntryDto, YishuHuanfuFriendShopDto, YishuHuanfuRecordDto } from '@/stores/activity-center'
 import { computed, ref } from 'vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
 
 const props = defineProps<{
   activity: YishuHuanfuActivityDto | null
@@ -10,10 +11,14 @@ const props = defineProps<{
   pendingExchange: boolean
   pendingQuote: boolean
   pendingCommission: boolean
+  pendingImportKey: boolean
+  pendingForgetShop: boolean
   friendShops: YishuHuanfuFriendShopDto[]
   friendShopsLoading: boolean
   friendScanAt: number
   friendScanNote: string
+  // 上一轮因为分享链接失效（服务端 1034184）被移出比价的铺子。
+  expiredShops: { gid: string, name: string }[]
   records: YishuHuanfuRecordDto[]
   recordsLoading: boolean
   recordsNote: string
@@ -36,6 +41,10 @@ const emit = defineEmits<{
   refreshQuote: []
   claimCommission: []
   loadRecords: []
+  // 手动导入好友当天分享标识：贴分享链接/卡片文本或 UUID。
+  importShareKey: [gid: string, text: string]
+  // 把某家铺子移出比价列表（删掉标识存档，面板账号下次分享会重新出现）。
+  forgetShop: [gid: string]
 }>()
 
 type TabKey = 'shop' | 'store' | 'compare'
@@ -57,6 +66,23 @@ const sweetPotato = computed(() => activity.value?.sweetPotatoBalance ?? null)
 const sweetPotatoCount = computed(() => Number(sweetPotato.value || '0'))
 const luckCoin = computed(() => Number(activity.value?.luckCoinBalance ?? '0'))
 const canSell = computed(() => !!activity.value?.actions.sell.enabled && sweetPotatoCount.value > 0)
+// 已分享 ≠ 标识已落盘。真实情况是「今天分享过，但那串 share_key 没被记下来」
+// （进程重启、版本更新之前分享的）。这种账号还能再分享一次，只补标识、没有奖励。
+const shareKeyPending = computed(() => !!activity.value?.daily.shared && !activity.value?.daily.shareKeySaved)
+const shareStateText = computed(() => {
+  const daily = activity.value?.daily
+  if (!daily?.shared)
+    return '分享可触发暴击'
+  return daily.shareKeySaved ? '今日已分享' : '已分享·标识未记录'
+})
+const shareButtonText = computed(() => {
+  if (props.pendingShare)
+    return '分享中…'
+  const daily = activity.value?.daily
+  if (!daily?.shared)
+    return '分享收购价'
+  return daily.shareKeySaved ? '今日已分享' : '补分享标识'
+})
 const catalog = computed(() => activity.value?.catalog || [])
 const canExchange = computed(() => !!activity.value?.actions.exchange.enabled)
 // 资源条只留福气币与蜜薯：红薯种子每天固定 28 个、只影响种植，读不到也不影响做决策，
@@ -113,16 +139,28 @@ const manualQuoteMatch = computed(() => {
 const targetShop = computed(() => {
   if (!targetGid.value)
     return null
-  return props.friendShops.find(entry => entry.gid === targetGid.value) || manualQuoteMatch.value
+  // 手动查到的行情优先：它是刚点「查行情」拉回来的那一份，比列表里的新。
+  // 列表里那份的 shareKeyKnown 可能还是补标识之前的旧值，拿它判断会让输入框收不起来。
+  return manualQuoteMatch.value || props.friendShops.find(entry => entry.gid === targetGid.value) || null
 })
 
 /** GID 只允许数字：粘贴带空格的号码时直接清掉，省得后端报「参数无效」。 */
 function onGidInput(value: string) {
-  targetGid.value = String(value || '').replace(/\D/g, '').slice(0, 20)
+  const next = String(value || '').replace(/\D/g, '').slice(0, 20)
+  // 换了号码，上一个号贴进来的分享标识就作废了，别让「保存」把它写到新号头上。
+  // 标识输入框只有填了 GID 才会出现，所以这里清空不会误伤「先贴标识再填号」的情况。
+  if (next !== targetGid.value)
+    resetShareKeyInput()
+  targetGid.value = next
+}
+
+function resetShareKeyInput() {
+  shareKeyText.value = ''
+  shareKeyEditing.value = false
 }
 
 function queryTargetQuote() {
-  const gid = targetGid.value.trim()
+  const gid = asText(targetGid.value)
   if (!gid || props.targetQuoteLoading)
     return
   emit('queryShop', gid)
@@ -140,7 +178,7 @@ const unitPrice = computed(() => {
 })
 
 const sellCount = computed(() => {
-  const raw = sellCountText.value.trim()
+  const raw = asText(sellCountText.value)
   if (!raw)
     return sweetPotatoCount.value
   const parsed = Math.floor(Number(raw))
@@ -184,8 +222,24 @@ function openCompare() {
 }
 
 function pickTarget(gid: string) {
+  if (gid !== targetGid.value)
+    resetShareKeyInput()
   targetGid.value = gid
   tab.value = 'shop'
+}
+
+/**
+ * 取输入框里的文本。
+ * 教训：`<input type="number" v-model="x">` 在 Vue 3 里会把 x 自动转成 **number**，
+ * 之后任何 `x.value.trim()` 都会抛 "trim is not a function"。所以这里不再假设
+ * ref 一定是字符串——统一过一遍 String()，同时数字输入框也改成了 text + 自己过滤。
+ */
+function asText(value: unknown): string {
+  return String(value ?? '').trim()
+}
+
+function onSellCountInput(value: string) {
+  sellCountText.value = String(value || '').replace(/\D/g, '').slice(0, 9)
 }
 
 function fillMax() {
@@ -198,7 +252,7 @@ function submitSell() {
   emit('sell', {
     friendGid: targetGid.value,
     // 空输入表示卖出背包全部，交给后端按当前余额裁决。
-    count: sellCountText.value.trim() ? sellCount.value : null,
+    count: asText(sellCountText.value) ? sellCount.value : null,
   })
 }
 
@@ -207,13 +261,118 @@ function submitSell() {
 // 点开弹窗再填数量（参考同类工具的做法：避免误触一换就是多份）。
 const exchangeTarget = ref<YishuHuanfuCatalogEntryDto | null>(null)
 const exchangeQty = ref(1)
+// 手动粘贴对方的分享标识（链接/卡片文本都行），用于面板外的真人好友。
+const shareKeyText = ref('')
+// 已经带上标识时默认折叠成一行状态，想换标识再点开输入框。
+const shareKeyEditing = ref(false)
+
+// 比价页的「手动添加铺子」：面板外的真人好友只能靠手填 gid + 标识进池。
+const addShopOpen = ref(false)
+const addShopGid = ref('')
+const addShopKey = ref('')
+const addShopValid = computed(() => /^\d{5,20}$/.test(asText(addShopGid.value)) && asText(addShopKey.value).length >= 16)
+
+function toggleAddShop() {
+  addShopOpen.value = !addShopOpen.value
+  if (!addShopOpen.value) {
+    addShopGid.value = ''
+    addShopKey.value = ''
+  }
+}
+
+// 移出比价要二次确认：删掉的是本地保存的分享标识，点错了得重新找对方要一次链接。
+const forgetTarget = ref<YishuHuanfuFriendShopDto | null>(null)
+const forgetMessage = computed(() => {
+  const shop = forgetTarget.value
+  if (!shop)
+    return ''
+  return `确定把「${shop.name || shop.gid}」移出比价列表吗？删掉的是本地保存的分享标识；`
+    + '如果它是面板账号，下次分享铺子还会重新出现。'
+})
+
+function askForgetShop(shop: YishuHuanfuFriendShopDto) {
+  if (shop.own || props.pendingForgetShop)
+    return
+  forgetTarget.value = shop
+}
+
+function confirmForgetShop() {
+  const target = forgetTarget.value
+  forgetTarget.value = null
+  if (target)
+    emit('forgetShop', target.gid)
+}
+
+function submitAddShop() {
+  if (!addShopValid.value || props.pendingImportKey)
+    return
+  emit('importShareKey', asText(addShopGid.value), asText(addShopKey.value))
+  // 标识是一次性凭据，落盘后就没必要留在输入框里；GID 也清掉，避免重复提交同一个。
+  addShopGid.value = ''
+  addShopKey.value = ''
+}
+
+/** 标识太长（36 位 UUID），列表里只显示头尾，完整值放 title。 */
+function shortKey(value: string) {
+  const key = String(value || '')
+  if (key.length <= 17)
+    return key
+  return `${key.slice(0, 8)}…${key.slice(-6)}`
+}
+
+// 2026-11-28 起卖给别人必须带对方当天的分享标识（服务端校验）。
+// 自己的 GID 走自卖，不需要；填了别人的号就必须有。
+const ownGid = computed(() => String(activity.value?.shop.gid || ''))
+const needsShareKey = computed(() => {
+  if (!targetGid.value)
+    return false
+  if (targetShop.value?.own)
+    return false
+  return targetGid.value !== ownGid.value
+})
+
+// 三态：true 已确认带上今日标识 / false 明确没有 / null 还没查行情、不知道。
+// 关键点在 null 也要露出输入框：没标识时 cmd 92 可能查不到铺子，
+// 若「查不到就不给输入框」，用户就永远补不上标识，售卖被卡死。
+const targetKeyKnown = computed<boolean | null>(() => {
+  if (!needsShareKey.value)
+    return true
+  const shop = targetShop.value
+  if (!shop)
+    return null
+  return shop.shareKeyKnown !== false
+})
+const showShareKeyInput = computed(() => needsShareKey.value
+  && (targetKeyKnown.value !== true || shareKeyEditing.value))
+const shareKeyActionLabel = computed(() => {
+  if (props.pendingImportKey)
+    return '保存中…'
+  if (targetKeyKnown.value === true)
+    return '更新'
+  return targetKeyKnown.value === null ? '保存并查询' : '保存'
+})
+
+// 换目标 GID 时把上一个号的标识原文丢掉，避免顺手贴到别人头上。
+function submitShareKey() {
+  const gid = asText(targetGid.value)
+  const text = asText(shareKeyText.value)
+  if (!gid || !text || props.pendingImportKey)
+    return
+  emit('importShareKey', gid, text)
+  // 贴进来的原文只在这一步有用：后端会归一化成 UUID 落盘，保存后马上重查行情，
+  // 成败都由行情回执说话，输入框留着原文反而会让人以为还没存进去。
+  shareKeyText.value = ''
+  shareKeyEditing.value = false
+}
 
 // 上限取「本档剩余可兑」和「福气币够买几次」的较小值；余额为 0 时仍然允许 1，交给服务端裁决。
-function maxCountOf(entry: { index: number, price: string, limit: string }) {
+// 剩余量用后端算好的 remaining（limit − 已兑换），兑换后会被回写，不能拿 limit 当剩余用。
+function maxCountOf(entry: { index: number, price: string, limit: string, remaining: string }) {
   const price = Number(entry.price || '0')
   const limit = Number(entry.limit || '0')
+  const remaining = Number(entry.remaining || '0')
   const byBalance = price > 0 ? Math.floor(luckCoin.value / price) : 1
-  const byLimit = limit > 0 ? limit : Number.POSITIVE_INFINITY
+  const byLimit = limit > 0 ? remaining : Number.POSITIVE_INFINITY
   const max = Math.min(Number.isFinite(byBalance) ? byBalance : 1, byLimit)
   return Math.max(1, Number.isFinite(max) ? Math.floor(max) : 1)
 }
@@ -254,8 +413,11 @@ function confirmExchange() {
   exchangeTarget.value = null
 }
 
-function canExchangeEntry(entry: { index: number, price: string, limit: string, exchangeable: boolean }) {
+function canExchangeEntry(entry: { index: number, price: string, limit: string, remaining: string, exchangeable: boolean }) {
   if (!entry.exchangeable)
+    return false
+  // 剩余次数为 0 直接置灰，别再让用户点进弹窗后被后端拒一次。
+  if (Number(entry.limit || '0') > 0 && Number(entry.remaining || '0') <= 0)
     return false
   // 余额没读到时不要一棍子打死：放行到下单接口，由后端按真实余额给出准话。
   if (activity.value?.luckCoinBalance === null || activity.value?.luckCoinBalance === undefined)
@@ -377,7 +539,7 @@ function scanAgo() {
               <span>每日动作</span>
               <strong>{{ activity.daily.seedClaimed ? '种子已领' : '待领种子' }}</strong>
             </div>
-            <em class="soft">{{ activity.daily.shared ? '今日已分享' : '分享可触发暴击' }}</em>
+            <em class="soft">{{ shareStateText }}</em>
           </div>
           <!-- 种子是否已领改由服务端状态槽 130.1 的 claims.seed_claimed 直接给出，
                不再需要“行情已生成”这种间接提示。 -->
@@ -399,9 +561,15 @@ function scanAgo() {
               :disabled="busy || !activity.actions.share.enabled"
               @click="emit('share')"
             >
-              {{ activity.daily.shared ? '今日已分享' : (pendingShare ? '分享中…' : '分享收购价') }}
+              {{ shareButtonText }}
             </button>
           </div>
+          <!-- 已分享 ≠ 标识已落盘：分享过但没有本地标识的账号，再点一次只补标识，
+               没有暴击加成与种子奖励（当天标识固定不变，所以补一次就够）。 -->
+          <p v-if="shareKeyPending" class="daily-note">
+            今天已经分享过，但这次的分享标识没记下来（进程重启或版本更新前分享的）。
+            再点一次「补分享标识」即可：当天标识固定不变，只是不会再有暴击加成和种子奖励。
+          </p>
         </section>
 
         <section class="yshf-panel commission-panel">
@@ -497,15 +665,58 @@ function scanAgo() {
             填好 GID 后点「查行情」，先确认单价和剩余额度再卖。
           </p>
 
+          <!-- 2026-11-28 起卖给别人要带对方当天的分享标识；面板外的真人好友只能手动贴一次。
+               面板账号会自己分享、标识自动落盘，所以填自己或面板账号时不会出现这一行。
+               判定只看「GID 是不是别人的」——不依赖是否已查到行情，否则没标识就查不到铺子、
+               查不到铺子又不给输入框，会把售卖锁死。 -->
+          <template v-if="needsShareKey">
+            <div v-if="targetKeyKnown === true && !showShareKeyInput" class="share-key-state">
+              <span>
+                已带对方今日分享标识
+                <em v-if="targetShop?.shareKey" class="share-key-text" :title="targetShop.shareKey">{{ shortKey(targetShop.shareKey) }}</em>
+              </span>
+              <button type="button" class="link" @click="shareKeyEditing = true">
+                换一个
+              </button>
+            </div>
+            <template v-else>
+              <label class="sell-input">
+                <span>分享标识</span>
+                <input
+                  v-model="shareKeyText"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="粘贴对方分享的链接或标识"
+                >
+                <button
+                  type="button"
+                  class="link"
+                  :disabled="pendingImportKey || !asText(shareKeyText)"
+                  @click="submitShareKey"
+                >
+                  {{ shareKeyActionLabel }}
+                </button>
+              </label>
+              <p class="sell-hint" :class="{ warning: targetKeyKnown === false }">
+                <template v-if="targetKeyKnown === false">
+                  这家没有今天的分享标识，服务端会拒收。让对方在游戏里分享一次铺子，或把对方分享的链接贴进来。
+                </template>
+                <template v-else>
+                  卖给好友要带对方当天的分享标识：贴对方分享的链接或 UUID，保存后自动查一次行情。
+                </template>
+              </p>
+            </template>
+          </template>
+
           <label class="sell-input">
             <span>出售数量</span>
             <input
-              v-model="sellCountText"
-              type="number"
-              min="1"
-              :max="sweetPotatoCount"
+              :value="sellCountText"
+              type="text"
               :placeholder="`全部 ${formatNumber(sweetPotatoCount)}`"
               inputmode="numeric"
+              autocomplete="off"
+              @input="onSellCountInput(($event.target as HTMLInputElement).value)"
             >
             <button type="button" class="link" @click="fillMax">最大</button>
           </label>
@@ -524,7 +735,7 @@ function scanAgo() {
           <button
             type="button"
             class="yshf-button primary wide"
-            :disabled="busy || !canSell || sellCount <= 0 || targetClosed"
+            :disabled="busy || !canSell || sellCount <= 0 || targetClosed || (needsShareKey && targetKeyKnown === false)"
             @click="submitSell"
           >
             {{ pendingSell ? '出售中…' : (targetGid ? '卖给他' : '卖给自己') }}
@@ -551,15 +762,9 @@ function scanAgo() {
             <img v-if="entry.image" :src="entry.image" :alt="goodsTitle(entry)">
             <span v-else class="catalog-placeholder">#{{ entry.index }}</span>
           </div>
-          <p class="catalog-name">
-            {{ goodsTitle(entry) }}
-          </p>
-          <p class="catalog-limit">
-            限购 {{ entry.limit }}
-          </p>
-          <p class="catalog-price">
-            {{ formatPrice(entry.price) }} 福气币 / 次
-          </p>
+          <p class="catalog-name">{{ goodsTitle(entry) }}</p>
+          <p class="catalog-limit">限购 {{ entry.remaining }}/{{ entry.limit }}</p>
+          <p class="catalog-price">{{ formatPrice(entry.price) }} 福气币 / 次</p>
           <button
             type="button"
             class="catalog-buy"
@@ -593,13 +798,57 @@ function scanAgo() {
         </button>
       </div>
       <p class="compare-hint">
-        用 GID 逐个查今日收购价（只读命令，不占用对方额度，对方也收不到通知）；候选包含面板里其它账号的好友，非好友也能卖。
+        比价池 = 本账号 + 面板里当天分享过的账号（每个账号分享后，它的 gid 和分享标识会自动落盘）。
+        2026-11-28 起连查价都要带对方标识：不带标识去查别人的 GID，服务端只会退回自己铺子的数据，
+        所以面板外的好友要先贴一次他的分享链接才能进池。
         {{ ranking || '挑个价高的铺子卖，比卖给自己更划算。' }}
       </p>
-      <p v-if="friendScanNote" class="compare-note">
-        {{ friendScanNote }}<template v-if="friendScanAt">
-          （{{ scanAgo() }}）
-        </template>
+
+      <!-- 面板外的真人好友：手填 GID + 标识进池。标识一次有效一天，跨日重新分享。 -->
+      <div class="compare-add">
+        <button
+          type="button"
+          class="yshf-button ghost compact"
+          :disabled="friendShopsLoading"
+          @click="toggleAddShop"
+        >
+          {{ addShopOpen ? '收起' : '＋ 手动添加铺子' }}
+        </button>
+        <div v-if="addShopOpen" class="compare-add__form">
+          <input
+            v-model="addShopGid"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            placeholder="对方 GID"
+            @input="addShopGid = String(($event.target as HTMLInputElement).value || '').replace(/\D/g, '').slice(0, 20)"
+          >
+          <input
+            v-model="addShopKey"
+            type="text"
+            autocomplete="off"
+            placeholder="对方分享的链接或标识"
+          >
+          <button
+            type="button"
+            class="catalog-buy narrow"
+            :disabled="!addShopValid || pendingImportKey"
+            @click="submitAddShop"
+          >
+            {{ pendingImportKey ? '保存中…' : '加入比价' }}
+          </button>
+        </div>
+      </div>
+
+      <p v-if="friendScanNote" class="compare-note">{{ friendScanNote }}<template v-if="friendScanAt">（{{ scanAgo() }}）</template></p>
+      <!-- 失效的铺子单列出来：这不是网络错误，是对方重新分享过、旧链接被作废了。
+           点「重新比价」也不会好，必须等对方再分享一次（面板账号可以点「补分享标识」）。 -->
+      <p v-if="expiredShops.length" class="compare-note warning">
+        分享链接已失效（对方重新分享过，旧链接作废），已移出比价：
+        <span v-for="(shop, index) in expiredShops" :key="shop.gid">
+          {{ shop.name || shop.gid }}<template v-if="shop.name">（{{ shop.gid }}）</template>{{ index === expiredShops.length - 1 ? '' : '、' }}
+        </span>
+        。等对方重新分享一次铺子，或把他的新链接贴进来。
       </p>
 
       <div v-if="friendShops.length" class="compare-list">
@@ -609,9 +858,16 @@ function scanAgo() {
             <strong>
               {{ shop.name || shop.gid }}
               <em v-if="shop.own">自己</em>
-              <em v-else-if="shop.via === 'panel'" class="panel-source" :title="shop.panelAccount ? `${shop.panelAccount} 的好友` : '面板其它账号的好友'">其它号好友</em>
+              <em v-else-if="shop.shareKeySource === 'manual'" class="panel-source" title="手动填进来的标识，如果查价 / 卖薯报错，先怀疑这条">手填</em>
+              <em v-else-if="shop.via === 'panel'" class="panel-source" title="该账号自己分享后自动落盘的标识">已分享</em>
             </strong>
             <span>GID {{ shop.gid }}</span>
+            <!-- 标识要完整显示：这一行右侧有富余宽度，截断反而没法核对是哪条链接。
+                 自己的铺子也显示（自己那份用于对照别人贴进来的链接）。 -->
+            <span v-if="shop.shareKey" class="share-key-text" :title="shop.shareKey">
+              标识 {{ shop.shareKey }}
+            </span>
+            <span v-else-if="shop.own" class="share-key-text muted">标识 —（今天还没分享铺子）</span>
           </div>
           <div class="quote">
             <strong>{{ formatNumber(shop.totalPrice) }}</strong>
@@ -619,21 +875,44 @@ function scanAgo() {
             <span v-if="shop.unlimited">还可收 不限</span>
             <span v-else>还可收 {{ formatNumber(shop.quota) }}</span>
             <span v-if="shop.canSell === false" class="closed">当前不收</span>
+            <span v-else-if="!shop.shareKeyKnown" class="closed" title="2026-11-28 起，卖给好友要带对方当天的分享标识">未分享·只能看价</span>
           </div>
           <button
             type="button"
             class="catalog-buy narrow"
-            :disabled="shop.canSell === false || (!shop.unlimited && Number(shop.quota || '0') <= 0)"
+            :disabled="shop.canSell === false || !shop.shareKeyKnown || (!shop.unlimited && Number(shop.quota || '0') <= 0)"
             @click="pickTarget(shop.own ? '' : shop.gid)"
           >
             {{ shop.own ? '卖自己' : '卖给他' }}
           </button>
+          <!-- 自己的铺子不能移除，但按钮照样留着并置灰：少一个按钮整行会歪，
+               和「卖给他」并排看着更整齐。 -->
+          <button
+            type="button"
+            class="compare-remove"
+            :disabled="pendingForgetShop || shop.own"
+            :title="shop.own ? '自己的铺子不能移出比价' : '把这家移出比价列表（删掉它的分享标识存档）'"
+            @click="askForgetShop(shop)"
+          >
+            移出
+          </button>
         </article>
       </div>
       <p v-else-if="!friendShopsLoading" class="catalog-empty">
-        还没有比价结果，点「重新比价」把好友铺子扫一遍。
+        还没有比价结果，点「重新比价」扫一遍自己和面板账号的铺子。
       </p>
     </section>
+
+    <ConfirmModal
+      :show="forgetTarget !== null"
+      title="移出比价列表"
+      type="danger"
+      :message="forgetMessage"
+      confirm-text="移出"
+      :loading="pendingForgetShop"
+      @confirm="confirmForgetShop"
+      @cancel="forgetTarget = null"
+    />
 
     <section v-if="activity?.rules?.paragraphs?.length" class="yshf-panel rules-panel">
       <div class="section-heading">
@@ -656,7 +935,7 @@ function scanAgo() {
             <img v-if="exchangeTarget.image" :src="exchangeTarget.image" :alt="goodsTitle(exchangeTarget)">
             <div>
               <strong>{{ goodsTitle(exchangeTarget) }}</strong>
-              <span>{{ formatPrice(exchangeTarget.price) }} 福气币 / 个 · 限购 {{ exchangeTarget.limit }}</span>
+              <span>{{ formatPrice(exchangeTarget.price) }} 福气币 / 个 · 限购 {{ exchangeTarget.remaining }}/{{ exchangeTarget.limit }}</span>
             </div>
           </div>
           <button type="button" class="exchange-close" aria-label="关闭" @click="closeExchange">
@@ -940,6 +1219,11 @@ function scanAgo() {
   font-size: 12px;
   line-height: 1.6;
   color: var(--ui-muted);
+}
+
+/* 链接失效的提示要能被注意到（它和「查询失败」不是一回事，重试无用）。 */
+.compare-note.warning {
+  color: var(--ui-warning);
 }
 
 /* 提成领取按钮：与兑换按钮同一套暖色，可领时实心、不可领时描边。 */
@@ -1261,6 +1545,92 @@ function scanAgo() {
 
 .sell-hint.warning {
   color: var(--yshf-accent-soft);
+}
+
+/* 已经带上对方今日标识时的折叠态：一行弱提示 + 「换一个」，
+   不再常驻一个空输入框占位置。 */
+.share-key-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--yshf-chip-bg);
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+
+/* 分享标识（UUID）本身：等宽字体 + 弱色，一眼能看出是凭据而不是备注。 */
+.share-key-text {
+  font-family: var(--ui-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  font-style: normal;
+  color: var(--ui-muted);
+  opacity: 0.85;
+  cursor: help;
+}
+
+/* 比价行里完整显示标识：正常宽度下整串可见，窗口太窄才省略，完整值仍在 title 里。 */
+.compare-row .share-key-text {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-key-text.muted {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 行尾的「移出比价」小按钮。 */
+/* 和「卖给他」同一套药丸形制（同样 padding / 圆角 / 字号），只换警示色，
+   这样并排两个按钮宽度一致、基线对齐；自己的铺子置灰但仍占位。 */
+.compare-remove {
+  flex: none;
+  min-width: 64px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--yshf-accent-soft) 45%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--yshf-accent-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.compare-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--yshf-accent-soft) 10%, transparent);
+}
+
+.compare-remove:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 比价页的手动添加入口。 */
+.compare-add {
+  margin: 8px 0 4px;
+}
+
+.compare-add__form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.compare-add__form input {
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-surface-solid);
+  font-size: 12px;
+  color: var(--ui-ink);
 }
 
 .link {
