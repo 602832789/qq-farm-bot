@@ -150,7 +150,7 @@ const localStrategySettings = ref({
   plantOrderRandom: false,
   plantDelaySeconds: 0,
   intervals: { farmMin: 20, farmMax: 25, friendMin: 30, friendMax: 35 },
-  friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true },
+  friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true, harvestOnly: true },
 })
 
 const plantingStrategyOptions = [
@@ -191,6 +191,7 @@ function syncLocalStrategySettings() {
         start: '23:00',
         end: '07:00',
         continueFarm: true,
+        harvestOnly: true,
         ...(settings.value.friendQuietHours || {}),
       },
     }))

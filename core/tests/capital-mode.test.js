@@ -75,6 +75,7 @@ function reset() {
     capital._state.phase = 'idle';
     capital._state.autoDogId = 0;
     capital._state.lastAttemptAt = 0;
+    capital._state.guardMaturityAt = 0;
     tasks.clear();
     petCalls.length = 0;
     capitalConfig = { enabled: true, dogId: 7, leadSeconds: 10 };
@@ -167,13 +168,29 @@ test('配置的狗没有拥有时不派，phase 必须收回 idle', async () => 
     assert.deepEqual(petCalls, []);
 });
 
-test('派出成功：记录归属、注册 120 秒兜底召回', async () => {
+test('派出成功：记录归属、兜底召回覆盖提前派出时间', async () => {
     reset();
     assert.equal(await capital.prepareForFarmOperation(OPS), true);
     assert.deepEqual(petCalls, ['deploy:7']);
     assert.equal(capital._state.phase, 'deployed');
     assert.equal(capital._state.autoDogId, 7);
-    assert.equal(tasks.get('withdraw_safety')?.ms, 120000, '必须有 120 秒安全召回兜底');
+    assert.equal(tasks.get('withdraw_safety')?.ms, 130000, '兜底必须覆盖 leadSeconds + 120 秒');
+});
+
+test('防偷菜：同一批作物只提前唤醒守护一次，失败也记录尝试', async () => {
+    reset();
+    const matureAt = Math.floor(Date.now() / 1000) + 30;
+    assert.equal(capital.hasGuardForMaturity(matureAt), false);
+    assert.equal(await capital.prepareForFarmOperation({ ...OPS, matureAtSec: matureAt }), true);
+    assert.equal(capital.hasGuardForMaturity(matureAt), true, '已派出后 worker 应恢复成熟点抢收节奏');
+    assert.equal(capital.hasGuardForMaturity(matureAt + 1000), false, '下一批作物需要重新守护');
+    assert.equal(capital._state.guardMaturityAt, matureAt);
+
+    reset();
+    deployImpl = async () => { throw new Error('网关超时'); };
+    const failedAt = matureAt + 5000;
+    assert.equal(await capital.prepareForFarmOperation({ ...OPS, matureAtSec: failedAt }), false);
+    assert.equal(capital.hasGuardForMaturity(failedAt), true, '派出失败也要记账，避免 200ms 空转');
 });
 
 test('deployDog 抛错时不留下 deploying 状态，5 秒节流后可重试', async () => {

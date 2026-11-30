@@ -438,7 +438,7 @@ onMounted(load)
               定时守护
             </h2>
             <p class="mt-2 max-w-sm text-sm text-gray-500 leading-6 dark:text-gray-400">
-              按作物成熟时间自动派出宠物，收获完成 5 秒后自动召回。
+              按作物成熟时间提前派出守护宠物，缩小成熟后被偷的窗口；收获完成 5 秒后自动召回。
             </p>
           </div>
           <div class="mt-6 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
@@ -469,7 +469,7 @@ onMounted(load)
                 <input v-model.number="capitalDraft.leadSeconds" type="number" min="5" max="300" class="h-10 w-full border border-gray-200 rounded-lg bg-[var(--input-bg)] px-3 pr-10 text-sm text-gray-900 outline-none dark:border-gray-600 focus:border-[var(--theme-primary)] dark:text-gray-100 focus:ring-2 focus:ring-[color-mix(in_srgb,var(--theme-primary)_18%,transparent)]">
                 <span class="absolute right-3 top-1/2 text-xs text-gray-400 -translate-y-1/2">秒</span>
               </div>
-              <small class="mt-1.5 block text-xs text-gray-500 dark:text-gray-400">允许范围 5–300 秒</small>
+              <small class="mt-1.5 block text-xs text-gray-500 dark:text-gray-400">成熟前这么久提前派狗防偷；允许范围 5–300 秒</small>
             </label>
           </div>
 

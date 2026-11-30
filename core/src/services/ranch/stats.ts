@@ -142,4 +142,28 @@ function getToday(): DailyStats {
     return read(accountId());
 }
 
-module.exports = { recordAction, recordCurrencies, getRunCurrencies, getToday };
+/**
+ * 本次运行的牧场经验基线：进程内首次观测起算，重启或换号后重新累计。
+ * 升级预估的历史均值只用它，不用当日累计（同日重启会把速率放大几十倍）。
+ */
+let expRun: { id: string; baseline: number; current: number; startedAt: number } | null = null;
+
+function recordExp(exp: number): void {
+    const value = Number(exp);
+    if (!Number.isFinite(value) || value < 0) return;
+    const id = accountId();
+    const now = Date.now();
+    if (!expRun || expRun.id !== id) {
+        expRun = { id, baseline: value, current: value, startedAt: now };
+        return;
+    }
+    expRun.current = Math.max(expRun.current, value);
+}
+
+function getExpRun(): { baseline: number; current: number; delta: number; elapsedSec: number } | null {
+    if (!expRun) return null;
+    const elapsedSec = Math.max(0, (Date.now() - expRun.startedAt) / 1000);
+    return { baseline: expRun.baseline, current: expRun.current, delta: expRun.current - expRun.baseline, elapsedSec };
+}
+
+module.exports = { recordAction, recordCurrencies, getRunCurrencies, getToday, recordExp, getExpRun };

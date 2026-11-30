@@ -5,6 +5,7 @@ import api from '@/api'
 import { BUCKETS, formatCount, formatHours, sortFacilities, useRanchLoader, useRanchUnmountReset } from '@/components/ranch/ranch-shared'
 import RanchCareerPanel from '@/components/ranch/RanchCareerPanel.vue'
 import RanchGate from '@/components/ranch/RanchGate.vue'
+import RanchLevelForecast from '@/components/ranch/RanchLevelForecast.vue'
 import RunLogCard from '@/components/RunLogCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -51,6 +52,12 @@ const expHint = computed(() => {
     return '牧场已满级'
   const remain = Number(state.value.neededExp) - Number(state.value.currentExp)
   return `距 Lv.${Number(state.value.level) + 1} 还差 ${formatCount(Math.max(0, remain))} 经验`
+})
+// 牧场本次运行经验速率：后端用本次运行的经验增量 / 运行时长计算，
+// 与农场首页「本次经验/时」同口径，满级后没有速率就不再显示。
+const ranchExpRate = computed(() => {
+  const rate = Number(state.value?.levelForecast?.historyRate) || 0
+  return state.value?.neededExp && rate > 0 ? `${Math.floor(rate)}/时` : ''
 })
 
 const currency = (id: number) => state.value?.currencies?.find((c: any) => Number(c.id) === id)
@@ -324,6 +331,8 @@ const activeTodayCount = computed(() => todayTiles.value.filter(tile => tile.val
 
             <div class="ov-account__foot">
               <span>{{ expHint }}</span>
+              <span v-if="ranchExpRate" class="ov-exp-rate">本次经验/时 <b>{{ ranchExpRate }}</b></span>
+              <RanchLevelForecast v-if="isOnline" class="ov-forecast" :forecast="state?.levelForecast" />
             </div>
           </section>
 

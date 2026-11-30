@@ -193,6 +193,7 @@ export interface FriendQuietHoursConfig {
   start?: string
   end?: string
   continueFarm?: boolean
+  harvestOnly?: boolean
 }
 
 export interface PushChannelOption {
@@ -564,7 +565,7 @@ function createDefaultSettings(): SettingsState {
     bagSeedFallbackStrategy: 'level',
     prioritize2x2Crops: true,
     intervals: {},
-    friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true },
+    friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true, harvestOnly: true },
     automation: {},
     autoCodeRefresh: { offlineEnabled: true, offlineDelaySeconds: 60 },
     friendMonitor: createDefaultFriendMonitor(),

@@ -228,6 +228,9 @@ function applyConfigSnapshot(snapshot: Record<string, any> | undefined, options:
             continueFarm: cfg.friendQuietHours.continueFarm !== undefined
                 ? !!cfg.friendQuietHours.continueFarm
                 : (old.continueFarm !== undefined ? !!old.continueFarm : true),
+            harvestOnly: cfg.friendQuietHours.harvestOnly !== undefined
+                ? !!cfg.friendQuietHours.harvestOnly
+                : (old.harvestOnly !== undefined ? !!old.harvestOnly : true),
         };
     }
 

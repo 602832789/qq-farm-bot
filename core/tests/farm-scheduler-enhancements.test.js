@@ -119,13 +119,18 @@ test('立刻补跑一分钟最多三次，且消费一次就清空', () => {
 const plannerSrc = bodyOf(worker, 'function planNextFarmRun(nowMs: number, farmMs: number): number {', '\nfunction resetUnifiedSchedule')
     .replace('function planNextFarmRun(nowMs: number, farmMs: number): number', 'function planNextFarmRun(nowMs, farmMs)');
 
-function makePlanner({ wakeReason = null, maturityDelayMs = 0 } = {}) {
+function makePlanner({ wakeReason = null, maturityDelayMs = 0, maturityAtSec = null, guard = null, guardReady = false } = {}) {
     const sandbox = {
         consumeFarmWakeup: () => wakeReason,
         getOwnFarmMaturityDelayMs: () => maturityDelayMs,
+        // 有正延迟才代表「有计划」；延迟为 0 且没有墙钟就是「没有计划」。
+        getOwnFarmMaturityAtSec: () => (maturityAtSec !== null ? maturityAtSec : (maturityDelayMs > 0 ? 1_000 : 0)),
+        getConfigSnapshot: () => ({ capitalMode: guard }),
+        capitalModeGuard: { hasGuardForMaturity: () => guardReady },
         logFileOnly: () => {},
         FARM_MATURITY_WAKE_BUFFER_MS: 1500,
         FARM_WAKEUP_IMMEDIATE_MS: 200,
+        FARM_HARVEST_RETRY_MS: 4000,
         Number,
         Math,
     };
@@ -146,6 +151,23 @@ test('作物比常规轮询先熟时，到期线提前到成熟点 + 缓冲', ()
 test('作物比常规轮询晚熟时，常规轮询兜底，不会被推后', () => {
     const now = 1_000_000;
     assert.equal(makePlanner({ maturityDelayMs: 60_000 })(now, 22_000), now + 22_000);
+});
+
+test('防偷菜：开启定时守护后，到期线提前到成熟前 leadSeconds', () => {
+    const now = 1_000_000;
+    const guard = { enabled: true, dogId: 7, leadSeconds: 10 };
+    // 还有 30 秒成熟：提前 10 秒唤醒派狗，而不是等成熟瞬间才派。
+    assert.equal(makePlanner({ maturityDelayMs: 30_000, guard })(now, 22_000), now + 20_000);
+    // 狗已就位：恢复「成熟点 +1.5 秒」抢收，不再重复提前唤醒。
+    assert.equal(makePlanner({ maturityDelayMs: 30_000, guard, guardReady: true })(now, 22_000), now + 22_000);
+    // 距离成熟不足 leadSeconds 时不再提前，避免排到过去。
+    assert.equal(makePlanner({ maturityDelayMs: 5_000, guard })(now, 22_000), now + 6_500);
+});
+
+test('成熟点已到但还没收掉：不能退回 20~25 秒常规轮询', () => {
+    const now = 1_000_000;
+    // 墙钟已过（delay=0）但计划还在 = 这批作物还挂着没被收，用 4 秒重试而不是慢慢等。
+    assert.equal(makePlanner({ maturityDelayMs: 0, maturityAtSec: 1_000 })(now, 22_000), now + 4_000);
 });
 
 test('脏标记 / 收获失败的补跑优先于成熟点，且不会排到 1 秒以内空转', () => {
@@ -248,12 +270,30 @@ test('配置下发在统一调度器模式下能叫醒农场线', () => {
 test('整轮软预算、收获失败重试与成熟计划观察都已接线', () => {
     assert.match(farmScheduler, /FARM_ROUND_BUDGET_MS/);
     assert.match(farmScheduler, /const overBudget = /);
-    assert.equal((farmScheduler.match(/if \(overBudget\(\)\) return/g) || []).length, 3, '三个阶段边界都要有预算检查');
+    assert.equal((farmScheduler.match(/if \(shouldYieldStage\(\)\) return/g) || []).length, 3, '三个阶段边界都要有让路检查');
+    assert.match(farmScheduler, /const shouldYieldStage = \(\): boolean => overBudget\(\) \|\| \(!!automatic && yieldForMaturity\(\)\)/);
     assert.match(farmScheduler, /deadlineMs: Date\.now\(\) \+ FARM_ROUND_BUDGET_MS/);
     assert.match(farmScheduler, /observeOwnFarmMaturity\(lands, 'round'\)/);
     assert.match(farmScheduler, /requestFarmWakeup\('harvest_failed'\)/);
     assert.match(farmScheduler, /requestFarmWakeup\('budget_exceeded'\)/);
     assert.match(farmScheduler, /resetOwnFarmMaturity\(\)/);
+});
+
+test('成熟点已过但没收成：整片快照不能把「到点未收」抹掉', () => {
+    maturity.resetOwnFarmMaturity();
+    const nowSec = Math.floor(Date.now() / 1000);
+    maturity.setOwnFarmMatureAtForTest(nowSec - 10);
+    maturity.observeOwnFarmMaturity([{ plant: null }], 'round');
+    assert.equal(maturity.isOwnHarvestDue(), true, '快照里看不到已熟作物，但到点信号必须留住');
+    maturity.consumeDueOwnMaturity();
+    assert.equal(maturity.isOwnHarvestDue(), false, '收完要把到点计划消费掉，避免长任务反复让路');
+    maturity.resetOwnFarmMaturity();
+
+    // 未来的旧计划仍然要被整片快照作废（没有作物在长，就不能继续按旧墙钟唤醒）。
+    maturity.setOwnFarmMatureAtForTest(nowSec + 600);
+    maturity.observeOwnFarmMaturity([{ plant: null }], 'round');
+    assert.equal(maturity.getOwnFarmMaturityAtSec(), 0);
+    maturity.resetOwnFarmMaturity();
 });
 
 test('成熟计划自带宽限期与补跑限流，锁自带优先级与超时参数', () => {

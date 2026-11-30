@@ -22,7 +22,21 @@ const state = {
     phase: 'idle' as 'idle' | 'deploying' | 'deployed' | 'withdrawing',
     autoDogId: 0,
     lastAttemptAt: 0,
+    // 当前自动派出的狗守的是哪一次成熟；worker 用它在成熟前只提前唤醒一次，
+    // 避免 leadSeconds 窗口内每轮都把 nextFarmRunAt 钉在 200ms 后空转。
+    guardMaturityAt: 0,
 };
+// 已经为哪一次成熟做过派出尝试（成功或失败都算）。失败时不能让 worker 每 200ms
+// 反复提前唤醒同一批作物，否则就是空转；下一次成熟点到来时自然会被新值覆盖。
+let attemptedMaturityAt = 0;
+
+/** 这次成熟是否已经尝试过守护或已派出（成熟墙钟按秒比较）。 */
+function hasGuardForMaturity(atSec: number): boolean {
+    const target = Math.floor(Number(atSec) || 0);
+    if (target <= 0) return false;
+    if (state.phase === 'deployed' && state.autoDogId > 0 && state.guardMaturityAt === target) return true;
+    return attemptedMaturityAt === target;
+}
 
 function findNearestMatureSeconds(lands: any[], analysis: any): number | null {
     if (analysis && Array.isArray(analysis.harvestable) && analysis.harvestable.length) return 0;
@@ -42,6 +56,7 @@ function clearOwnership(): void {
     capitalScheduler.clear('withdraw_safety');
     state.phase = 'idle';
     state.autoDogId = 0;
+    state.guardMaturityAt = 0;
 }
 
 function releaseForManualCommand(): void {
@@ -49,12 +64,15 @@ function releaseForManualCommand(): void {
 }
 
 /** 收获前调用：临近成熟时自动派出守护宠物。 */
-async function prepareForFarmOperation({ lands, analysis, opType }: { lands?: any[]; analysis?: any; opType?: string }): Promise<boolean> {
+async function prepareForFarmOperation({ lands, analysis, opType, matureAtSec }: { lands?: any[]; analysis?: any; opType?: string; matureAtSec?: number }): Promise<boolean> {
     if (opType !== 'all' && opType !== 'harvest') return false;
     const config = getCapitalMode();
     if (!config.enabled || !config.dogId || state.phase !== 'idle') return false;
     const matureIn = findNearestMatureSeconds(lands || [], analysis);
-    if (matureIn === null || matureIn > config.leadSeconds || Date.now() - state.lastAttemptAt < 5000) return false;
+    if (matureIn === null || matureIn > config.leadSeconds) return false;
+    const guardFor = Math.floor(Number(matureAtSec) || (matureIn !== null ? getServerTimeSec() + matureIn : 0));
+    if (guardFor) attemptedMaturityAt = guardFor;
+    if (Date.now() - state.lastAttemptAt < 5000) return false;
     state.lastAttemptAt = Date.now();
     state.phase = 'deploying';
     try {
@@ -71,7 +89,10 @@ async function prepareForFarmOperation({ lands, analysis, opType }: { lands?: an
         await deployDog(config.dogId);
         state.autoDogId = config.dogId;
         state.phase = 'deployed';
-        capitalScheduler.setTimeoutTask('withdraw_safety', 120000, async () => {
+        state.guardMaturityAt = guardFor;
+        // 提前派出后守护窗口会比原来长：兜底召回必须覆盖 leadSeconds + 收获流程，
+        // 否则提前 5 分钟派出的狗会在作物成熟前被收回，正好露出被偷窗口。
+        capitalScheduler.setTimeoutTask('withdraw_safety', Math.max(120000, config.leadSeconds * 1000 + 120000), async () => {
             if (!state.autoDogId || state.phase !== 'deployed') return;
             const dogId = state.autoDogId;
             state.phase = 'withdrawing';
@@ -149,6 +170,7 @@ async function reconcileConfigChange(previous: any, next: any): Promise<void> {
 
 module.exports = {
     findNearestMatureSeconds,
+    hasGuardForMaturity,
     prepareForFarmOperation,
     handleFarmHarvested,
     reconcileConfigChange,

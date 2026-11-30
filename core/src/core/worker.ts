@@ -8,7 +8,8 @@ const { CONFIG, updateRuntimeConfig } = require('../config/config');
 const { getLevelExpProgress, loadConfigs } = require('../config/gameConfig');
 const { getAutomation, getPreferredSeed, getConfigSnapshot, applyConfigSnapshot } = require('../models/store');
 const { checkAndClaimEmails, configureEmailClaim, getEmailDailyState } = require('../services/email');
-const { checkFarm, startFarmCheckLoop, stopFarmCheckLoop, refreshFarmCheckLoop, startFertilizerBuyCheckTimer, getOwnFarmMaturityDelayMs, consumeFarmWakeup, getLandsDetail, getAvailableSeeds, purchaseSeed, runFarmOperation, runFertilizerByConfig, fertilizeOwnLand } = require('../services/farm');
+const { checkFarm, startFarmCheckLoop, stopFarmCheckLoop, refreshFarmCheckLoop, startFertilizerBuyCheckTimer, getOwnFarmMaturityDelayMs, getOwnFarmMaturityAtSec, isOwnHarvestDue, consumeFarmWakeup, getLandsDetail, getAvailableSeeds, purchaseSeed, runFarmOperation, runFertilizerByConfig, fertilizeOwnLand } = require('../services/farm');
+const capitalModeGuard = require('../services/capital-mode');
 const { checkFriends, startFriendCheckLoop, stopFriendCheckLoop, refreshFriendCheckLoop, getFriendsList, getFriendsListCacheOnly, isFriendsListPartial, getFriendLandsDetail, doFriendOperation, deleteFriend, runScheduledStealCheck, runGoldenBugPlacement } = require('../services/friend');
 const { getInteractRecords } = require('../services/interact');
 const { processInviteCodes } = require('../services/invite');
@@ -361,6 +362,9 @@ function randomIntervalMs(minMs: number, maxMs: number): number {
 // 自家农场成熟驱动：比服务端成熟墙钟晚 1.5 秒唤醒，避开时间同步的小偏差。
 const FARM_MATURITY_WAKE_BUFFER_MS = 1500;
 const FARM_WAKEUP_IMMEDIATE_MS = 200;
+// 成熟点已过但还没收掉（收获失败 / 上一轮被锁或网关挤掉）时的重试间隔。
+// 这一步不能用 20~25 秒的常规轮询：被人偷完通常就在这十几秒里。
+const FARM_HARVEST_RETRY_MS = 4000;
 const FARM_TICK_LOCK_WAIT_MS = 30 * 1000;
 
 /**
@@ -377,9 +381,27 @@ function planNextFarmRun(nowMs: number, farmMs: number): number {
         return nowMs + FARM_WAKEUP_IMMEDIATE_MS;
     }
     const maturityDelayMs = getOwnFarmMaturityDelayMs();
+    // 防偷菜：开启定时守护后，把唤醒点提前到「成熟前 leadSeconds」让巡田先派狗，
+    // 而不是等成熟瞬间才派（那时往往已经被秒偷）。同一批作物只提前唤醒一次；
+    // 狗已就位后恢复原来的成熟点 +1.5 秒抢收节奏。
+    const matureAtSec = maturityDelayMs > 0 ? getOwnFarmMaturityAtSec() : 0;
+    if (matureAtSec > 0) {
+        const guard = getConfigSnapshot()?.capitalMode;
+        if (guard?.enabled && guard?.dogId && !capitalModeGuard.hasGuardForMaturity(matureAtSec)) {
+            const leadMs = Math.max(5000, Math.min(300000, Number(guard.leadSeconds || 10) * 1000));
+            const guardAt = nowMs + maturityDelayMs - leadMs;
+            if (guardAt > nowMs) return Math.max(nowMs + FARM_WAKEUP_IMMEDIATE_MS, Math.min(nowMs + farmMs, guardAt));
+        }
+    }
     const maturityAt = maturityDelayMs > 0
         ? nowMs + maturityDelayMs + FARM_MATURITY_WAKE_BUFFER_MS
         : Number.POSITIVE_INFINITY;
+    // 成熟点已经到点、计划却还在：说明这批作物还没被收掉（收获失败、上一轮被锁/网关
+    // 挤掉、或整轮跑到一半才熟）。getOwnFarmMaturityDelayMs() 到点后返回 0，跟「没有
+    // 计划」无法区分，旧写法在这里退回 20~25 秒常规轮询 —— 成熟作物就这么干挂半分钟。
+    if (maturityDelayMs <= 0 && getOwnFarmMaturityAtSec() > 0) {
+        return nowMs + FARM_HARVEST_RETRY_MS;
+    }
     return Math.max(nowMs + 1000, Math.min(nowMs + farmMs, maturityAt));
 }
 
@@ -505,10 +527,16 @@ function nextBusinessTickDeferMs(kind: string): number {
 
 async function runFarmTick(auto: any): Promise<void> {
     if (farmTaskRunning) return;
-    const foregroundYieldMs = nextForegroundYieldMs('farm');
-    if (foregroundYieldMs > 0) {
-        nextFarmRunAt = Date.now() + foregroundYieldMs;
-        return;
+    // 抢收不让路：前台正在操作时农场 tick 会顺延 2 秒（最多 5 次、合计约 10 秒），
+    // 平时无所谓，但「作物已经熟了还没收」的这十几秒正好是被偷的窗口。
+    // 抢收只是 1~2 个请求，直接发出去对面板响应几乎没有影响。
+    const harvestUrgent = isOwnHarvestDue();
+    if (!harvestUrgent) {
+        const foregroundYieldMs = nextForegroundYieldMs('farm');
+        if (foregroundYieldMs > 0) {
+            nextFarmRunAt = Date.now() + foregroundYieldMs;
+            return;
+        }
     }
     const farmDeferMs = nextBusinessTickDeferMs('farm');
     if (farmDeferMs > 0) {
@@ -667,7 +695,8 @@ function scheduleUnifiedNextTick(): void {
         stealTaskRunning ? Number.POSITIVE_INFINITY : (Number(nextStealRunAt) || (now + 1000))
     );
     if (!Number.isFinite(nextAt)) return;
-    const delayMs = Math.max(1000, nextAt - now); // 最低 1 秒
+    // 最低 250ms：成熟点是秒级墙钟，1 秒的下限会让抢收整整晚一拍。
+    const delayMs = Math.max(250, nextAt - now);
 
     workerScheduler.setTimeoutTask('unified_next_tick', delayMs, async () => {
         try {

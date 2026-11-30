@@ -205,6 +205,8 @@ export interface QuietHoursConfig {
   start: string;
   end: string;
   continueFarm: boolean;
+  /** 静默时只抢收成熟作物（防偷），不做种植/施肥等其它动作。 */
+  harvestOnly: boolean;
 }
 
 /** 宠物资本模式：成熟前 leadSeconds 秒自动派出守护宠物，收获 5 秒后召回。 */

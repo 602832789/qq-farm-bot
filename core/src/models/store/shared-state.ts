@@ -245,6 +245,8 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         start: '01:00',
         end: '07:30',
         continueFarm: true,
+        // 静默时段仍抢收成熟作物：夜里有作物挂着不收最容易被偷。
+        harvestOnly: true,
     },
     knownFriendGids: [],
     knownFriendGidSyncCooldownSec: DEFAULT_KNOWN_FRIEND_GID_SYNC_COOLDOWN_SEC,
@@ -711,6 +713,9 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
             continueFarm: src.friendQuietHours.continueFarm !== undefined
                 ? !!src.friendQuietHours.continueFarm
                 : (old.continueFarm !== undefined ? !!old.continueFarm : true),
+            harvestOnly: src.friendQuietHours.harvestOnly !== undefined
+                ? !!src.friendQuietHours.harvestOnly
+                : (old.harvestOnly !== undefined ? !!old.harvestOnly : true),
         };
     }
 

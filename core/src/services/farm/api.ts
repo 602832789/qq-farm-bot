@@ -6,7 +6,7 @@ export {};
 const protobuf = require('protobufjs');
 const { sendMsgAsync, getUserState } = require('../../utils/network');
 const { types } = require('../../utils/proto');
-const { toLong, toNum, sleep, randomDelay, log, logWarn, toTimeSec } = require('../../utils/utils');
+const { toLong, toNum, sleep, randomDelay, log, logWarn, logFileOnly, toTimeSec } = require('../../utils/utils');
 const { PlantPhase } = require('../../config/config');
 const { getCurrentPhase } = require('./land-analysis');
 
@@ -319,6 +319,12 @@ async function fertilizeOrganicLoop(
     );
 
     while (successCount < operationLimit) {
+        // 催熟循环一轮最坏要跑 240 次 × 1~1.5 秒。循环期间成熟的作物必须立刻让路，
+        // 否则它要等这轮催熟跑完（可能好几分钟）才被收获，成熟期全裸露在偷菜窗口里。
+        if (require('./own-maturity').shouldYieldForHarvest('maturity_during_fertilize')) {
+            logFileOnly('施肥', '催熟途中检测到作物到点，先让出本轮去抢收');
+            break;
+        }
         const landId = ids[idx];
         try {
             const body = types.FertilizeRequest.encode(types.FertilizeRequest.create({

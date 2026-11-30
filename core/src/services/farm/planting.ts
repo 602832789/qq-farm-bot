@@ -17,6 +17,7 @@ const { recordOperation } = require('../stats');
 const { getBagSeeds } = require('../warehouse');
 const { getCareerInfoOrNull } = require('../career');
 const { getAllLands, buyGoods, removePlant, fertilizeOne } = require('./api');
+const ownMaturity = require('./own-maturity');
 const {
     selectFutureLayoutReservation,
     getRegisteredLayout,
@@ -228,6 +229,12 @@ async function plantSeeds(seedId: number | string, landIds: number[], options: {
     for (let index = 0; index < selectedLayouts.length; index++) {
         const layout = selectedLayouts[index];
         const landId = layout.anchorLandId;
+        // 逐块种植期间如果有作物到点，立刻让出本轮去抢收：这个循环在几十块地的
+        // 账号上可以跑十几秒，成熟作物干等这些请求就是白送。
+        if (ownMaturity.shouldYieldForHarvest('maturity_during_plant')) {
+            pacing.deferred = true;
+            break;
+        }
         // 到配置间隔才发下一个请求；分次模式下没到点就整轮让出，留给接下来的定时续跑。
         if (pacing.lastPlantAt !== null) {
             const remainingMs = getRemainingPlantDelayMs(pacing);
@@ -1349,6 +1356,9 @@ async function runFertilizerByConfig(plantedLands: any[] = [], options: { skipNo
         if (!landId) continue;
         landTypeById.set(landId, getLandTypeByLevel(land.level));
     }
+    // 这是本轮中途拿到的新整片快照：顺手把成熟点记下来。施肥之后往往是「作物已经熟了、
+    // 但本轮开场快照里还没熟」的情况，这里不记录就得等到下一轮才醒。
+    if (latestLands.length > 0) ownMaturity.observeOwnFarmMaturity(latestLands, 'round');
 
     const isAllLandTypesSelected: boolean = selectedLandTypes.length === ALL_FERTILIZER_LAND_TYPES.length;
     if (landTypeById.size === 0 && !isAllLandTypesSelected) {
@@ -1403,6 +1413,7 @@ async function runFertilizerByConfig(plantedLands: any[] = [], options: { skipNo
                     : 0;
                 // 逐块循环，避免某块地成熟或失败后打断其余 2x2 作物的催熟。
                 for (const landId of size2Targets) {
+                    if (ownMaturity.shouldYieldForHarvest('maturity_during_fertilize')) break;
                     size2OrganicCount += await fertilizeOrganicLoop([landId], { ripenSize2: true });
                 }
                 const count = size2NormalCount + size2OrganicCount;

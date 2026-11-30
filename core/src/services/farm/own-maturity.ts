@@ -15,6 +15,7 @@ export {};
 const { toNum, getServerTimeSec } = require('../../utils/utils');
 
 const MATURITY_GRACE_MS = 90 * 1000;
+const MATURITY_GRACE_SEC = Math.floor(MATURITY_GRACE_MS / 1000);
 const WAKEUP_WINDOW_MS = 60 * 1000;
 const WAKEUP_MAX_PER_WINDOW = 3;
 
@@ -58,8 +59,11 @@ export function observeOwnFarmMaturity(lands: any[], source: 'round' | 'push' = 
         if (!matureAtSec || observed < matureAtSec) matureAtSec = observed;
         return;
     }
-    // 整轮快照里一块「未来会成熟」的作物都没有，旧计划作废；局部推送不清计划。
-    if (source === 'round') matureAtSec = 0;
+    // 整轮快照里一块「未来会成熟」的作物都没有：作废旧计划，但**到点还没被收掉的那一条要留住**。
+    // findNearestOwnMaturityAt 只返回未来时刻，已经熟在地里的作物在快照里根本看不见；
+    // 若这里直接清零，「成熟了但没收成」的信号就没了，调度器会退回 20~25 秒常规轮询。
+    const stillDue = matureAtSec > 0 && matureAtSec <= nowSec && nowSec - matureAtSec <= MATURITY_GRACE_SEC;
+    if (source === 'round' && !stillDue) matureAtSec = 0;
 }
 
 /**
@@ -80,6 +84,48 @@ export function getOwnFarmMaturityDelayMs(): number {
         return 0;
     }
     return Math.max(0, delayMs);
+}
+
+/** 当前已知的最近成熟墙钟（服务器秒）；0 表示没有计划。给守护宠物按成熟点去重用。 */
+export function getOwnFarmMaturityAtSec(): number {
+    return matureAtSec;
+}
+
+/**
+ * 已知的成熟点是不是已经到点（作物正在成熟期等着被收）。
+ *
+ * 和 getOwnFarmMaturityDelayMs() 的区别：那个返回 0 有两种含义 ——「没有计划」和
+ * 「已经到点」，调度器无法区分，于是到点后只能退回 20~25 秒的常规轮询。这里显式
+ * 区分出来，让「到点还没收掉」走快速重试，而不是慢慢等下一轮常规巡查。
+ */
+export function isOwnHarvestDue(): boolean {
+    if (!matureAtSec) return false;
+    return getServerTimeSec() >= matureAtSec;
+}
+
+/**
+ * 收获成功后把「已到点」的计划消费掉。
+ *
+ * 一轮长任务（种植/施肥/解锁）会重复检查 isOwnHarvestDue()，如果收完不清计划，
+ * 每次检查都会误判成「又有作物熟了」而不断让路。计划被清掉后由下一次整片快照
+ * 重新确定，多季作物进入下一季的成熟点也会在那一轮重新观测。
+ */
+export function consumeDueOwnMaturity(): void {
+    if (isOwnHarvestDue()) matureAtSec = 0;
+}
+
+/**
+ * 长循环（种植、解锁、施肥、2×2 催熟）里的让路检查。
+ *
+ * 这些循环一轮能跑几十秒甚至几分钟（有机肥催熟上限 240 次 × 1~1.5 秒），
+ * 而它们的整轮快照是在循环开始前取的。循环途中成熟的作物只能等循环结束才被
+ * 收掉 —— 那就是最常见的「成熟十几秒没被收，回头已经被人偷了」。
+ * 每次迭代调一次这里的成本只是一次本地时间比较。
+ */
+export function shouldYieldForHarvest(reason: string = 'maturity_during_round'): boolean {
+    if (!isOwnHarvestDue()) return false;
+    requestFarmWakeup(reason);
+    return true;
 }
 
 /** 巡查中到达的推送、收获失败、整轮超时都登记一次「尽快再跑一轮」。 */

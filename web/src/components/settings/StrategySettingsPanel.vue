@@ -233,6 +233,11 @@ const isBagPriority = computed(() => settings.value.plantingStrategy === 'bag_pr
         label="静默时继续农场巡查"
         :disabled="!settings.friendQuietHours.enabled"
       />
+      <BaseSwitch
+        v-model="settings.friendQuietHours.harvestOnly"
+        label="静默时抢收防偷"
+        :disabled="!settings.friendQuietHours.enabled"
+      />
     </div>
 
     <div class="border-t pt-3 space-y-3 dark:border-gray-700">

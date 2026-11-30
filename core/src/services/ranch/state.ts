@@ -52,6 +52,13 @@ function animalDto(animal: any): any {
         name: `${mutation?.mutation_type ? '巨大' : ''}${cfg?.name || `动物${animal.animal_id}`}`, image: itemDto({ id: (mutation?.mutation_type && mutationMap.get(Number(animal.animal_id))?.giant_product_item) || cfg?.product_item?.id || Number(animal.animal_id), count: 1 }).image,
         stage: animal.stage, stageName: animal.can_harvest ? '可收获' : animal.can_deliver ? '可生产' : animal.grass_blocked ? '缺少牧草' : stageNames[animal.stage],
         nextAtMs: nextTimes.length ? Math.min(...nextTimes) : null, deliveringUntilMs, grassBlocked: animal.grass_blocked,
+        // 经验预估用：各阶段的服务端权威时刻（动物 DTO 之前只暴露最近的一个）。
+        readyAtMs: {
+            infant: Number(animal.infant_ready_at_ms) || 0,
+            grow: Number(animal.grow_ready_at_ms) || 0,
+            produce: Number(animal.produce_ready_at_ms) || 0,
+            mature: Number(animal.mature_ready_at_ms) || 0,
+        },
         produceCount: animal.produce_count, maxProduceCount: cfg?.max_produce_count ?? null,
         canProduce: animal.can_deliver, canHarvest: animal.can_harvest, canFeed: animal.can_feed, canRelease: animal.can_donate,
         limitedCanUsed: animal.limited_can_used,
@@ -333,13 +340,20 @@ async function getState(view = 'animals', shopId?: number, hostGid?: string): Pr
             trackedCurrencies[String(id)] = Number(item?.count) || 0;
         }
         stats.recordCurrencies(trackedCurrencies);
+        // 牧场经验基线（本次运行）：给升级预估提供历史均值，口径与农场 runExpGained 一致。
+        stats.recordExp(state.exp);
         const todayStats = stats.getToday();
         state.operations = todayStats.actions;
         state.operationsDate = todayStats.date;
         state.currencyStats = todayStats.currencies || {};
         state.currencyRun = stats.getRunCurrencies();
         state.nextChecks = require('./daily').getRoutineChecks();
-        if (view === 'overview') state.career = await ranchCareer(getUserState().gid);
+        if (view === 'overview') {
+            state.career = await ranchCareer(getUserState().gid);
+            // 与农场首页同款升级预估：按当前动物生产/收获排期 + 本次运行历史均值推算。
+            state.levelForecast = require('./level-forecast').getRanchLevelForecast(
+                state, stats.getExpRun(), require('../../models/store').getAutomation());
+        }
         if (view === 'bag') state.bag = inventory(raw);
         if (view === 'shop') state.shop = await catalog(raw, Number(shopId ?? 5));
         if (view === 'market') state.market = await market(raw);
