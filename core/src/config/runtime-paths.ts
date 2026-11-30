@@ -19,6 +19,10 @@ function getAppRootForWritable(): string {
 }
 
 function getDataDir(): string {
+    // 测试与多实例部署用 FARM_DATA_DIR 指定数据目录；不设时仍是仓库内 data/，
+    // 线上行为完全不变（上游测试也依赖这个开关，别删）。
+    const override = String(process.env.FARM_DATA_DIR || '').trim();
+    if (override) return path.resolve(override);
     return path.join(getAppRootForWritable(), 'data');
 }
 

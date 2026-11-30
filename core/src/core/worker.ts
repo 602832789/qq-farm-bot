@@ -18,6 +18,7 @@ const { performDailyMonthCardGift, getMonthCardDailyState } = require('../servic
 const { performDailyVipGift, getVipDailyState } = require('../services/qqvip');
 const { runExclusiveAutomationTask } = require('../services/automation-lock');
 const ranchAutomation = require('../services/ranch/automation');
+const illustratedAutomation = require('../services/illustrated-automation');
 const { isRanchMarketEnabled, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../config/ranch-automation');
 const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
@@ -37,7 +38,7 @@ const {
     openCharitySettlementGiftPacksSilently,
 } = require('../services/warehouse');
 const { checkAndClaimDogSkillGifts } = require('../services/dog-skill-gifts');
-const { isGatewayHealthyForBusiness, nextBusinessBackoffMs } = require('../utils/low-priority-gate');
+const { isGatewayHealthyForBusiness, isGatewayIdleForLowPriority, nextBusinessBackoffMs } = require('../utils/low-priority-gate');
 const { readCountOr, readId, readNonNegativeIntOr } = require('../utils/input-guards');
 const { connect, cleanup, getWs, getUserState, networkEvents, getGatewayLoad } = require('../utils/network');
 const { loadProto } = require('../utils/proto');
@@ -255,6 +256,19 @@ function runRanchRoutine(detached = false): Promise<void> {
     }, { detached }).finally(() => { ranchRoutineQueued = false; });
 }
 const workerScheduler = createScheduler('worker');
+let illustratedRoutineQueued = false;
+
+function queueIllustratedRoutine(): void {
+    if (illustratedRoutineQueued || !illustratedAutomation.isDue()) return;
+    const generation = runtimeGeneration;
+    const canContinue = () => loginReady && generation === runtimeGeneration;
+    illustratedRoutineQueued = true;
+    runExclusiveAutomationTask('illustrated_rewards', async () => {
+        if (!canContinue() || !isGatewayIdleForLowPriority(getGatewayLoad())) return;
+        await runWithRequestClass('friend', () => illustratedAutomation.run({ canContinue }));
+    }).catch((cause: any) => logWarn('图鉴', `自动领奖检查失败：${cause.message}`))
+        .finally(() => { illustratedRoutineQueued = false; });
+}
 
 async function runDailyRoutines(force: boolean = false): Promise<void> {
     if (!loginReady) return;
@@ -294,6 +308,7 @@ function startDailyRoutineTimer(runImmediately: boolean = true): void {
     workerScheduler.setIntervalTask('daily_routine_interval', 60 * 1000, () => {
         if (!loginReady) return;
         void runRanchRoutine(true).catch((error: any) => logWarn('牧场', `牧场例程失败：${error.message}`));
+        queueIllustratedRoutine();
         const today = getSystemDateKey();
         if (today === lastDailyRunDate) {
             checkDailyShareStatus(false).catch(() => null);

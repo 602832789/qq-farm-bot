@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.39.52 | #309 | 2026-12-01 | 同步上游 li/main：1034184 改为按本账号风控处理、图鉴自动领奖、邮箱推送渠道 | — |
 | v3.39.51 | #308 | 2026-12-01 | 按根因重做抢收链路：收获先发、长任务途中让位、到点秒级重试 | — |
 | v3.39.50 | #307 | 2026-11-30 | 同步上游 muyuewang/qq-farm-bot-li：以薯换福分享标识机制（修复好友铺子 1034184） | — |
 | v3.39.39 | #306 | 2026-11-28 | 活动调度盘查补强：断线时沿用最后一次窗口数据，避免销毁/重建抖动 | — |
@@ -293,7 +294,19 @@ flowchart TB
 
 ## 详细记录
 
-### v3.39.51（#308） · 按根因重做抢收链路：收获先发、长任务途中让位、到点秒级重试
+### 2026-12-01 · v3.39.52（#309） · 同步上游 li/main：1034184 改为按本账号风控处理、图鉴自动领奖、邮箱推送渠道
+
+同步 `muyuewang/qq-farm-bot-li` 的 5 个提交（`b7a74cd9..0994f6fb`），源码与测试逐文件三方合并，本地适配全部保留。
+
+- **1034184 定性反转**（`activity-center/yishuhuanfu.ts`、`yishuhuanfu-auto.ts`、面板）：当天分享标识一整天有效，同一条链接换个账号照样能查能卖，这个码是**发起查询的账号自己**被服务端限了。因此不再删存档、不再把铺子移出比价池，改为本账号本轮跳过并在面板单列 `blockedShops`；比价缓存加 `accountId + dateKey` 双重判断，避免单进程多号串缓存。错误码由 `YSHF_SHARE_KEY_EXPIRED` 改为 `YSHF_SHOP_LOOKUP_BLOCKED`，文案只说「换账号 / 过一会儿再试」。
+- **图鉴自动领奖**（`illustrated-automation.ts`、`illustrated.ts`、`worker.ts`、设置页）：按账号持久化待核对记录，`ClaimAllRewardsV2` 发出前先落盘（超时、断线、重启都不会盲目重放），回读确认后才解除保护；开关 `farm_illustrated` 默认开启，挂在日常 60 秒定时器上、服务内 5 分钟一次。
+- **邮箱推送渠道 + 全局 SMTP**（`config/email.ts`、`email-push.ts`、`smtp-routes.ts`、`push.ts`、`SmtpSettings.vue`）：`email` 渠道接收地址存 `endpoint`（多个用逗号/分号分隔），发件方走全局 SMTP；面板「通知设置」可配置主机/端口/SSL/账号/授权码（授权码只回遮罩），并提供测试发信。依赖 `nodemailer`。
+- **本地适配**：`config.ts` 的客户端版本与 `updatedAt` 保留本地抓包值（`1.17.1.13_20261117` / `1795802139428`）不跟随上游；`runtime-paths.getDataDir()` 支持 `FARM_DATA_DIR` 覆盖（上游测试依赖，不设时行为不变）；`qqBotPush` 相关残留未回落；日常轮询保持本地 60 秒并在图鉴调度测试里按 60 秒断言、补齐 `services/share` 测试桩；图鉴设置测试补 `@/utils/*` 别名加载器。
+- 跳过：`.openidea/`、`ecosystem.config.cjs`（pm2 部署脚本）、README 文案、上游 `core/package.json` 版本与发布脚本字段。
+- 验证：后端 `node --test tests/*.test.js core/tests/*.test.js` 1238 项全绿；前端 422 项全绿；`build:core` / `build:web` 通过；`FARM_DATA_DIR` 临时目录启动冒烟正常，`/api/admin/smtp` 已挂载（未登录 401）。
+
+
+### 2026-12-01 · v3.39.51（#308） · 按根因重做抢收链路：收获先发、长任务途中让位、到点秒级重试
 
 上一版防偷菜加的是外围保护（提前派狗、静默抢收），没回答「成熟后为什么没立刻收」。这次把 `checkFarm → runFarmOperation` 整条链路逐段核对，修掉 5 处真实延迟。
 

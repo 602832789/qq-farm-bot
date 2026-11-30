@@ -62,6 +62,8 @@ module.exports = {
     setOfflineReminder: globalConfig.setOfflineReminder,
     getQqBotPush: globalConfig.getQqBotPush,
     setQqBotPush: globalConfig.setQqBotPush,
+    getSmtp: globalConfig.getSmtp,
+    setSmtp: globalConfig.setSmtp,
 
     // Accounts
     getAccounts: accounts.getAccounts,

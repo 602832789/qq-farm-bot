@@ -1,4 +1,4 @@
-import type { GlobalConfig, LoginSettings, OfflineReminder, SystemConfig, UIConfig } from '../../types/config';
+import type { GlobalConfig, LoginSettings, OfflineReminder, SmtpConfig, SystemConfig, UIConfig } from '../../types/config';
 import { normalizeNotificationTypes } from '../../config/notification-types';
 import { isPushChannelConfigured, readPushChannels, singlePushChannel } from '../../config/push-channels';
 export {};
@@ -6,6 +6,7 @@ export {};
 const { DEFAULT_CLIENT_VERSION, DEFAULT_WX_CLIENT_VERSION, DEFAULT_TIME_ZONE, DEFAULT_AUTO_CODE_REFRESH, normalizeAutoCodeRefresh, normalizeTimeZone, resolveClientVersionUpdatedAt, getDefaultSystemConfig } = require('../../config/config');
 
 const sharedState = require('./shared-state');
+const DEFAULT_SMTP = { ...sharedState.globalConfig.smtp };
 
 const {
     DEFAULT_OFFLINE_REMINDER,
@@ -69,6 +70,29 @@ function getOfflineReminder(): OfflineReminder {
     return normalizeOfflineReminder(globalConfig.offlineReminder);
 }
 
+function normalizeSmtp(input: unknown): SmtpConfig {
+    const src: Record<string, any> = (input && typeof input === 'object') ? input as Record<string, any> : {};
+    const fallback = DEFAULT_SMTP;
+    const port = Number.parseInt(src.port, 10);
+    return {
+        host: String(src.host !== undefined ? src.host : fallback.host).trim() || fallback.host,
+        port: Number.isFinite(port) && port > 0 && port < 65536 ? port : fallback.port,
+        secure: src.secure !== false,
+        user: String(src.user !== undefined ? src.user : fallback.user).trim(),
+        pass: String(src.pass !== undefined ? src.pass : fallback.pass),
+        fromName: String(src.fromName !== undefined ? src.fromName : fallback.fromName).trim() || fallback.fromName,
+    };
+}
+
+function getSmtp(): SmtpConfig {
+    return normalizeSmtp(globalConfig.smtp);
+}
+
+function setSmtp(cfg: Partial<SmtpConfig> | undefined): SmtpConfig {
+    const next = normalizeSmtp({ ...getSmtp(), ...(cfg || {}) });
+    saveGlobalConfig({ smtp: next });
+    return getSmtp();
+}
 function normalizeLoginSettings(input: unknown): LoginSettings {
     const src: Record<string, any> = (input && typeof input === 'object') ? input as Record<string, any> : {};
     return {
@@ -227,6 +251,8 @@ module.exports = {
     setLoginSettings,
     getOfflineReminder,
     setOfflineReminder,
+    getSmtp,
+    setSmtp,
     getSystemConfig,
     setSystemConfig,
 };

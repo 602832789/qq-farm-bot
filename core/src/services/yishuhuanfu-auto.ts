@@ -39,9 +39,10 @@ const YISHU_SKIP_SHOP_CODES = new Set([
     'YSHF_SHOP_CLOSED',
     // 对方当天没分享 / 标识过期：没有 share_key 服务端不认这条成交，换下一家。
     'YSHF_SHARE_KEY_MISSING',
-    // 1034184：对方重新分享过，旧链接被服务端作废。服务层已顺手删掉存档，
-    // 换下一家继续卖，别把整轮判成失败（下轮它自然不在候选池里）。
-    'YSHF_SHARE_KEY_EXPIRED',
+    // 1034184：不是对方链接坏了，是**本账号**这一下被限了（当天标识一整天都有效，
+    // 换个号照样能卖）。存档一条没动，换下一家继续卖即可，别把整轮判成失败；
+    // 如果一路都被挡，本账号这轮少卖几家，下轮再试就行。
+    'YSHF_SHOP_LOOKUP_BLOCKED',
 ]);
 
 const DEFAULT_FRIEND_LIMIT = 60;

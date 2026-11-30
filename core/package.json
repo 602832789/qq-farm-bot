@@ -1,6 +1,6 @@
 {
   "name": "qq-farm-bot",
-  "version": "3.39.51",
+  "version": "3.39.52",
   "description": "",
   "license": "ISC",
   "author": "",
@@ -28,6 +28,7 @@
     "express": "^4.21.0",
     "long": "^5.3.2",
     "node-fetch": "^2.7.0",
+    "nodemailer": "^10.6.2",
     "protobufjs": "^8.0.0",
     "pushoo": "^0.1.11",
     "socket.io": "^4.8.3",

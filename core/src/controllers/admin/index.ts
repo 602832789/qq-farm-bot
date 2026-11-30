@@ -25,6 +25,7 @@ const { mountPanelNotificationRoutes } = require('./panel-notification-routes');
 const { mountDebugRoutes } = require('./debug-routes');
 const { mountSystemUpdateRoutes } = require('./system-update-routes');
 const { createSystemUpdateService } = require('../../services/system-update');
+const { mountSmtpRoutes } = require('./smtp-routes');
 const { mountWxLoginRoutes } = require('./wx-login-routes');
 const { mountQqLoginRoutes } = require('./qq-login-routes');
 const {
@@ -155,6 +156,7 @@ function startAdminServer(dataProvider: any): void {
     mountPanelNotificationRoutes(app, ctx);
     mountDebugRoutes(app, ctx);
     mountSystemUpdateRoutes(app, ctx);
+    mountSmtpRoutes(app, ctx);
 
     // SPA fallback
     app.get('*', (req: any, res: any) => {

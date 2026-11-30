@@ -9,6 +9,7 @@ import AccountFeatureSettings from '@/components/settings/AccountFeatureSettings
 import AccountManagementPanel from '@/components/settings/AccountManagementPanel.vue'
 import FriendApplyTab from '@/components/settings/FriendApplyTab.vue'
 import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
+import SmtpSettings from '@/components/settings/SmtpSettings.vue'
 import VersionUpdatePanel from '@/components/settings/VersionUpdatePanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -242,6 +243,7 @@ const localAutomationSettings = ref({
     friend: false,
     friend_auto_accept: true,
     farm_push: false,
+    farm_illustrated: true,
     land_upgrade: true,
     friend_steal: false,
     friend_help: false,
@@ -301,6 +303,7 @@ function syncLocalAutomationSettings() {
         friend: false,
         friend_auto_accept: true,
         farm_push: false,
+        farm_illustrated: true,
         land_upgrade: false,
         friend_steal: false,
         friend_help: false,
@@ -336,6 +339,7 @@ function syncLocalAutomationSettings() {
         friend: false,
         friend_auto_accept: true,
         farm_push: false,
+        farm_illustrated: true,
         land_upgrade: false,
         friend_steal: false,
         friend_help: false,
@@ -975,6 +979,9 @@ async function handleResetSystemConfig() {
               :supports-channels="settingStore.supportsPushChannels !== false"
               @save-channel="handleSaveChannel"
             />
+
+            <!-- 发件箱是全局的：所有「邮箱」推送渠道共用这一份 SMTP 配置。 -->
+            <SmtpSettings class="mt-4" />
 
             <fieldset class="mt-4">
               <legend class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">

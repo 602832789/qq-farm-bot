@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 51,
-  "build": 308,
-  "version": "3.39.51",
-  "updatedAt": "2026-11-30T17:03:08.012Z",
+  "patch": 52,
+  "build": 309,
+  "version": "3.39.52",
+  "updatedAt": "2026-11-30T17:26:08.383Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.52",
+      "build": 309,
+      "date": "2026-12-01",
+      "summary": "同步上游 li/main：1034184 改为按本账号风控处理、图鉴自动领奖、邮箱推送渠道",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.51",
       "build": 308,
