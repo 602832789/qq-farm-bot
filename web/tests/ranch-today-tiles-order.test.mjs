@@ -91,3 +91,44 @@ test('「出栏」（放生）瓦片已移除，不再展示', () => {
   assert.ok(!tileOrder().includes('action-release'), '顺序表里不应再有出栏')
   assert.doesNotMatch(source, /\{ key: 'release', label: '出栏' \}/, '固定动作表里不应再有出栏')
 })
+
+test('今日统计图标按动作上色，与农场首页同一套色相', () => {
+  // 之前整片图标都是 text-teal-600，分不出动作；现在每个瓦片自带 color。
+  assert.match(source, /:class="\[tile\.icon \|\| 'i-carbon-chart-column', tile\.color\]"/, '图标要同时挂图标类与颜色类')
+  assert.ok(!source.includes('text-base text-teal-600 2xl:text-lg'), '不能再给所有图标套同一个 teal 色')
+
+  const display = readFileSync(new URL('../src/utils/ranch-display.ts', import.meta.url), 'utf8')
+  const section = name => {
+    const start = display.indexOf(`export const ${name}`)
+    assert.ok(start >= 0, `缺少 ${name}`)
+    const next = display.indexOf('export ', start + 1)
+    return display.slice(start, next < 0 ? undefined : next)
+  }
+  const keys = text => [...text.matchAll(/^\s{2}([a-zA-Z]+): '/gm)].map(match => match[1])
+
+  const colorKeys = new Set(keys(section('ranchActionColors')))
+  for (const key of keys(section('ranchActionLabels')))
+    assert.ok(colorKeys.has(key), `动作 ${key} 缺少配色，新增动作时要一起补`)
+
+  // 与农场 OP_META 对齐的几项：同语义同色相。
+  const farm = readFileSync(new URL('../src/views/Dashboard.vue', import.meta.url), 'utf8')
+  const farmColor = key => farm.match(new RegExp(`${key}: \\{ label: '[^']+', icon: '[^']+', color: '([^']+)'`))?.[1]
+  const pairs = [
+    ['harvest', 'harvest'],
+    ['steal', 'steal'],
+    ['claimTasks', 'taskClaim'],
+    ['sell', 'sell'],
+    ['feed', 'fertilize'],
+    ['putMosquito', 'bug'],
+  ]
+  for (const [ranchKey, farmKey] of pairs) {
+    const expected = farmColor(farmKey)
+    assert.ok(expected, `农场缺少 ${farmKey} 的配色`)
+    assert.ok(section('ranchActionColors').includes(`${ranchKey}: '${expected}'`), `${ranchKey} 要与农场 ${farmKey} 同色（${expected}）`)
+  }
+
+  // 四项资源：经验沿用农场 text-sky-500，其余三个货币各有颜色。
+  assert.match(source, /color: 'text-sky-500'/, '经验瓦片与农场同色')
+  const currencyColors = section('ranchCurrencyColors')
+  for (const id of ['1007', '1008', '7002']) assert.match(currencyColors, new RegExp(`${id}: 'text-`), `货币 ${id} 缺少配色`)
+})

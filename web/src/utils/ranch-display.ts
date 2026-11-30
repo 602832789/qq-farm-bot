@@ -54,6 +54,45 @@ export const ranchActionIcons: Record<string, string> = {
 }
 
 /**
+ * 牧场动作图标的配色，和农场首页「今日统计」保持同一套口径：
+ * 同一语义用同一个色相（收获=绿、偷取=橙、任务=靛蓝、出售=粉…），
+ * 一眼能分辨不同动作，也不再是整片同色。
+ */
+export const ranchActionColors: Record<string, string> = {
+  buy: 'text-violet-500',
+  buyCan: 'text-violet-400',
+  place: 'text-amber-500',
+  addGrass: 'text-lime-500',
+  useCan: 'text-emerald-400',
+  feed: 'text-emerald-500',
+  produce: 'text-teal-500',
+  harvest: 'text-green-500',
+  sell: 'text-pink-500',
+  clean: 'text-cyan-500',
+  activateShed: 'text-sky-500',
+  upgrade: 'text-sky-500',
+  completeUpgrade: 'text-emerald-500',
+  claimTasks: 'text-indigo-500',
+  reportEntry: 'text-gray-400',
+  exchange: 'text-violet-500',
+  claimIllustrated: 'text-rose-500',
+  claimDailyShare: 'text-blue-500',
+  steal: 'text-orange-500',
+  stroke: 'text-rose-400',
+  release: 'text-orange-400',
+  putMosquito: 'text-red-400',
+  cleanFriend: 'text-blue-300',
+  produceFriend: 'text-blue-400',
+}
+
+/** 今日统计里四项资源瓦片的配色：经验沿用农场的 `text-sky-500`。 */
+export const ranchCurrencyColors: Record<number, string> = {
+  1007: 'text-amber-500',
+  1008: 'text-lime-600',
+  7002: 'text-orange-400',
+}
+
+/**
  * 今日统计网格：始终展示全部动作（含 0），老版本也是这个效果 ——
  * 空白网格比一排 0 更容易让人以为页面坏了。
  */

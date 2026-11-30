@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 52,
-  "build": 309,
-  "version": "3.39.52",
-  "updatedAt": "2026-11-30T17:26:08.383Z",
+  "patch": 53,
+  "build": 310,
+  "version": "3.39.53",
+  "updatedAt": "2026-11-30T20:04:23.842Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.53",
+      "build": 310,
+      "date": "2026-12-01",
+      "summary": "牧场首页今日统计图标按动作上色，与农场首页配色统一",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.52",
       "build": 309,

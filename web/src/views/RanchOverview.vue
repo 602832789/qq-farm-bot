@@ -13,7 +13,7 @@ import { getPlatformLabel, useAccountStore } from '@/stores/account'
 import { useRanchStore } from '@/stores/ranch'
 import { useStatusStore } from '@/stores/status'
 import { formatCouponAmount, formatGoldAmount } from '@/utils/number-format'
-import { ranchActionIcons, ranchActionLabels, ranchTodayOperations } from '@/utils/ranch-display'
+import { ranchActionColors, ranchActionIcons, ranchActionLabels, ranchCurrencyColors, ranchTodayOperations } from '@/utils/ranch-display'
 
 const accountStore = useAccountStore()
 const { currentAccountId, currentAccount } = storeToRefs(accountStore)
@@ -215,6 +215,7 @@ const todayCurrencyTiles = computed(() => RANCH_TODAY_CURRENCIES.map(({ id, labe
     label,
     image: '',
     icon,
+    color: ranchCurrencyColors[id] || 'text-teal-600',
     // 数值不带千分位逗号：和今日统计里的动作次数保持同一视觉口径。
     value: String(Math.abs(delta)),
     title: `今日变动 ${delta >= 0 ? '+' : '-'}${formatCount(Math.abs(delta))}，当前 ${formatCount(current)}`,
@@ -226,6 +227,7 @@ const fixedActionTiles = computed(() => RANCH_TODAY_ACTIONS.map(({ key, label })
   label,
   image: '',
   icon: ranchActionIcons[key] || 'i-carbon-chart-column',
+  color: ranchActionColors[key] || 'text-gray-400',
   value: String(todayOperations.value[key] ?? 0),
   title: label,
 })))
@@ -239,6 +241,7 @@ const otherActionTiles = computed(() => operationEntries.value
     label: ranchActionLabels[key] || key,
     image: '',
     icon: ranchActionIcons[key] || 'i-carbon-chart-column',
+    color: ranchActionColors[key] || 'text-gray-400',
     value: String(val),
     title: ranchActionLabels[key] || key,
   })))
@@ -248,6 +251,8 @@ const expTile = computed(() => ({
   label: '经验',
   image: '',
   icon: 'i-carbon-star-filled',
+  // 与农场首页「经验」瓦片同一个色：text-sky-500。
+  color: 'text-sky-500',
   value: String(todayExpGained.value),
   title: `今日获得经验 ${formatCount(todayExpGained.value)}`,
 }))
@@ -431,7 +436,7 @@ const activeTodayCount = computed(() => todayTiles.value.filter(tile => tile.val
                 :title="tile.title"
               >
                 <div class="min-w-0 flex items-center gap-2">
-                  <span class="select-none text-base text-teal-600 2xl:text-lg" :class="tile.icon || 'i-carbon-chart-column'" />
+                  <span class="select-none text-base 2xl:text-lg" :class="[tile.icon || 'i-carbon-chart-column', tile.color]" />
                   <div class="truncate text-xs text-gray-500 2xl:text-sm" :title="tile.label">
                     {{ tile.label }}
                   </div>
