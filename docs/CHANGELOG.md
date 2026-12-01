@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.39.55 | #311 | 2026-12-01 | 同步上游 li/main：客户端 89 版静态配置（金魔方）、TSDK v3.9.0.1796041765、解包与配置对比工具 | — |
 | v3.39.53 | #310 | 2026-12-01 | 牧场首页今日统计图标按动作上色，与农场首页配色统一 | — |
 | v3.39.52 | #309 | 2026-12-01 | 同步上游 li/main：1034184 改为按本账号风控处理、图鉴自动领奖、邮箱推送渠道 | — |
 | v3.39.51 | #308 | 2026-12-01 | 按根因重做抢收链路：收获先发、长任务途中让位、到点秒级重试 | — |
@@ -294,6 +295,20 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-01 · v3.39.55（#311） · 同步上游 li/main：客户端 89 版静态配置（金魔方）、TSDK v3.9.0.1796041765、解包与配置对比工具
+
+同步 `muyuewang/qq-farm-bot-li` 的 3 个提交（`0994f6fb..cffd9773`），基线仍是上次同步到的 `0994f6fb`，逐文件三方合并。
+
+- **游戏配置对齐 89 版**（`7ebff625`）：`Plant.json` 新增 `1020533 金魔方`（种子 20533、果实 40533、单季、6 段各 8640 秒、每株 10 个、exp 1680、变异组 4003）；`ItemInfo.json` +3（20533 种子、40533 果实、2165 头像框）；`Illustrated.json` +1（4053301）；`BuffCfg.json` −6（2026092201 活动下线，官方删掉对应加成）；`Goods / RoleLevel / Land / MutantEffect` 无变化。补齐种子图标 3 张，`plant_images/manifest.json` 与 `milk-tea-phase-sources.json` 登记 `Crop_533` 六个阶段（png 按仓库约定不入库，用 `node tools/fetch-crop-phases.js` 补）。
+- **TSDK 升到 `v3.9.0.1796041765`**：SHA-256 `a7bedecd…`（160,875 B），取自 89 版包的 `/tsdk/tsdk.wasm`（去掉 1 字节前缀后 Data 段才闭合）。QQ 与微信下发同一份，两个文件仍分开存以便单端回退；另存版本化副本 `tsdk-v3.9.0.1796041765.wasm` 供回退。凭据向量按新包重算。
+- **解包与配置工具**（`2e5d3c8a`）：新增 `tools/wxapkg-unpack.js`（V1MMWX 解密 + 前置 1 字节修正 + 严格/宽松两趟解析）、`tools/diff-game-config.js`（按主键对比仓库与新配置，支持 `--only/--full/--json`）、`tools/fetch-crop-phases.js`；`tools/download-game-config.js` 支持 `--bundle/--prefix` 与 `cc.JsonAsset`/`cc.TextAsset` 两种载体。
+- **文档**（`cffd9773`）：新增 `docs/version-update-sop.md`（解包 → 拉配置 → 对比 → 落地 → 验证的完整 SOP，含 89 版实测数据与常见坑），`docs/tools.md` 补解包与对比两节，文档索引与根 README 同步加链接。
+- **本地适配保留**：根 README 仍是本地重写版，只插入 SOP 链接；`docs/README.md` 保留本地新增的「详细参考 / 更新记录 / 面板在线更新」等行，只合并上游新增行与工具描述；两个测试继续保留 `helpers/isolate-data` 与 worker 的 `LOG_LEVEL` 压制；`tsdk-runtime.test.js` 的版本断言与凭据向量取上游新值。
+- **顺手修掉一个本地数据问题**：本地 `Plant.json` 因历史合并残留了重复的 `1020307 红薯` 条目（共 327 条），这次整表对齐上游后恢复为 326 条、无重复。
+- 跳过：`.openidea/`、`ecosystem.config.cjs`、`core/package.json` 版本字段；`core/dist` 产物照旧不入库。
+- 验证：后端 `node --test tests/*.test.js core/tests/*.test.js` 1238 项全绿；前端 423 项全绿；`build:core` / `build:web` 通过；配置自检（金魔方 6 段 8640 秒、exp 1680、果实 10 个、BuffCfg 51 条、Illustrated 新增 1 条）与 TSDK 双端 SHA 一致均通过。
+
 
 ### 2026-12-01 · v3.39.53（#310） · 牧场首页今日统计图标按动作上色，与农场首页配色统一
 

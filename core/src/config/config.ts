@@ -54,7 +54,7 @@ interface RuntimeConfig extends SystemConfig {
 // clientVersion 由 CONFIG.clientVersion 动态获取，不写死在预设中
 // 2026-11-28 按官方客户端实机抓包（3 条 wss 握手全是 ver=1.17.1.13_20261117&platform=qq）
 // QQ 与微信两端统一升到 1.17.1.13_20261117（用户确认微信客户端与 QQ 一致）；
-// 同批官方 QQEX 展开包的 tsdk.wasm 升到 v3.9.0.1795769483。
+// 同批官方 QQEX 展开包的 tsdk.wasm 已随 89 版客户端升到 v3.9.0.1796041765（2026-12-01）。
 // 11-25 的 1.17.1.10 是上一轮两端统一基线（更早的 QQ 1.17.0.3 / 微信 1.17.0.6 已废弃）。
 // 已保存的旧版本号不用手动改：resolveClientVersion 只认 updatedAt 更大的值，会自动回落新默认。
 const DEFAULT_CLIENT_VERSION = '1.17.1.13_20261117';

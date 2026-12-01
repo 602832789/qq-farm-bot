@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 53,
-  "build": 310,
-  "version": "3.39.53",
-  "updatedAt": "2026-11-30T20:04:23.842Z",
+  "patch": 55,
+  "build": 311,
+  "version": "3.39.55",
+  "updatedAt": "2026-12-01T05:40:36.133Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.55",
+      "build": 311,
+      "date": "2026-12-01",
+      "summary": "同步上游 li/main：客户端 89 版静态配置（金魔方）、TSDK v3.9.0.1796041765、解包与配置对比工具",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.53",
       "build": 310,

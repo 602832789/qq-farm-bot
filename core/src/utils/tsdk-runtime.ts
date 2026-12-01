@@ -10,14 +10,16 @@ const { CONFIG } = require('../config/config');
 const { ensureDataDir, getResourcePath } = require('../config/runtime-paths');
 const { log, logWarn } = require('./utils');
 
-// 2026-11-28 按官方 QQEX 展开目录（1112386029_3_bc5ac224...，与 1.17.1.13 抓包同批）更新。
-// 新 wasm v3.9.0.1795769483：imports/exports/数据段与旧版逐项兼容，解密常量 1871261153 未变，
-// inspect:tsdk 静态检查 imports/exports/dataSegments 全为 true。旧默认 ab6eb0f0 保留在版本化文件可回退。
-const TSDK_VERSION = 'v3.9.0.1795769483';
-const TSDK_SHA256 = '55dc21884da148879baeb60e06d7bf8b22d5dcb48fb27ef8157533f031230afd';
+// QQ 与微信两端现在下发同一份 TSDK（2026-12-01 的客户端 89 版 /tsdk/tsdk.wasm，
+// 版本号取自同包 game.js 的 3.9.0.1796041765）。仍然分开存两个文件，
+// 只是内容一致，便于将来某一端单独回退。
+const TSDK_VERSION = 'v3.9.0.1796041765';
+const TSDK_SHA256 = 'a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb';
 const TSDK_BUILDS = Object.freeze({
     qq: { file: 'tsdk.wasm', version: TSDK_VERSION, sha256: TSDK_SHA256 },
-    wx: { file: 'tsdk-wx.wasm', version: 'v3.9.0.1794837963', sha256: 'd14a4f5d59c8a27128019dbad25fe3cd3d5243dfc389eb9bcbb345efb1cebc9a' },
+    // 二进制与版本号必须同时换：version 会被写进 wasm 内部再上报，
+    // 只改其一会让 ACE 初始化直接失败。
+    wx: { file: 'tsdk-wx.wasm', version: TSDK_VERSION, sha256: TSDK_SHA256 },
 });
 const MINI_PROGRAM_APP_IDS = Object.freeze({
     qq: '1112386029',
