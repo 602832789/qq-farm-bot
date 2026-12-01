@@ -152,3 +152,21 @@ test('不带 id、备注名不匹配：新增账号并启动', () => {
     assert.ok(h.actions()[0].startsWith('start:'), '新增账号要自动启动');
     assert.notEqual(h.actions()[0], 'start:1');
 });
+
+/**
+ * 上游 `codeChanged` 那条判定的本地等价物：Code 一次性，重复提交同一个码
+ * 必然连不上，要明确报错而不是沉默（沉默时用户看到的就是「点了没反应」）。
+ */
+test('停止中的账号提交用过的同一个 Code：明确报错且不启动', () => {
+    const h = harness({ running: [] });
+    const res = h.post({ id: '1', name: '账号一', code: 'OLD', platform: 'wx', loginType: 'manual' });
+    assert.equal(res.body.ok, false, '同一个码必须明确告诉用户「码被用过」，不能沉默');
+    assert.match(String(res.body.error || ''), /Code|登录码/);
+    assert.deepEqual(h.actions(), [], '同一个码不应触发启动或重启');
+});
+
+test('停止中的账号带新 Code 且同时带新滚动凭证：按重新登录启动', () => {
+    const h = harness({ running: [] });
+    h.post({ id: '1', name: '账号一', code: 'NEW_CODE', platform: 'wx', refreshtoken: 'r2' });
+    assert.deepEqual(h.actions(), ['start:1']);
+});

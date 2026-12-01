@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 57,
-  "build": 313,
-  "version": "3.39.57",
-  "updatedAt": "2026-12-01T12:25:07.409Z",
+  "patch": 58,
+  "build": 315,
+  "version": "3.39.58",
+  "updatedAt": "2026-12-01T16:43:41.951Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.58",
+      "build": 315,
+      "date": "2026-12-02",
+      "summary": "同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.57",
       "build": 313,

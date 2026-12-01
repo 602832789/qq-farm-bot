@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.39.58 | #315 | 2026-12-02 | 同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起 | — |
 | v3.39.57 | #313 | 2026-12-01 | 同步上游 li/main：口令码兑换、设置页重排、TSDK 与 1.17.1.14 客户端 | — |
 | v3.39.56 | #312 | 2026-12-01 | 文档：TSDK 版本基线更新到 v3.9.0.1796041765（QQ / 微信同源） | — |
 | v3.39.55 | #311 | 2026-12-01 | 同步上游 li/main：客户端 89 版静态配置（金魔方）、TSDK v3.9.0.1796041765、解包与配置对比工具 | — |
@@ -297,6 +298,16 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-02 · v3.39.58（#315） · 同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起
+
+同步 `muyuewang/qq-farm-bot-li` 的 6 个提交（`c179dbf4..52e9a25d`），其中 2 个是 PR merge、2 个是 `build(dist)` 构建产物提交，实际源码改动只有 2 个文件；逐文件三方合并，本地定制全部保留。
+
+- **偷好友只偷列出的地块**（`af025414` / `cb578c94`）：`core/src/services/friend/api.ts` 的 `stealHarvest` 把 `is_all` 从 `true` 改成 `false`。根因是好友农场只要有一块未成熟 / 无果的地，`is_all=true` 的整包请求就会被服务端整包判失败（`code=1001040` 果实被人摘走），而批量失败后的逐块降级重试仍然带 `is_all=true`，于是一样整包失败 —— 每次访问 0 收获。自家收获路径（`farm/api.ts` 的 `harvest`）继续 `is_all=true`，没有跟着改。
+- **「重新登录」把停止中的账号拉起来**（`65b82acf` / `a4f7b2a0`）：上游在 `POST /api/accounts` 里补 `previousCode` / `codeChanged` 判定，解决「带 id 重扫掉进 `wasRunning && !onlyRemarkChanged` 空档、既不启动也不报错」。**这个问题本地早已修过**：`isRelogin` 认「带 id + 携带登录凭据」，停止中直接 `startAccount`，判据还额外覆盖 `refreshtoken` / `loginBuffer` 续期请求。因此没有照抄上游的分支链，只补了上游多出来的一条——停止中的账号提交**与存档里相同的 Code** 时明确返回 `ok:false`「登录码没有变化：这个 Code 已经被用过，请重新扫码获取新的 Code」，不再沉默地拿一次性旧码去连；带 `refreshtoken` / `loginBuffer` 的续期请求不受影响。
+- **测试**：整取上游 `core/tests/friend-steal-is-all.test.js`（2 例：好友分支必须 `is_all=false`、自家 `harvest` 回归护栏必须 `is_all=true`），按本地约定补 `helpers/isolate-data` 首行。`core/tests/account-relogin-start.test.js` 本地版本比上游早、用例更多（7 例），因此**保留本地版**，在其后追加 2 例：同一个 Code 报错且不启停、停止中账号「新码 + 新滚动凭证」按重登启动。
+- **跳过**：`core/dist/*`（`build-fingerprint`、`controllers/admin/account-routes.js(.map)`、`services/friend/api.js(.map)`、`api.d.ts.map`）—— 本地 `core/dist` 不入库，统一由 `pnpm build:core` 生成。
+- 验证：`pnpm build:core` 通过；后端 `node --test tests/*.test.js` **1258 项全绿**（原 1254 + 本次 4 例）。前端源码无改动，未重建 `web/dist`。
 
 ### 2026-12-01 · v3.39.57（#313） · 同步上游 li/main：口令码兑换、设置页重排、TSDK 与 1.17.1.14 客户端
 

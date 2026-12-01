@@ -100,10 +100,12 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
 
             // 检查是否仅修改了备注信息
             let onlyRemarkChanged = false;
+            let previousCode = '';
             if (isUpdate) {
                 const oldAccounts = ctx.provider.getAccounts();
                 const oldAccount = oldAccounts.accounts.find((a: any) => a.id === payload.id);
                 if (oldAccount) {
+                    previousCode = String((oldAccount as any).code || '').trim();
                     // 检查 payload 中是否只包含 id 和 name 字段
                     const payloadKeys = Object.keys(payload);
                     const onlyIdAndName = payloadKeys.length === 2 && payloadKeys.includes('id') && payloadKeys.includes('name');
@@ -129,6 +131,22 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const hasLoginCredential = !!(payload.code || payload.refreshtoken || payload.loginBuffer);
             const isRelogin = isRemarkRelogin
                 || (isUpdate && !onlyRemarkChanged && hasLoginCredential);
+
+            /**
+             * 同一个 Code 重复提交要明确报错（上游 `codeChanged` 那条判定）。
+             *
+             * 微信 / QQ 的 Code 都是一次性的：拿已经用过的码去连必然失败，前端只会看到
+             * 「点了没反应 / 一直登录不上」，比直接告诉用户「这个码用过了」差得多。
+             * 上层已经用 isRelogin 覆盖了「停止中的账号换新码要拉起来」，这里只补重复码的拦截。
+             * 只有「码没变且没带别的凭据」才算重复：带了 refreshtoken / loginBuffer 的续期
+             * 请求本来就不靠 Code，不能拦。
+             */
+            const submittedCode = typeof (payload as any).code === 'string' ? String((payload as any).code).trim() : '';
+            const hasOtherCredential = !!(payload.refreshtoken || payload.loginBuffer);
+            if (isUpdate && !wasRunning && submittedCode && submittedCode === previousCode && !hasOtherCredential) {
+                res.json({ ok: false, error: '登录码没有变化：这个 Code 已经被用过，请重新扫码获取新的 Code' });
+                return;
+            }
 
             const data = addOrUpdateAccount(payload);
             if (ctx.provider.addAccountLog) {
