@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.39.57 | #313 | 2026-12-01 | 同步上游 li/main：口令码兑换、设置页重排、TSDK 与 1.17.1.14 客户端 | — |
 | v3.39.56 | #312 | 2026-12-01 | 文档：TSDK 版本基线更新到 v3.9.0.1796041765（QQ / 微信同源） | — |
 | v3.39.55 | #311 | 2026-12-01 | 同步上游 li/main：客户端 89 版静态配置（金魔方）、TSDK v3.9.0.1796041765、解包与配置对比工具 | — |
 | v3.39.53 | #310 | 2026-12-01 | 牧场首页今日统计图标按动作上色，与农场首页配色统一 | — |
@@ -296,6 +297,20 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-01 · v3.39.57（#313） · 同步上游 li/main：口令码兑换、设置页重排、TSDK 与 1.17.1.14 客户端
+
+同步 `muyuewang/qq-farm-bot-li` 的 6 个提交（`cffd9773..c179dbf4`），逐文件三方合并，本地定制全部保留。
+
+- **口令码兑换**（`532bbe40` + `e7accf6c`）：新增 `core/src/proto/giftcode.proto`（`RedeemGiftCode { code = 1 }`，回包 `items` 为同协议族推断）、`services/giftcode.ts`（口令归一化、`1048002 → GIFT_CODE_REJECTED`、三层兜底解码、超时标 `outcomeUnknown`）、`controllers/admin/giftcode-routes.ts`（`POST /api/giftcode/redeem`，多账号串行 400ms、单号失败不影响其它号）、 worker/data-provider 转发；面板新增 `GiftCodeRedeemCard.vue`（账号 chips、逐号成功/业务失败/结果未知三色 + 奖励明细），挂在「全局设置」分区。`core/tests/giftcode.test.js` 钉死请求字节与错误映射。
+- **设置页重排**（`fb215219` / `4245ac51` / `c179dbf4`）：上游把「系统设置」改成左侧分区目录 + 单列卡片（新增 `SettingsSection.vue`），自动控制页也换成同一套分区结构（`automation-grid` / `automation-subpanel` / `details` 折叠长说明、页首保存按钮）。**本地 `web/src/views/Settings.vue` 保留**——本地设置页本来就是 9 个分区的 tab 版（账号管理 / 好友申请 / 农场设置 / 牧场设置 / 活动设置 / 通知设置 / 全局设置 / 连接与设备 / 版本与更新），套上游的单页重排会把本地版式推平；只把新功能接进对应分区。`AutomationSettingsForm.vue` 采用上游分区版，并去掉本地早已迁到活动设置页的「以薯换福」分区（连同只服务它的 `sellTimeOptions`）。
+- **TSDK 又分开了**：QQ 换到 `v3.9.0.1796042371`（161,084 B，`01a47de9…`），微信保持 `v3.9.0.1796041765`（160,875 B，`a7bedecd…`）；另留版本化副本 `tsdk-v3.9.0.1796042371.wasm`。静态常量没变（22 导入 / 15 导出 / `RUNTIME_TABLE` 59 B / `MERGED_DATA_KEY 1871261153` / `MERGED_DATA_METADATA [67371008,404]`）。
+- **客户端版本 1.17.1.14_20261117**（QQ `updatedAt 1796086382972` / 微信 `1796087455006`）。这条**取代**此前「本地抓包版本不跟随上游」的做法：上游这次是更新一版且同样是实机抓包，口令码等新协议也只在 .14 上出现，再压在 .13 会被网关判版本不符。
+- **配置**：`BuffCfg.json` 51 → 57（补 1005–1011 活动加成），`ranch/MCItemInfo.json` 1176 → 1186（金魔方头像框/种子/果实、蜜薯、七彩花弦、福气币等 10 项），补 `seed_images_named/seed_images/2165.png`；`Plant / Illustrated / ItemInfo` 无变化。
+- **本地适配**：`input-surface.test.js` 登记 `giftcode-routes.ts` 的 `code` / `accountIds`（都是文本，不做数值运算）；`giftcode.test.js` 补 `helpers/isolate-data`；`platform-version-config.test.js` 改为两端各自钉死 `file`/`version`/`sha256` 并保留本地 `LOG_LEVEL` 恢复；`tsdk-runtime.test.js` 保留 `isolate-data`，只取上游重算的凭据向量；根 README 与 `docs/README.md` 只插入新文档链接，本地重写版结构不动。
+- **文档**：`docs/giftcode-20261201.md`（上游新增，待补项里的客户端版本一条已按本次跟进划掉）、`docs/tsdk-runtime.md` 取上游（含 `session-1796086327715` 的往返与凭据核验），`new-activity-playbook.md` §6.2 表改成两端各自独立构建、§6.4「只有微信侧失败」重写，`wechat-connection.md` 顶部 2026-12-01 节改写，`version-update-sop.md` 的 TSDK 示例同步新基线。
+- 跳过：`web/dist`、`core/dist` 构建产物；上游 `QQBotPushSettings.vue` 相关布局（本地无该入口）。
+- 验证：后端 `node --test tests/*.test.js` **1254 项全绿**；前端 423 项全绿；`vue-tsc` 通过；`build:core` / `build:web` 通过；冒烟启动配置加载正常（326 作物 / 1186 物品 / 57 加成 / 332 图鉴），`POST /api/giftcode/redeem` 未登录返回 401 说明路由已挂载。
 
 ### 2026-12-01 · v3.39.56（#312） · 文档：TSDK 版本基线更新到 v3.9.0.1796041765（QQ / 微信同源）
 

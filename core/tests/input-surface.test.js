@@ -190,6 +190,11 @@ const INPUT_SURFACE = [
     ['activity-center/weather-routes.ts', 'node_id', 'body', 'int', 'service', ['src/services/weather-activity.ts', 'positiveDecimal(nodeIdInput']],
     ['activity-center/weather-routes.ts', 'targetGid', 'body', 'int', 'service', ['src/services/weather-activity.ts', 'positiveDecimal(friendGidInput']],
     ['activity-center/weather-routes.ts', 'target_gid', 'body', 'int', 'service', ['src/services/weather-activity.ts', 'positiveDecimal(friendGidInput']],
+
+    // 口令码兑换：code 是口令文本（service 的 normalizeCode 去首尾/全角空格并限长 64），
+    // accountIds 只是账号引用列表（路由层串行调度，不做数值运算，空列表当场拒绝）。
+    ['giftcode-routes.ts', 'accountIds', 'body', 'text', 'route'],
+    ['giftcode-routes.ts', 'code', 'body', 'text', 'route'],
 ];
 
 function collectAccessSites() {

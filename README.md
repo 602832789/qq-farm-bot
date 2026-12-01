@@ -196,6 +196,7 @@ Code 有时效性，登录失败时先重新获取或重新扫码。QQ 扫码的
 - [详细参考](docs/detailed-reference.md) —— 环境变量、策略与施肥模式、项目结构、全部开发命令、来源与许可
 - [新活动自研手册](docs/new-activity-playbook.md) —— 从抓包到上线的完整流程：素材、协议、后端、前端与例行体检
 - [版本更新 SOP](docs/version-update-sop.md) —— 解包新版小程序 → 拉配置 → 与仓库对比 → 落地 → 验证提交
+- [口令码兑换协议](docs/giftcode-20261201.md) —— 抓包证据、接口形状与多账号串行取舍
 - [专题文档索引](docs/README.md) —— 协议研究、活动实现与工具说明
 - [仓库约定与 AI 安装指南](AGENTS.md)
 - [更新记录](docs/CHANGELOG.md)

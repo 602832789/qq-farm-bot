@@ -8,6 +8,7 @@ import api, { getApiErrorMessage } from '@/api'
 import AccountFeatureSettings from '@/components/settings/AccountFeatureSettings.vue'
 import AccountManagementPanel from '@/components/settings/AccountManagementPanel.vue'
 import FriendApplyTab from '@/components/settings/FriendApplyTab.vue'
+import GiftCodeRedeemCard from '@/components/settings/GiftCodeRedeemCard.vue'
 import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
 import SmtpSettings from '@/components/settings/SmtpSettings.vue'
 import VersionUpdatePanel from '@/components/settings/VersionUpdatePanel.vue'
@@ -1249,6 +1250,9 @@ async function handleResetSystemConfig() {
               </BaseButton>
             </div>
           </section>
+
+          <!-- 口令码兑换：抓包定位到的独立服务 GiftCodeService.RedeemGiftCode，多账号串行兑换 -->
+          <GiftCodeRedeemCard />
         </div>
 
         <!-- 连接与设备 -->

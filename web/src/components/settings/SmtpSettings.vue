@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+// embedded=true 时不再自带卡片外框与标题，由父级 SettingsSection 提供，
+// 避免「卡片套卡片」的双层边框与重复标题。
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -116,8 +119,8 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="farm-card rounded-lg p-4">
-    <div class="mb-4 flex items-start gap-3">
+  <section :class="embedded ? '' : 'farm-card rounded-lg p-4'">
+    <div v-if="!embedded" class="mb-4 flex items-start gap-3">
       <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-400">
         <span class="i-carbon-email text-xl" />
       </div>
@@ -146,7 +149,7 @@ onMounted(load)
     <div v-if="loading" class="py-4 text-center text-sm text-gray-500">
       加载中…
     </div>
-    <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
       <BaseInput v-model="form.host" label="SMTP 服务器" type="text" placeholder="smtp.qq.com" />
       <BaseInput v-model.number="form.port" label="端口" type="number" placeholder="465" />
       <BaseInput v-model="form.user" label="发件邮箱" type="text" placeholder="your@qq.com" />
