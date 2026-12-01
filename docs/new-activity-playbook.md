@@ -309,18 +309,18 @@ TSDK 是登录与心跳的底座，活动更新一般**不需要**动它；只�
 
 ### 6.2 提取与落位
 
-1. 从新包（或小程序缓存）取 `tsdk.wasm`（QQ）与 `tsdk-wx.wasm`（微信），**两个平台分开**，不能混用；
+1. 从新包（或小程序缓存）取 `tsdk.wasm`（QQ）与 `tsdk-wx.wasm`（微信），**文件名按平台分开存**——2026-12-01 起官方两端下发的是同一份 TSDK，内容一致，但仍是两个文件，便于单端回退；换包时另存一份版本化副本 `tsdk-v3.9.0.<build>.wasm`；
 2. 备份旧文件（`core/src/utils/tsdk*.wasm`）；
 3. 计算哈希：`sha256sum core/src/utils/tsdk.wasm core/src/utils/tsdk-wx.wasm`；
-4. 更新 `core/src/utils/tsdk-runtime.ts` 的 `TSDK_BUILDS`（每个平台三项：`file` / `version` / `sha256`）。
+4. 更新 `core/src/utils/tsdk-runtime.ts` 的 `TSDK_BUILDS`（每个平台三项：`file` / `version` / `sha256`；两端内容一致时 `version` 与 `sha256` 同值）。
 
 
-当前基线（2026-11-25 抓包对齐）：
+当前基线（2026-12-01 客户端 89 版 `1.17.1.13_20261117`，两端同一份 TSDK）：
 
 | 平台 | 文件 | 版本 | 大小 | SHA-256 |
 | --- | --- | --- | --- | --- |
-| QQ | `tsdk.wasm` | `v3.9.0.1794737607` | 161,118 B | `ab6eb0f0ee86ce8984b0c37a481ff51e7722961ff0b50a9f91e2fa9ff351ce74` |
-| 微信 | `tsdk-wx.wasm` | `v3.9.0.1794837963` | 160,956 B | `d14a4f5d59c8a27128019dbad25fe3cd3d5243dfc389eb9bcbb345efb1cebc9a` |
+| QQ | `tsdk.wasm` | `v3.9.0.1796041765` | 160,875 B | `a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb` |
+| 微信 | `tsdk-wx.wasm` | `v3.9.0.1796041765` | 160,875 B | `a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb` |
 
 ### 6.3 每次必比清单
 
@@ -347,7 +347,7 @@ TSDK 是登录与心跳的底座，活动更新一般**不需要**动它；只�
 | 「TSDK 缺少导出: xx」 | 新包改了导出名，要同步改名（逻辑位置通常不变） |
 | mergewasm 解密崩 / 字符串乱码 | 数据段地址或密钥变了，重定位 `MERGED_DATA_METADATA` / `MERGED_DATA_KEY` |
 | 登录成功但 5 秒内掉线 | 心跳调度或 `M()` 语义变了（当前节奏：每 5s `N()`、再 5s `P()`、每 25s `M()`、每 30s 速度检测、每 150s 状态上报） |
-| 只有微信侧失败 | 混用了 QQ 的 `tsdk.wasm`，平台文件必须分开 |
+| 只有微信侧失败 | 只换了 QQ 那份：两端内容虽一致，但 `tsdk-wx.wasm` 是独立文件，漏换就会停在旧版本，`TSDK_BUILDS.wx` 的 `sha256` 校验不过 |
 
 ### 6.5 更新后的验证顺序
 

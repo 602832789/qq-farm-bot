@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 39,
-  "patch": 55,
-  "build": 311,
-  "version": "3.39.55",
-  "updatedAt": "2026-12-01T05:40:36.133Z",
+  "patch": 56,
+  "build": 312,
+  "version": "3.39.56",
+  "updatedAt": "2026-12-01T08:04:39.853Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.39.56",
+      "build": 312,
+      "date": "2026-12-01",
+      "summary": "文档：TSDK 版本基线更新到 v3.9.0.1796041765（QQ / 微信同源）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.39.55",
       "build": 311,

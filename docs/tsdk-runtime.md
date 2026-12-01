@@ -1,14 +1,16 @@
 # TSDK Node.js 运行约定
 
-微信账号现使用独立的 `tsdk-wx.wasm`（`v3.9.0.1793451777`，161,112 bytes，SHA-256 `0b7e8717f8c8c0f5c61da0c67e169b3f4df9d07f9d37a95a4af3e392db82900f`）；下述 QQ 向量与宿主参数仅适用于 QQ。平台选择及已知 ACEVM 限制见 [微信连接诊断](wechat-connection.md)。实际加载的资源路径与哈希分别记录为 diagnostics 的 `wasmPath` 和 `wasmSha256`。
+现在 QQ 与微信使用**同一份** TSDK：`core/src/utils/tsdk.wasm` 与 `core/src/utils/tsdk-wx.wasm` 内容一致（`v3.9.0.1796041765`，160,875 bytes，SHA-256 `a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb`），文件名仍按平台分开存放，便于单端回退。平台选择及已知 ACEVM 限制见 [微信连接诊断](wechat-connection.md)。实际加载的资源路径与哈希分别记录为 diagnostics 的 `wasmPath` 和 `wasmSha256`。
 
 ## 版本与来源
 
-项目当前使用 `core/src/utils/tsdk.wasm`，来源为 2026-11-02 复核的官方 QQ 小游戏缓存 `1.16.1.6_20261028` 中的 TSDK `v3.9.0.1793452320`，文件大小为 161,120 bytes，SHA-256 为：
+项目当前使用 `core/src/utils/tsdk.wasm`，来源为 2026-12-01 复核的官方 QQ 小游戏展开包（客户端 89 版 `1.17.1.13_20261117`）中的 TSDK `v3.9.0.1796041765`，文件大小为 160,875 bytes，SHA-256 为：
 
 ```text
-8ea1090bee1cfc9c8e3bc6370b9b41f762a65988dd91b30b6def0b21834a4640
+a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb
 ```
+
+版本化副本保留为 `core/src/utils/tsdk-v3.9.0.1796041765.wasm`；回退时把副本复制回 `tsdk.wasm` / `tsdk-wx.wasm`，并同步改回 `TSDK_BUILDS` 的 `version` 与 `sha256`（两者必须一起改，版本号会写进 wasm 内部再上报）。
 
 运行时固定参数：
 
