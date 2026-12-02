@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.0 | #316 | 2026-12-02 | 同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载） | — |
 | v3.39.58 | #315 | 2026-12-02 | 同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起 | — |
 | v3.39.57 | #313 | 2026-12-01 | 同步上游 li/main：口令码兑换、设置页重排、TSDK 与 1.17.1.14 客户端 | — |
 | v3.39.56 | #312 | 2026-12-01 | 文档：TSDK 版本基线更新到 v3.9.0.1796041765（QQ / 微信同源） | — |
@@ -298,6 +299,20 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-02 · v3.50.0（#316） · 同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载）
+
+同步 `muyuewang/qq-farm-bot-li` 的 3 个提交（`52e9a25d..9fe46812`），逐文件三方合并。上游同时提交了 `core/dist` 与 `web/dist` 产物（其中还删了一批旧 hash 的前端 chunk），本地两者都不入库，全部跳过，统一由 `pnpm build:core` / `build:web` 重新生成。
+
+- **热同步主体**（`d7e51e5c`）：新增 `core/src/services/game-resource-sync.ts` —— 扫本机 QQ / 微信小游戏缓存（或手动粘贴 `settings.json`）拿到 `bundleVers` 与 CDN 地址，下载 `mainscene` 的 `ItemInfo / Plant / Goods / RoleLevel / Land / mutant_effect / BuffCfg / Illustrated / LandLevelNeed`、10 张藏品表（`collections/*`）、9 张牧场表（`ranch/*`）、物品图标与变异贴图，**只写 `data/game-config-sync/` 覆盖层**，不碰源码目录。新增 `controllers/admin/game-resource-sync-routes.ts`（`/api/system/game-resources/{status,scan,sync,reset}`，四个都要管理员鉴权），面板新增 `GameResourceSyncPanel.vue`。
+- **覆盖层解析**：`config/runtime-paths.ts` 新增 `getGameConfigOverlayDir()` / `resolveGameConfigFile(...)` —— 覆盖层有同名文件就用它，否则回落到内置 `gameConfig` 目录；`getDataFile` 改成可变参数。`config/gameConfig.ts` 里所有配置读取改走 `resolveGameConfigFile`，图标 id 收集改成「内置目录 + 覆盖层都扫」，阶段贴图判定也认覆盖层；顺带把 `Goods.json` 纳入加载（静态 import 之外支持运行时覆盖），新增 `getGameConfigStats()` 供面板展示同步前后规模。
+- **热重载**：`runtime/data-provider.ts` 新增 `reloadAllGameConfigs()` —— 主进程 `loadConfigs()` + 刷新藏品表 + 给所有 Worker 广播 `reload_config`。`core/worker.ts` 收到 `reload_config` 时除了 `loadConfigs()` 还会 `reloadCollectionsConfigs()`（藏品表是独立缓存，不跟着走）。
+- **藏品表可变引用**（`9fe46812`，本轮的修复）：`services/collections.ts` 的十张表从 `const` 改为模块级 `let` + 新增 `reloadCollectionsConfigs()` 重新赋值，否则热同步后 Worker 里读到的还是启动时那份。
+- **覆盖层份数统计**（`57bf9144`）：面板统计覆盖层配置份数时跳过 `.` 开头的内部文件（`.sync-state.json`），否则「已覆盖 N 份」会多算一份。
+- **静态托管也认覆盖层**：`controllers/admin/index.ts` 在 `/game-config` 内置静态目录前插了一层覆盖层 `express.static`（按目录缓存中间件），新同步的图标从前端直接可访问。
+- **本地适配**：① `web/src/views/Settings.vue` 继续保留本地 9 分区 tab 版，只把面板挂进「全局设置」分区，并用本地 `farm-card` 风格补了一层标题（面板自身没有标题栏，上游是套在 `SettingsSection` 里）；② 本地无 `core/src/services/qq-bot-push.ts`（QQ 机器人推送早已移除，全仓无引用），该文件的上游改动（`/game-config/` 虚拟路径改走 `resolveGameConfigFile`）跳过；③ `data-provider.ts` 的接口签名保留本地收窄写法（`stopWorker: (accountId: string)`），只并入新增的 `reloadAllGameConfigs?`；④ `input-surface.test.js` 登记 `game-resource-sync-routes.ts` 的 `sourceMode`（枚举，服务层白名单）/ `settingsJson`（文本，`parseSettingsPayload` 解析）/ `forceAllImages`（布尔，只与 `true` 比较）；⑤ 两个新测试补 `helpers/isolate-data` 首行。
+- **文档**：`docs/version-update-sop.md` 新增 §0.5 —— 官方上新时用面板一键同步，并写明边界（`InvalidPlants` / `MutantGroupSource` / `EventPlants` / `LandLevel` / `ranch/BigFarmLevel` 是本项目自建表，CDN 没有；活动协议与 TSDK 仍走手工 SOP；覆盖是整份文件、不合并行）。
+- 验证：`build:core` / `build:web` 通过，`vue-tsc` 通过；后端 `node --test tests/*.test.js` **1272 项全绿**（原 1258 + 新 14），前端 **423 项全绿**；冒烟启动 `GET /` 200、`POST /api/system/game-resources/{status,scan}` 未登录均 **401**（路由已挂载），配置加载正常且首次出现「已加载商品配置 (194 项)」。
 
 ### 2026-12-02 · v3.39.58（#315） · 同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起
 

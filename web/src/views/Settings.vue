@@ -9,6 +9,7 @@ import AccountFeatureSettings from '@/components/settings/AccountFeatureSettings
 import AccountManagementPanel from '@/components/settings/AccountManagementPanel.vue'
 import FriendApplyTab from '@/components/settings/FriendApplyTab.vue'
 import GiftCodeRedeemCard from '@/components/settings/GiftCodeRedeemCard.vue'
+import GameResourceSyncPanel from '@/components/settings/GameResourceSyncPanel.vue'
 import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
 import SmtpSettings from '@/components/settings/SmtpSettings.vue'
 import VersionUpdatePanel from '@/components/settings/VersionUpdatePanel.vue'
@@ -1253,6 +1254,26 @@ async function handleResetSystemConfig() {
 
           <!-- 口令码兑换：抓包定位到的独立服务 GiftCodeService.RedeemGiftCode，多账号串行兑换 -->
           <GiftCodeRedeemCard />
+
+          <!-- 官方资源热同步：CDN 拉配置/图标写覆盖层并热重载。
+               面板自身没有标题栏（上游是套在 SettingsSection 里），本地 tab 版没有那个组件，
+               这里用本地 farm-card 风格补一层，保持与本分区其它卡片一致。 -->
+          <section class="farm-card rounded-lg p-4">
+            <div class="mb-4 flex items-start gap-3">
+              <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-400">
+                <span class="i-carbon-cloud-download text-xl" />
+              </div>
+              <div class="min-w-0">
+                <h3 class="text-base text-gray-900 font-semibold dark:text-gray-100">
+                  官方资源同步
+                </h3>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                  从官方 CDN 拉取新版配置表、物品与作物图标及变异贴图，写入独立覆盖层并热重载生效
+                </p>
+              </div>
+            </div>
+            <GameResourceSyncPanel />
+          </section>
         </div>
 
         <!-- 连接与设备 -->

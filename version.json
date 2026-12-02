@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 39,
-  "patch": 58,
-  "build": 315,
-  "version": "3.39.58",
-  "updatedAt": "2026-12-01T16:43:41.951Z",
+  "minor": 50,
+  "patch": 0,
+  "build": 316,
+  "version": "3.50.0",
+  "updatedAt": "2026-12-02T10:27:06.665Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.0",
+      "build": 316,
+      "date": "2026-12-02",
+      "summary": "同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.39.58",
       "build": 315,

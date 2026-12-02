@@ -195,6 +195,13 @@ const INPUT_SURFACE = [
     // accountIds 只是账号引用列表（路由层串行调度，不做数值运算，空列表当场拒绝）。
     ['giftcode-routes.ts', 'accountIds', 'body', 'text', 'route'],
     ['giftcode-routes.ts', 'code', 'body', 'text', 'route'],
+
+    // 官方资源热同步：sourceMode 是枚举（auto/qq/wx/settings，服务层白名单校验），
+    // settingsJson 是手动粘贴的 settings.json 原文（parseSettingsPayload 解析并校验），
+    // forceAllImages 只与 true 比较后当布尔用，三个字段都不参与数值运算。
+    ['game-resource-sync-routes.ts', 'sourceMode', 'body', 'text', 'service', ['src/services/game-resource-sync.ts', "String(options.sourceMode || 'auto')"]],
+    ['game-resource-sync-routes.ts', 'settingsJson', 'body', 'text', 'service', ['src/services/game-resource-sync.ts', 'parseSettingsPayload(options.settingsJson)']],
+    ['game-resource-sync-routes.ts', 'forceAllImages', 'body', 'bool', 'route'],
 ];
 
 function collectAccessSites() {
