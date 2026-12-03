@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.1 | #317 | 2026-12-03 | 同步上游 li/main：不跟进 dist 入库，改为修复 SPA fallback 的 MIME 白屏 | — |
 | v3.50.0 | #316 | 2026-12-02 | 同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载） | — |
 | v3.39.58 | #315 | 2026-12-02 | 同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起 | — |
 | v3.39.57 | #313 | 2026-12-01 | 同步上游 li/main：口令码兑换、设置页重排、TSDK 与 1.17.1.14 客户端 | — |
@@ -299,6 +300,17 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-03 · v3.50.1（#317） · 同步上游 li/main：不跟进 dist 入库，改为修复 SPA fallback 的 MIME 白屏
+
+同步 `muyuewang/qq-farm-bot-li` 的 1 个提交（`9fe46812..e4d1feed`）。上游这次的改动只有 `.gitignore` + 59 个 `web/dist` 产物，**没有任何源码或文档变化**。
+
+- **上游做了什么**：`e4d1feed` 把 `web/dist/` 从 `.gitignore` 移除，并补全 295 个 dist 文件（46.8 MB）入库。起因是生产环境拉取仓库后首页空白——带 hash 的入口 JS / 路由 chunk 从未入库，`index.html` 指向的文件不存在。
+- **本地不跟进 dist 入库**：本地三条启动路径各自保证构建，不需要靠仓库里躺产物来兜底——`start.sh` 的输出文件缺失即触发构建、`core/Dockerfile` 在镜像内 `RUN pnpm -C web build`、在线更新走 `docker compose up -d --build`（源码模式则由 `start.sh` 按需重建）。把 46.8 MB 产物入库会让每次 `build:web` 都产生大量 hash 文件增删，历史体积持续膨胀。
+- **改为治根因（本次实际改动）**：上游那起事故的**真正成因**是 SPA fallback 把静态资源请求回落成了 `index.html`。`controllers/admin/index.ts` 的 `app.get('*')` 原来对任何非 `/api`、`/game-config` 的路径都 `sendFile(index.html)`，于是 `/assets/Settings-abc123.js` 缺失时浏览器收到的是 `Content-Type: text/html`，严格 MIME 检查直接拒绝执行（`Expected a JavaScript module script but the server responded with a media type of "text/html"`），界面全白而服务端日志一条错误都没有。现在新增 `STATIC_ASSET_EXTS` 白名单（`.js / .mjs / .cjs / .css / .map / .json / .wasm`），命中且文件不存在时直接返回 **404 + text/plain**，让浏览器报「文件不存在」而不是 MIME 错误。
+- **为什么不一律 404**：前端路由（`/settings`、`/friends` 这类无扩展名路径）必须继续回落 `index.html`，否则刷新子页面就 404。判断用 `path.extname()` 取后缀 + 白名单，图片/字体不拦——它们回落成 html 顶多显示不出来，不会白屏，拦了反而容易误伤。
+- **测试**：新增 `core/tests/admin-spa-fallback.test.js`（4 例）——静态资源缺失必须 404 且早于 `sendFile`、无扩展名的前端路由仍回落 `index.html`、白名单只收会被 MIME 严格校验的后缀、dist 整体缺失时提示去构建。
+- 验证：`build:core` 通过；后端 `node --test tests/*.test.js` **1276 项全绿**（原 1272 + 新 4）；前端 423 项全绿。冒烟实测（`ADMIN_PORT=3024`）：`GET /` 与 `/settings` 均 **200 text/html**（前端路由不受影响）、真实资源 `AccountModal-*.js` **200 application/javascript**、`*.css` **200 text/css**、`version.json` **200 application/json**；而不存在的 `/assets/NOPE-abc123.js` 与 `NOPE.css` 均 **404 text/plain**（修复前会是 `200 text/html`，即白屏根因）。
 
 ### 2026-12-02 · v3.50.0（#316） · 同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载）
 

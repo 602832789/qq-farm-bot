@@ -39,6 +39,16 @@ const {
 
 const adminLogger = createModuleLogger('admin');
 
+/**
+ * 会被 SPA fallback 拦下来的静态资源后缀（缺失时直接 404，不回落 index.html）。
+ * 只列「浏览器按 MIME 严格校验、拿错类型会直接报错」的那些；图片/字体就算回落
+ * 也只是显示不出来，不会让整页白屏，所以不在这里拦，避免误伤前端路由。
+ */
+const STATIC_ASSET_EXTS = new Set([
+    '.js', '.mjs', '.cjs', '.css', '.map',
+    '.json', '.wasm',
+]);
+
 let ctx: AdminContext | null = null;
 
 /**
@@ -179,6 +189,24 @@ function startAdminServer(dataProvider: any): void {
     app.get('*', (req: any, res: any) => {
         if (req.path.startsWith('/api') || req.path.startsWith('/game-config')) {
              return res.status(404).json({ ok: false, error: 'Not Found' });
+        }
+        /**
+         * 静态资源缺失时必须 404，不能回落到 index.html。
+         *
+         * 首页白屏的真实成因就在这里：`web/dist` 目录存在、但某个带 hash 的 chunk 缺失时
+         * （典型场景是只拷了部分产物、或换了版本只更新了 index.html），
+         * 上面的 express.static 找不到文件 → 落到这里 → 返回 index.html 且 Content-Type
+         * 是 text/html。浏览器做严格 MIME 检查，直接拒绝执行：
+         *   Failed to load module script: Expected a JavaScript module script
+         *   but the server responded with a media type of "text/html"
+         * 界面一片空白，而服务端日志里一条错误都没有，排查成本极高。
+         *
+         * 判断口径：只对「看起来是静态资源」的路径拦，其余（/settings、/friends 这类前端路由）
+         * 仍然回落 index.html，否则刷新子页面会 404。
+         */
+        const staticExt = path.extname(req.path).toLowerCase();
+        if (staticExt && STATIC_ASSET_EXTS.has(staticExt)) {
+            return res.status(404).type('text/plain').send(`static asset not found: ${req.path}`);
         }
         if (fs.existsSync(webDist)) {
             res.sendFile(path.join(webDist, 'index.html'));
