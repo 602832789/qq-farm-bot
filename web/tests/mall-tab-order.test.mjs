@@ -9,9 +9,10 @@ const tabsBlock = mall.match(/const tabs: Array<\{ key: MallTab[^=]*= \[([\s\S]*
 const tabKeys = [...tabsBlock.matchAll(/\{ key: '([a-z]+)'/g)].map(match => match[1])
 
 test('农场商城：神秘商人按钮位于第四个', () => {
-  assert.deepEqual(tabKeys, ['mall', 'limited', 'props', 'mystery', 'svip'])
+  // 稀有商店（上游 v3.50.2）插在神秘商人之后、SVIP 之前，不挤掉「侧栏入口默认打开神秘商人」的第 4 位约定。
+  assert.deepEqual(tabKeys, ['mall', 'limited', 'props', 'mystery', 'rare', 'svip'])
   assert.equal(tabKeys.indexOf('mystery'), 3, '第 4 位（索引 3）')
-  assert.equal(tabKeys.length, 5, '页签数量不变')
+  assert.equal(tabKeys.length, 6, '页签数量随稀有商店增加')
 })
 
 test('调整顺序后路由判定与面板绑定保持完整', () => {

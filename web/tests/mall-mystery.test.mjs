@@ -22,7 +22,7 @@ test('侧栏「农场商城」入口默认打开神秘商人，直接打开商�
   assert.match(sidebar, /isMenuActive\(item, route\.path\)/, '菜单高亮仍用纯路径比对')
   assert.match(routerIndex, /tab: 'mystery'/, '旧 /mystery-shop 入口仍指向神秘商人')
   assert.match(mall, /const DEFAULT_TAB: MallTab = 'mall'/)
-  assert.match(mall, /const TAB_KEYS: MallTab\[\] = \['mall', 'limited', 'props', 'mystery', 'svip'\]/)
+  assert.match(mall, /const TAB_KEYS: MallTab\[\] = \['mall', 'limited', 'props', 'mystery', 'rare', 'svip'\]/)
   assert.match(mall, /tab === DEFAULT_TAB \? undefined : tab/)
 })
 

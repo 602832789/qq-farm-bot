@@ -1002,6 +1002,10 @@ async function handleResetSystemConfig() {
                   <span class="text-sm text-gray-600 dark:text-gray-400">神秘商人自动购买</span>
                   <BaseSwitch v-model="localOffline.notificationTypes!.mysteryPurchase" label="神秘商人自动购买" />
                 </div>
+                <div class="flex items-center justify-between gap-3">
+                  <span class="text-sm text-gray-600 dark:text-gray-400">稀有商店购买</span>
+                  <BaseSwitch v-model="localOffline.notificationTypes!.rareShopPurchase" label="稀有商店购买" />
+                </div>
               </div>
             </fieldset>
 

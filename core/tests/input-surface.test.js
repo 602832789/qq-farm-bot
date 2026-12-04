@@ -97,6 +97,10 @@ const INPUT_SURFACE = [
     ['commerce-routes.ts', 'expectedPrice', 'body', 'object', 'route'],
     ['commerce-routes.ts', 'goodsId', 'body', 'int', 'service', ['src/services/commerce.ts', 'positiveInteger(goodsIdInput']],
     ['commerce-routes.ts', 'hostGid', 'query', 'text', 'route'],
+    // 稀有商店：货架位由 positiveInteger + INVALID_RARE_SHOP_SLOT 拦，
+    // 数量同 count（另加 999 上限），expected 只是价格快照（下单前比对防改价）。
+    ['commerce-routes.ts', 'index', 'body', 'int', 'service', ['src/services/commerce.ts', 'positiveInteger(indexInput']],
+    ['commerce-routes.ts', 'expected', 'body', 'object', 'route'],
     ['commerce-routes.ts', 'fruitIds', 'body', 'int-list', 'service', ['src/services/illustrated.ts', 'filter((id: number) => id > 0)']],
     ['commerce-routes.ts', 'key', 'params', 'text', 'route'],
     ['commerce-routes.ts', 'kind', 'body', 'text', 'route'],

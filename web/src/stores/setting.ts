@@ -64,6 +64,10 @@ export interface AutomationConfig {
   mystery_shop_allow_diamond?: boolean
   mystery_shop_arrival_notify?: boolean
   mystery_shop_purchase_notify?: boolean
+  rare_shop_auto_refresh?: boolean
+  rare_shop_allow_gold?: boolean
+  rare_shop_allow_diamond?: boolean
+  rare_shop_purchase_notify?: boolean
   skip_own_weed_bug?: boolean
   show_manual_fertilizer?: boolean
   // 宠物（自动喂狗粮）
@@ -258,6 +262,7 @@ export interface OfflineConfig {
     offline: boolean
     mysteryArrival: boolean
     mysteryPurchase: boolean
+    rareShopPurchase: boolean
   }
   channel: string
   endpoint: string
@@ -545,7 +550,7 @@ export function createDefaultOfflineReminder(): OfflineConfig {
     emailContent: '',
     // 多渠道：旧配置只有单组 channel/endpoint/token，读盘时由 normalizeOfflineConfig 迁移成 channels。
     channels: [],
-    notificationTypes: { offline: true, mysteryArrival: true, mysteryPurchase: true },
+    notificationTypes: { offline: true, mysteryArrival: true, mysteryPurchase: true, rareShopPurchase: true },
   }
 }
 

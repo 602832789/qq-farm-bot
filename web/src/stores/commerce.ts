@@ -49,6 +49,36 @@ export interface MallCatalogDto {
   goods: MallGoodsDto[]
 }
 
+export interface RareShopSlotDto {
+  index: number
+  /** 每次购买固定 1 颗种子（reward.count 恒为 1） */
+  reward: CommerceItemDto
+  /** price.count 是单颗单价 */
+  price: CommerceItemDto & { balance: number | null }
+  /** 这一格剩余可买颗数（官方字段 item_count，买完为 0） */
+  remaining: number
+  /** 这一格限购总颗数（官方字段 bought_count） */
+  totalLimit: number
+  /** 已买颗数 = totalLimit - remaining */
+  boughtCount: number
+  discountText: string
+  isDiscounted: boolean
+  status: 'available' | 'insufficient' | 'soldout' | 'unavailable'
+  available: boolean
+  affordable: boolean | null
+}
+
+export interface RareShopDto {
+  shopId: number
+  serverTime: number
+  nextRefreshTime: number
+  adUnitId: number
+  adRemaining: number
+  currencies: Array<CommerceItemDto & { balanceKnown: boolean }>
+  refreshOptions: Array<{ id: number, count: number, costId: number, costCount: number }>
+  goods: RareShopSlotDto[]
+}
+
 export interface MysteryShopDto {
   active: boolean
   serverTime: number
@@ -86,8 +116,12 @@ export const useCommerceStore = defineStore('commerce', () => {
   const mall = ref<MallCatalogDto | null>(null)
   const mystery = ref<MysteryShopDto | null>(null)
   const mysteryHistory = ref<MysteryHistoryRecord[]>([])
+  const rare = ref<RareShopDto | null>(null)
   const mallLoading = ref(false)
   const mysteryLoading = ref(false)
+  const rareLoading = ref(false)
+  const rareRefreshing = ref(false)
+  const rarePurchasingIndex = ref<number | null>(null)
   const mysteryPurchasing = ref(false)
   const purchasingGoodsId = ref<number | null>(null)
   const error = ref('')
@@ -95,6 +129,7 @@ export const useCommerceStore = defineStore('commerce', () => {
   const requestGuard = createRequestGuard({ accountId: () => localStorage.getItem('current_account_id') || '' })
   let mallAccountId = ''
   let mysteryAccountId = ''
+  let rareAccountId = ''
 
   // 票号 + 当前账号一起校验：切号后旧账号的回包一律作废。
   function isCurrent(ticket: RequestTicket) {
@@ -111,10 +146,15 @@ export const useCommerceStore = defineStore('commerce', () => {
     mall.value = null
     mystery.value = null
     mysteryHistory.value = []
+    rare.value = null
     mallAccountId = ''
     mysteryAccountId = ''
+    rareAccountId = ''
     mallLoading.value = false
     mysteryLoading.value = false
+    rareLoading.value = false
+    rareRefreshing.value = false
+    rarePurchasingIndex.value = null
     purchasingGoodsId.value = null
     mysteryPurchasing.value = false
     clearMessages()
@@ -226,7 +266,7 @@ export const useCommerceStore = defineStore('commerce', () => {
       return true
     }
     catch (cause: any) {
-      if (String(localStorage.getItem('current_account_id') || '') === id)
+      if (isCurrent(ticket))
         error.value = getApiErrorMessage(cause, '购买失败')
       return false
     }
@@ -330,12 +370,125 @@ export const useCommerceStore = defineStore('commerce', () => {
     }
   }
 
+  async function fetchRare(accountId: string) {
+    const id = String(accountId || '').trim()
+    if (!id) {
+      reset()
+      return
+    }
+    const ticket = requestGuard.next(id)
+    if (rareAccountId !== id)
+      rare.value = null
+    rareAccountId = id
+    rareLoading.value = true
+    mallLoading.value = false
+    mysteryLoading.value = false
+    clearMessages()
+    try {
+      const response = await api.get('/api/rare-shop', {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      if (!isCurrent(ticket))
+        return
+      if (!response.data?.ok)
+        throw new Error(getApiErrorMessage(response.data, '稀有商店加载失败'))
+      rare.value = response.data.data
+    }
+    catch (cause: any) {
+      if (!isCurrent(ticket))
+        return
+      error.value = getApiErrorMessage(cause, '稀有商店加载失败')
+    }
+    finally {
+      if (isCurrent(ticket))
+        rareLoading.value = false
+    }
+  }
+
+  async function refreshRare(accountId: string) {
+    const id = String(accountId || '').trim()
+    if (!id || rareRefreshing.value)
+      return false
+    const ticket = requestGuard.next(id)
+    rareRefreshing.value = true
+    rareAccountId = id
+    clearMessages()
+    try {
+      const response = await api.post('/api/rare-shop/refresh', {}, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      if (!isCurrent(ticket))
+        return false
+      if (!response.data?.ok)
+        throw new Error(getApiErrorMessage(response.data, '广告刷新失败'))
+      rare.value = response.data.data
+      notice.value = '已看完广告，稀有货架已刷新'
+      return true
+    }
+    catch (cause: any) {
+      if (isCurrent(ticket))
+        error.value = getApiErrorMessage(cause, '广告刷新失败')
+      return false
+    }
+    finally {
+      rareRefreshing.value = false
+    }
+  }
+
+  async function purchaseRare(accountId: string, slot: RareShopSlotDto, count: number) {
+    const id = String(accountId || '').trim()
+    if (!id || rarePurchasingIndex.value !== null)
+      return false
+    rarePurchasingIndex.value = slot.index
+    const ticket = requestGuard.next(id)
+    clearMessages()
+    try {
+      const response = await api.post('/api/rare-shop/purchase', {
+        index: slot.index,
+        count,
+        expected: { itemId: slot.reward.id, priceId: slot.price.id, price: slot.price.count },
+      }, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      if (!isCurrent(ticket))
+        return false
+      if (!response.data?.ok)
+        throw new Error(getApiErrorMessage(response.data, '购买失败'))
+      const data = response.data.data
+      const catalog = data.catalog as RareShopDto | null
+      if (catalog)
+        rare.value = catalog
+      else
+        await fetchRare(id)
+      const reward = data.purchase?.reward as CommerceItemDto | undefined
+      notice.value = reward
+        ? `购买成功：${reward.name} x${reward.count}`
+        : '购买成功'
+      return true
+    }
+    catch (cause: any) {
+      if (String(localStorage.getItem('current_account_id') || '') === id)
+        error.value = getApiErrorMessage(cause, '购买失败')
+      return false
+    }
+    finally {
+      rarePurchasingIndex.value = null
+    }
+  }
+
   return {
     mall,
     mystery,
     mysteryHistory,
+    rare,
     mallLoading,
     mysteryLoading,
+    rareLoading,
+    rareRefreshing,
+    rarePurchasingIndex,
     mysteryPurchasing,
     purchasingGoodsId,
     error,
@@ -347,5 +500,8 @@ export const useCommerceStore = defineStore('commerce', () => {
     fetchMystery,
     fetchMysteryHistory,
     purchaseMystery,
+    fetchRare,
+    refreshRare,
+    purchaseRare,
   }
 })

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 1,
-  "build": 317,
-  "version": "3.50.1",
-  "updatedAt": "2026-12-03T12:26:00.259Z",
+  "patch": 2,
+  "build": 318,
+  "version": "3.50.2",
+  "updatedAt": "2026-12-04T17:43:27.588Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.2",
+      "build": 318,
+      "date": "2026-12-05",
+      "summary": "同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.1",
       "build": 317,

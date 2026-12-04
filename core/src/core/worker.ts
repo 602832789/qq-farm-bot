@@ -56,6 +56,7 @@ interface WorkerRuntimeConfig {
 
 const workerConfig = CONFIG as WorkerRuntimeConfig;
 
+
 if (parentPort && workerData && workerData.accountId && !process.env.FARM_ACCOUNT_ID) {
     process.env.FARM_ACCOUNT_ID = String(workerData.accountId);
 }
@@ -901,6 +902,7 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
             startUnifiedScheduler();
             startDailyRoutineTimer(false);
             startMysteryShopTimer();
+            startRareShopTimer();
             startActivityAutomationTimer();
             startMugeAutomationTimer();
             startYishuTimer(workerScheduler, () => loginReady);
@@ -909,6 +911,38 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
     } catch (e: any) {
         log('系统', `登录启动序列执行失败: ${e.message}`, { module: 'system', event: '启动序列', result: 'error' });
     }
+}
+
+function stopRareShopTimer(): void {
+    workerScheduler.clear('rare_shop_interval');
+    workerScheduler.clear('rare_shop_after_save');
+}
+
+function runRareShopTick(): Promise<void> {
+    if (!loginReady) return Promise.resolve();
+    const {
+        isRareShopAutomationEnabled,
+        checkRareShopTick,
+    } = require('../services/rare-shop-auto');
+    if (!isRareShopAutomationEnabled(getAutomation())) return Promise.resolve();
+    return checkRareShopTick().then((result: any) => {
+        if (result.notifications?.length) {
+            sendToMaster({ type: 'push_notify', candidates: result.notifications });
+        }
+    });
+}
+
+function startRareShopTimer(): void {
+    const {
+        isRareShopAutomationEnabled,
+        RARE_SHOP_CHECK_INTERVAL_MS,
+    } = require('../services/rare-shop-auto');
+    stopRareShopTimer();
+    if (!loginReady || !isRareShopAutomationEnabled(getAutomation())) return;
+    // 30 分钟一轮，相位取 7 分钟，避开神秘商人（本地 10 分钟无相位）在 30 分钟整点撞车。
+    workerScheduler.setIntervalTask('rare_shop_interval', RARE_SHOP_CHECK_INTERVAL_MS, () => {
+        runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
+    });
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -1046,6 +1080,13 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             }
 
             startMysteryShopTimer();
+            startRareShopTimer();
+            if (require('../services/rare-shop-auto').rareShopConfigChanged(prevAuto, nextAuto)) {
+                workerScheduler.setTimeoutTask('rare_shop_after_save', 800, () => {
+                    if (!loginReady || !require('../services/rare-shop-auto').isRareShopAutomationEnabled(getAutomation())) return;
+                    runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
+                });
+            }
             startActivityAutomationTimer();
             startMugeAutomationTimer();
             startYishuTimer(workerScheduler, () => loginReady);
@@ -1923,6 +1964,16 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'purchaseMallProduct':
                     result = await require('../services/commerce').purchaseMallProduct(args[0], args[1], args[2], args[3]);
+                    break;
+                case 'getRareShop':
+                    result = await require('../services/commerce').getRareShop();
+                    break;
+                case 'refreshRareShop':
+                    await require('../services/commerce').refreshRareShop();
+                    result = { ok: true };
+                    break;
+                case 'purchaseRareShop':
+                    result = await require('../services/commerce').purchaseRareShop(args[0], args[1], args[2]);
                     break;
                 case 'getMysteryShop':
                     result = await require('../services/commerce').getMysteryShop();

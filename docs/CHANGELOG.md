@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.2 | #318 | 2026-12-05 | 同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK | — |
 | v3.50.1 | #317 | 2026-12-03 | 同步上游 li/main：不跟进 dist 入库，改为修复 SPA fallback 的 MIME 白屏 | — |
 | v3.50.0 | #316 | 2026-12-02 | 同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载） | — |
 | v3.39.58 | #315 | 2026-12-02 | 同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起 | — |
@@ -300,6 +301,24 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-04 · v3.50.2（#318） · 同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK
+
+同步 `muyuewang/qq-farm-bot-li` 的 11 个提交（`e4d1feed..f29cee03`，142 文件，其中 79 个 `dist` 产物已按要求跳过；净变化 +26465 / −18740）。核心是**稀有商店**整套功能落地，外加客户端版本与双端 TSDK 换包。
+
+- **稀有商店（上游 6 个 `feat`/`fix` 提交合并而成）**：新协议段写进 `proto/shoppb.proto` —— `RefreshShopInfoRequest{shop_id}`（稀有商店固定 8）、`RefreshShopInfoReply{status, goods_list, refresh_options, rotation, ad_remaining, ad_unit_id}`、`RefreshShopBuyRequest{shop_id, source, index, count}`、`RefreshShopBuyReply{goods, get_item, cost_item, rotation}`，`RefreshShopGoods` 带 `bought_count` 与 `discount`，`RefreshShopRotation.next_refresh_time` 让轮换按**服务端绝对时间**显示而不是本地倒计时。新增 `proto/iaapb.proto`（`IaaService` 激励广告：`RequestAdRequest{ad_unit_id, scene}` / `ReportAdRequest{token, result}`），广告刷新走这个。
+- **服务层**：`services/rare-shop.ts`（收发协议、`buySlot(index, count, expected)` 带价格快照比对）、`services/rare-shop-auto.ts`（30 分钟一轮的自动购买，状态落 `data/rare-shop-state.json`，按「日期 + 货架位」去重防重买）。购买语义按上游定：**每份固定 1 颗**，上限按限购份数而不是颗数，`count > slot.remaining` 直接 `RARE_SHOP_LIMIT_EXCEEDED`。
+- **路由**：`GET /api/rare-shop`、`POST /api/rare-shop/refresh`、`POST /api/rare-shop/purchase`。`index` / `count` / `expected` 三个 `req.body` 字段已登记进 `core/tests/input-surface.test.js`（`index` 走 `positiveInteger + INVALID_RARE_SHOP_SLOT` 作 service 依据，`expected` 只是价格快照归 `route`）；`count` 因 `commerce-routes.ts` 早有同名登记，不重复加。
+- **前端**：新增 `web/src/components/commerce/RareShopPanel.vue`；`GameMall.vue` 加 `rare` 页签；`stores/commerce.ts` 加 `rare` 状态与 `fetchRare / refreshRare / purchaseRare`；`Settings.vue` 通知类型加「稀有商店购买」开关（`notification-types.ts` 新增 `rareShopPurchase`，默认开）。
+- **两处本地适配（不做就会白屏或串号）**：
+  1. 上游 `stores/commerce.ts` 用 `++requestVersion` 裸计数器，本地有硬规则「前端禁止手写序号计数器」。改成 `requestGuard.next(id)` / `isCurrent(ticket)`，与 `fetchMystery` / `fetchMall` 一致，切号后旧账号回包照旧作废。
+  2. 上游页签顺序是 `mall / limited / props / rare / svip / mystery`，把神秘商人挤到第 6 位；本地侧栏「农场商城」入口用 `?tab=mystery` 默认打开神秘商人，且 `web/tests/mall-tab-order.test.mjs` 钉死「神秘商人第 4 位」。改为 `mall / limited / props / mystery / rare / svip` —— 稀有商店插在神秘商人之后，两个本地约定都保住。相应更新两处断言（页签数 5→6）。
+- **客户端版本升到 `1.18.0.4_20261201`**：QQ 与微信 `updatedAt` 均 `1796388064915`（取自 `wss://gate-obt.nqf.qq.com/prod/ws?ver=1.18.0.4_20261201` 与微信包 90 的 `settings.e1faa.json`）。`config.ts` / `network-keepalive.test.js` / `wechat-connection.test.js` 同步，旧的 1.17.1.14 / 1796086382972 / 1796087455006 全部退场。
+- **双端 TSDK 再次分开**：QQ `v3.9.0.1796373278`（161,095 B，`424e69f4…`，取自 QQEX 农场小程序解包缓存）、微信 `v3.9.0.1796372452`（161,023 B，`90bc7cad…`）。**先实测再改常量**：两个 wasm 落盘后 `sha256sum` 与 `tsdk-runtime.ts` 声明逐项一致才继续，避免「版本号换了二进制没换」导致 ACE 初始化直接失败。`platform-version-config.test.js` 两端各自钉死；`tsdk-runtime.test.js` 凭据向量与上游一致（本地仅保留 `isolate-data` 首行与标题措辞差异）。
+- **游戏配置**：`Goods.json` / `Illustrated.json` / `ItemInfo.json` / `Plant.json` / `plant_images/manifest.json` / `milk-tea-phase-sources.json` 全部取上游 12/04 版（本地这 6 个文件在基线上零改动，无需三方合并）；`seed_images` 落地 108 个图标（99 新增 + 9 修改，含 `2165.png` 改、`2166~2169.png` 新增）。
+- **`worker.ts` 是本次最重的合并**：上游新增 `stopRareShopTimer / runRareShopTick / startRareShopTimer` 与 `RARE_SHOP_CHECK_PHASE_MS = 7 分钟`，并在 `startBusinessLoops` / `after_save` 两处挂载。本地早已删掉 `startBusinessLoops`（改由 `automation_warmup` 15 秒稳定期后分散启动）、也没有 `solar-calendar-auto` / `muge-auto` 的顶层 import，所以**只取三个新函数 + 挂载点插进本地 warmup 与 after_save**，不复活上游的聚合启动函数、不引入 `phaseMs`（本地 `scheduler.setIntervalTask` 没有这个选项）。
+- **上游 3 处「本地已超集」按原样保留**：`data-provider.ts` 的 `cancelPendingReloginSafe`（人工停止/启动必须让位自动重登，上游没有）、`Settings.vue` 的 9 分区 tab 版（只补 3 行稀有商店通知开关）、`account-routes.ts` 的 `isRelogin` 逻辑。本地 `friend/api.ts` 的 `is_all: false` 与 `farm/api.ts` 的 `is_all: true` 均未受影响。
+- 验证：`build:core` 与 `vue-tsc -b` 均无错；后端 `node --test tests/*.test.js` **1283 项全绿**（1276 + 上游 `rare-shop.test.js` 7 例）；前端 **423 项全绿**。冒烟（`ADMIN_PORT=3026`）：`GET /` 200、`/api/rare-shop` 未登录 401、缺失静态资源仍 `404 text/plain`；启动日志显示 `clientVersion=1.18.0.4_20261201`。
 
 ### 2026-12-03 · v3.50.1（#317） · 同步上游 li/main：不跟进 dist 入库，改为修复 SPA fallback 的 MIME 白屏
 
