@@ -62,6 +62,16 @@ function getShareFilePath(): string {
     return path.join(getAppRootForWritable(), 'share.txt');
 }
 
+/**
+ * 网页构建产物目录（仓库内的 web/dist）。
+ * 只部署网页产物、不起服务端静态托管时，阶段贴图由 `web/scripts/copy-plant-images.mjs`
+ * 镜像到 web/dist/game-config/plant_images，出图判定要把这里算进去。
+ * 路径与 controllers/admin/index.ts 的 webDist 常量等价（core/src/config → 仓库根）。
+ */
+function getWebDistRoot(): string {
+    return path.join(getResourceRoot(), '..', '..', 'web', 'dist');
+}
+
 module.exports = {
     isPackaged,
     getResourcePath,
@@ -71,4 +81,5 @@ module.exports = {
     getGameConfigOverlayDir,
     resolveGameConfigFile,
     getShareFilePath,
+    getWebDistRoot,
 };

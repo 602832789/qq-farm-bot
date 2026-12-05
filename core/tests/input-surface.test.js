@@ -126,7 +126,8 @@ const INPUT_SURFACE = [
     ['farm-routes.ts', 'fertilizerType', 'body', 'enum', 'service', ['src/services/farm/planting.ts', '化肥类型必须是 normal 或 organic']],
     ['farm-routes.ts', 'goodsId', 'body', 'int', 'route'],
     ['farm-routes.ts', 'id', 'params', 'text', 'route'],
-    ['farm-routes.ts', 'itemId', 'body', 'int', 'route'],
+    // itemId 在多个路由里分别用 readId / readNonNegativeIntOr 收敛；按 service 记录（多处接入点）。
+    ['farm-routes.ts', 'itemId', 'body', 'int', 'service', ['src/services/friend-interaction-items.ts', 'safePositiveNumber(itemIdInput']],
     ['farm-routes.ts', 'landId', 'body', 'int', 'route'],
     ['farm-routes.ts', 'landIds', 'body', 'int-list', 'route'],
     ['farm-routes.ts', 'normalCount', 'body', 'int', 'route'],
@@ -139,6 +140,20 @@ const INPUT_SURFACE = [
     ['farm-routes.ts', 'type', 'body', 'enum', 'route'],
     ['farm-routes.ts', 'type', 'query', 'text', 'route'],
     ['farm-routes.ts', 'uid', 'body', 'int', 'route'],
+    // 农场级互动道具：itemId 在 friend-interaction-items 的 safePositiveNumber 收敛；
+    // cleanExisting / autoRetryAfterClean 是布尔开关（先清理再放置 / 撞上限后自动清理重试）。
+    ['farm-routes.ts', 'autoRetryAfterClean', 'body', 'bool', 'route'],
+    ['farm-routes.ts', 'cleanExisting', 'body', 'bool', 'route'],
+
+    // 密友：gid 是目标玩家的十进制 ID（服务层按字符串/数值透传给协议，不做本地整数换算）；
+    // relationType / eventType / page 在 close-friend.ts 里用 Number(x)||默认 收敛；remark 是文本；gids 是批量 gid 列表。
+    ['close-friend-routes.ts', 'gid', 'body', 'text', 'service', ['src/services/close-friend.ts', '/^[1-9]\\d*$/.test(text']],
+    ['close-friend-routes.ts', 'gids', 'body', 'text', 'route'],
+    ['close-friend-routes.ts', 'relationType', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(relationTypeInput']],
+    ['close-friend-routes.ts', 'eventType', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(eventTypeInput']],
+    ['close-friend-routes.ts', 'page', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(pageInput']],
+    ['close-friend-routes.ts', 'remark', 'body', 'text', 'route'],
+    ['close-friend-routes.ts', 'refresh', 'query', 'bool', 'route'],
 
     // 好友：gid 在 friend-interaction-items 里由 positiveDecimal 收敛，道具与地块有专用校验器。
     ['friend-routes.ts', 'forceSync', 'query', 'bool', 'route'],

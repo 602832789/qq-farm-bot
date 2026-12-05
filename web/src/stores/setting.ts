@@ -68,7 +68,12 @@ export interface AutomationConfig {
   rare_shop_allow_gold?: boolean
   rare_shop_allow_diamond?: boolean
   rare_shop_purchase_notify?: boolean
+  rare_shop_execute_time?: string
+  rare_shop_stagger_minutes?: number
+  rare_shop_only_missing_illustrated?: boolean
   skip_own_weed_bug?: boolean
+  /** 巡田时跳过清理农场里已放置的互动道具（烟花/兔子/大葱），留给农场主手动点燃。 */
+  skip_auto_social_cleanup?: boolean
   show_manual_fertilizer?: boolean
   // 宠物（自动喂狗粮）
   pet_feed_dog_food?: boolean

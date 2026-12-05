@@ -136,12 +136,18 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         rare_shop_allow_gold: true,
         rare_shop_allow_diamond: false,
         rare_shop_purchase_notify: false,
+        rare_shop_execute_time: '',
+        rare_shop_stagger_minutes: 0,
+        rare_shop_only_missing_illustrated: false,
         sell: true,
         fertilizer: 'smart',
         fertilizer_multi_season: true,
         fertilizer_land_types: [...DEFAULT_FERTILIZER_LAND_TYPES],
         fertilizer_smart_seconds: 300,
         skip_own_weed_bug: true,
+        // 默认跟随一键务农清理别人放置的道具（点燃烟花还能拿经验）；
+        // 想留着自己点掉或录屏时再打开这个跳过开关。
+        skip_auto_social_cleanup: false,
         show_manual_fertilizer: true,
 
         // ---- 宠物（自动喂狗粮，默认开启） ----

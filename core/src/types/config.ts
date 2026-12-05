@@ -44,12 +44,24 @@ export interface AutomationConfig extends RanchAutomationConfig {
   rare_shop_allow_gold: boolean;
   rare_shop_allow_diamond: boolean;
   rare_shop_purchase_notify: boolean;
+  /** 每日执行时刻 "HH:MM"，空串表示随轮询立即执行。 */
+  rare_shop_execute_time: string;
+  /** 错峰分钟数：实际执行时间 = 时刻 + 按账号派生的 0..N 分钟偏移。 */
+  rare_shop_stagger_minutes: number;
+  /** 只买图鉴未解锁的种子。 */
+  rare_shop_only_missing_illustrated: boolean;
   sell: boolean;
   fertilizer: FertilizerMode;
   fertilizer_multi_season: boolean;
   fertilizer_land_types: FertilizerLandType[];
   fertilizer_smart_seconds: number;
   skip_own_weed_bug: boolean;
+  /**
+   * 巡田自动务农时跳过清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱 / 青蛙）。
+   * 关掉自动清理后，这些道具会留在场上等农场主手动点燃，方便和朋友互动；
+   * 但同种道具同时在场上限为 1，不清理就无法继续放置。
+   */
+  skip_auto_social_cleanup: boolean;
   show_manual_fertilizer: boolean;
   // 以薯换福：领种子 / 分享 / 自动按好友收购价卖薯，数值项控制比价频率与分摊风险。
   /** 总开关：关掉之后整轮不跑，哪怕下面的子开关还开着。 */

@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.3 | #319 | 2026-12-06 | 同步上游 li/main：密友面板与协议、农场互动道具放置/清理、作物阶段贴图入库与分发、客户端 1.18.0.6 | — |
 | v3.50.2 | #318 | 2026-12-05 | 同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK | — |
 | v3.50.1 | #317 | 2026-12-03 | 同步上游 li/main：不跟进 dist 入库，改为修复 SPA fallback 的 MIME 白屏 | — |
 | v3.50.0 | #316 | 2026-12-02 | 同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载） | — |
@@ -301,6 +302,28 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-05 · v3.50.3（#319） · 同步上游 li/main：密友面板与协议、农场互动道具放置/清理、作物阶段贴图入库与分发、客户端 1.18.0.6
+
+同步 `muyuewang/qq-farm-bot-li` 的 22 个提交（`f29cee03..1eac490a`，1936 文件，净变化 +23163 / −2902）。主题有三块：**密友（CloseFriend）整套**、**农场级互动道具的放置与清理**、**作物阶段贴图随仓库分发**，另外补了一批游戏配置表对账与牧场每日福利的可重试改造。
+
+- **密友整套落地**：新协议 `proto/closefriendpb.proto` + `services/close-friend.ts`（`toGidLong()` 用 `/^[1-9]\d*$/` 收敛 gid）+ `config/closeFriendOptions.ts`（关系类型 / 称谓选项由服务端下发，页面不再写死文案）+ `controllers/admin/close-friend-routes.ts` 共 10 条路由（`GET /api/close-friend/options`、`GET /api/close-friend`、`POST /api/close-friend/{apply,accept,reject,dissolve,remark,claim-reward,interactions/viewed,applications/viewed}`）。前端新增 `CloseFriendPanel.vue` + `stores/close-friend.ts`，挂在好友页第 5 个页签（排在本地「外挂检测」之后）。互动记录支持「标记已读」与「领取密友奖励」，按页标记（抓包 f1=1）。
+- **密友面板的 8 张素材必须一起落地**：`web/public/friend-assets/*.png`（`badge-heart` / `icon-add` / `icon-apply` / `icon-heart` / `icon-relation` / `icon-share` / `relation-lover` / `relation-sister`）。`CloseFriendPanel.vue` 用 `/friend-assets/*.png` 绝对路径引用，缺图面板就是一片裂图。
+- **农场级互动道具（烟花 / 小兔子 / 大葱 / 青蛙）**：`services/friend-interaction-items.ts` 大幅扩展（+338 行），新增 `useSelfFarmPlacementItem` / `cleanOwnFarmPlacementItems`；路由 `POST /api/farm/placement-item`、`POST /api/farm/placement-item/clean`。按抓包还原 **1033011 = 同种道具同时在场上限 1**：自己农场可「先清理再放置」，`cleanExisting` / `autoRetryAfterClean` 两个布尔开关控制这个行为（撞上限后自动清理并重试一次）。
+- **新增自动化开关 `skip_auto_social_cleanup`（默认 `false`）**：巡田自动务农时是否跳过清理场上已放置的互动道具。默认跟随一键务农清理（点燃烟花还能拿经验）；想自己点掉或录屏时再打开。同时解释了「清理入口找不到」的成因 —— 入口改成常驻，不再依赖本次巡田是否检测到道具。`land-analysis.ts` 的道具识别同步放宽：除本地固有的金虫 `301101` 与 `5005` 外，再按物品表判定（`type=23` + `can_use>0` + 无 `interaction_type` + 描述含「放置/放出」），两者取并集。
+- **作物阶段贴图改为随仓库分发（本轮决策反转，需长期记住）**：`core/src/gameConfig/plant_images/**/*.png` 共 **1744 张 / 7.86 MB**（256 色量化，原 RGBA 版 9.1 MB 留在已忽略的 `tools/img/plant_images_orig`）从 `.gitignore` 解禁入库。理由是**功能性**的：部署服务器没有图时农场页只能显示一张种子图，看不到生长阶段。`web/scripts/copy-plant-images.mjs` 在 `vite build` 之后把源目录镜像到 `web/dist/game-config/plant_images`（前端 URL 与服务端内置目录完全一致，不用改任何引用）。`core/src/config/gameConfig.ts` 的出图判定因此扩展为**三处任一命中**：热同步覆盖层 > 服务端内置目录 > `web/dist` 镜像。**`web/dist/` 本身仍然不入库（硬规则不变）**。
+- **两处必须做的本地适配**：
+  1. `web/src/stores/close-friend.ts` 上游用裸 `let requestVersion = 0` 手写序号计数器，本地硬规则禁止。改成 `createRequestGuard({ accountId: () => accountId.value })` + `requestGuard.next(acc)` / `isCurrent(ticket)` / `reset()` 里 `invalidate()`，与 `commerce.ts` 写法一致，切号后旧账号回包照旧作废。`web/tests/request-guard.test.mjs` 的闸门就是钉这条。
+  2. `core/src/config/runtime-paths.ts` 上游新引入 `getWebRootInfo()`，它依赖 `@qq-farm-bot/session-contract` 这个 `packages/` 工作区（出自此前明确跳过的 `2875743` 独立会话进程改造）。本地没有该包，且该文件是 CommonJS 写法、`tsc` 不会报未定义 ⇒ 运行时才炸。按本地实际结构补了等价函数 `getWebDistRoot()`（`core/src/config` → 仓库根 `web/dist`，与 `admin/index.ts` 的 `webDist` 等价），`gameConfig.ts` 改用它。
+- **`controllers/admin/index.ts`**：上游给 `/game-config` 新增的 web 产物兜底中间件用了本地不存在的 `resolveActiveWebDirs()`（上游有多份产物轮换机制，本地只有单一 `webDist`），改为 `[webDist]`。
+- **`farm/land-analysis.ts` / `farm/scheduler.ts` 的三方合并**：保留本地「抢收优先 / 刚收掉的地块要跳过」，并入上游 `skip_auto_social_cleanup` 与 `shouldRunFarming`（本地无 `fertilizerSnapshot`，判定里不带这一项）。`scheduler.ts` 有一处 merge 把新旧两行 `socialEventItemIds` 都留下，`TS2451 Cannot redeclare`，删掉旧行。
+- **`friend-interaction-items.ts`**：上游把 `performFriendFarmInteractionItem` 的 `_propagateErrors` 改回 `propagateErrors` 并在 catch 里使用；合并取了上游新 catch 却留着本地旧签名，`TS2552 Cannot find name 'propagateErrors'`，把签名与使用对齐。
+- **客户端版本升到 `1.18.0.6_20261201`**：QQ / 微信 `updatedAt` 均 `1796461158667`（取自 `wss://gate-obt.nqf.qq.com/prod/ws?ver=1.18.0.6_20261201`）。TSDK 本轮**未换包**，仍是 QQ `v3.9.0.1796373278`、微信 `v3.9.0.1796372452` 两端各自独立构建。
+- **`core/tests/input-surface.test.js` 登记（新增 admin 路由字段必登记，否则用例必红）**：`farm-routes.ts` 的 `cleanExisting` / `autoRetryAfterClean`（`bool` / `route`），`itemId`（多处接入点，标 `service`，依据 `safePositiveNumber(itemIdInput`）；`close-friend-routes.ts` 的 `gid` / `gids` / `relationType` / `eventType` / `page` / `remark` / `refresh`。两个新路由同时在接入点补了 `readId` / `readNonNegativeIntOr` 校验。
+- **其他上游内容整取**：`ranch/daily-benefit.ts` 每日福利静默跳过改为可见 + 可重试；`ranch/daily.ts` 与 `rare-shop-auto.ts`（追加执行时段 / 错峰 / 仅买未解锁图鉴）；`gameConfig.ts` 配置表对账（`BuffCfg.json` 超变升级新 buff、`MutantEffect.json` 变异排序）；`plantpb.proto` 新增字段；`utils/proto.ts` 编解码补齐。
+- **自动化配置新增三项（稀有商店）**：`rare_shop_execute_time`（`HH:MM`，空串随轮询立即执行）、`rare_shop_stagger_minutes`（按账号派生 0..N 分钟错峰）、`rare_shop_only_missing_illustrated`（只买图鉴未解锁的种子）。
+- **`web/package.json` 的 `build` 脚本跟上游**：`vite build && node scripts/copy-plant-images.mjs`。`copy-plant-images.mjs` 自身会检查源目录，Docker 的 web-builder 阶段没有 `core/src/gameConfig` 时打印跳过并 `exit 0`，不会阻塞构建；运行阶段由 `COPY core/src/gameConfig` + `/game-config` 静态托管取图。**根 `package.json` 的 turbo 化改造不跟进**（同属 `2875743` 那条独立会话进程线）。
+- 验证：`tsc`（core）/ `vue-tsc -b`（web）均无错；`vite build` 通过，`copy-plant-images` 镜像 1744 张；后端 `node --test tests/*.test.js` **1321 项全绿**（本地 1308 + 上游新增 `close-friend.test.js` / `farm-placement-items.test.js` / `plant-images.test.js` / `rare-shop.test.js`）；前端 **423 项全绿**。
 
 ### 2026-12-04 · v3.50.2（#318） · 同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK
 

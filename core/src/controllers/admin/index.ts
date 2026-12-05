@@ -18,6 +18,7 @@ const { mountAuthRoutes } = require('./auth-routes');
 const { mountAccountRoutes } = require('./account-routes');
 const { mountFarmRoutes } = require('./farm-routes');
 const { mountFriendRoutes } = require('./friend-routes');
+const { mountCloseFriendRoutes } = require('./close-friend-routes');
 const { mountActivityCenterRoutes } = require('./activity-center-routes');
 const { mountCommerceRoutes } = require('./commerce-routes');
 const { mountCareerRoutes } = require('./career-routes');
@@ -167,6 +168,32 @@ function startAdminServer(dataProvider: any): void {
         return mw(req, res, next);
     });
     app.use('/game-config', express.static(getResourcePath('gameConfig')));
+    // 网页产物里也带一份阶段贴图（web/dist/game-config/plant_images，由
+    // web/scripts/copy-plant-images.mjs 在构建后同步）。只部署网页端、或发布包里
+    // 恰好缺图时在这里兜底命中，前端引用的 URL 完全不变。
+    const webConfigStaticCache = new Map<string, any>();
+    app.use('/game-config', (req: any, res: any, next: any) => {
+        // 本地只有单一的 webDist 目录（不做多份产物轮换）。
+        const dirs = [webDist]
+            .map((dir: string) => path.join(dir, 'game-config'))
+            .filter((dir: string) => fs.existsSync(dir));
+        for (const cached of webConfigStaticCache.keys()) {
+            if (!dirs.includes(cached)) webConfigStaticCache.delete(cached);
+        }
+        let idx = 0;
+        const step = (err?: any) => {
+            if (err) return next(err);
+            if (idx >= dirs.length) return next();
+            const dir = dirs[idx++];
+            let mw = webConfigStaticCache.get(dir);
+            if (!mw) {
+                mw = express.static(dir, { maxAge: 0, dotfiles: 'ignore' });
+                webConfigStaticCache.set(dir, mw);
+            }
+            mw(req, res, step);
+        };
+        step();
+    });
 
     // Mount route modules
     mountAuthRoutes(app, ctx);
@@ -174,6 +201,7 @@ function startAdminServer(dataProvider: any): void {
     mountQqLoginRoutes(app, ctx);
     mountFarmRoutes(app, ctx);
     mountFriendRoutes(app, ctx);
+    mountCloseFriendRoutes(app, ctx);
     mountAccountRoutes(app, ctx);
     mountActivityCenterRoutes(app, ctx);
     mountCommerceRoutes(app, ctx);

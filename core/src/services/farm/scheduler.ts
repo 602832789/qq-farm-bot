@@ -277,7 +277,11 @@ async function runFarmOperation(
             logWarn('宠物', `资本模式派出检查失败: ${e?.message || e}`);
         }
     }
-    const socialEventItemIds: number[] = getCleanableFarmSocialEventItemIds(landsReply);
+    // 自动巡田的「一键务农」默认会连带清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱），
+    // 于是刚放上去的烟花下一轮就被清掉，农场页也看不到待清理项。
+    // 打开 skip_auto_social_cleanup 后自动模式不再清理，留给农场主手动点燃；手动「一键务农」不受影响。
+    const skipAutoSocialCleanup = opType === 'all' && isAutomationOn('skip_auto_social_cleanup');
+    const socialEventItemIds: number[] = skipAutoSocialCleanup ? [] : getCleanableFarmSocialEventItemIds(landsReply);
     const hasTargetLandId = targetLandIdInput !== null
         && targetLandIdInput !== undefined
         && String(targetLandIdInput).trim() !== '';
@@ -411,15 +415,19 @@ async function runFarmOperation(
             if (fallbackLandId > 0) farmingLandIds = [fallbackLandId];
         }
 
-        if (!skipOwnWeedBug && farmingLandIds.length > 0) {
+        // 跳过自家除草/除虫时仍要清理别人放的社交道具，否则道具会一直堆在农场里。
+        const shouldRunFarming = (!skipOwnWeedBug || socialEventItemIds.length > 0) && farmingLandIds.length > 0;
+        if (shouldRunFarming) {
             try {
                 await farming(farmingLandIds, socialEventItemIds);
                 const parts: string[] = [];
-                if (status.needWeed.length) parts.push(`草${status.needWeed.length}`);
-                if (status.needBug.length) parts.push(`虫${status.needBug.length}`);
-                if (status.needWater.length) parts.push(`水${status.needWater.length}`);
-                if (status.needInteractionCleanup.length) parts.push(`道具${status.needInteractionCleanup.length}`);
-                if (socialEventItemIds.length) parts.push(`青蛙${socialEventItemIds.length}`);
+                if (!skipOwnWeedBug) {
+                    if (status.needWeed.length) parts.push(`草${status.needWeed.length}`);
+                    if (status.needBug.length) parts.push(`虫${status.needBug.length}`);
+                    if (status.needWater.length) parts.push(`水${status.needWater.length}`);
+                    if (status.needInteractionCleanup.length) parts.push(`道具${status.needInteractionCleanup.length}`);
+                }
+                if (socialEventItemIds.length) parts.push(`清理${socialEventItemIds.length}`);
                 actions.push(hasTargetLandId
                     ? `单点务农#${targetLandId}${parts.length ? `(${parts.join('/')})` : ''}`
                     : `一键务农${parts.join('/')}`);
