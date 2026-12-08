@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 9,
-  "build": 325,
-  "version": "3.50.9",
-  "updatedAt": "2026-12-08T12:23:40.920Z",
+  "patch": 10,
+  "build": 326,
+  "version": "3.50.10",
+  "updatedAt": "2026-12-08T17:11:31.999Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.10",
+      "build": 326,
+      "date": "2026-12-09",
+      "summary": "前后端对齐审计：设置页断链开关全部接回",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.9",
       "build": 325,

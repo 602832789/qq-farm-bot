@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.10 | #326 | 2026-12-09 | 前后端对齐审计：设置页断链开关全部接回 | — |
 | v3.50.9 | #325 | 2026-12-08 | 以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效 | — |
 | v3.50.8 | #323 | 2026-12-08 | 提交后自动推送到 GitHub（钩子层机制，不靠人记） | — |
 | v3.50.7 | #322 | 2026-12-08 | 修复好友互动自动化与稀有商店在设置页没有入口（同步时误加进已不再挂载的组件） | — |
@@ -307,6 +308,77 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-09 · v3.50.10（#326） · 前后端对齐审计：设置页断链开关全部接回
+
+用户要求做一次「前端与后端功能是否已对齐」的整体检查。审计分三层独立量化（HTTP 路由、配置字段、UI 暴露面），每层用脚本产出清单再逐项人工核实。结论是路由与字段两层都没有真缺口，问题全在第三层：**有 11 个后端能跑的自动化开关在界面上完全没有入口**。
+
+## 一、审计方法
+
+- **路由层**：后端注册 232 条，前端调用点 158 个，双向做差集。10 条「后端有、前端无」逐条核实后全部为误报 —— `/api/capture/*`、`/api/sessions/*`、`/api/health`、`/api/info` 属抓包独立服务；`/api/account/remark` 源码注释写明「兼容旧接口」；`/api/automation` 已被 `/api/settings/save` 取代；`/api/scheduler`、`/api/debug/proto` 是调试端点。
+- **字段层**：后端 `AutomationConfig` 132 个字段 vs 前端 133 个，差集 3 项全部为提取脚本漏读或内部迁移标记，**类型完全对齐**。同时确认 `applyConfigSnapshot` 第 169 行的 `if (next.automation[k] === undefined) continue` 保护：UI 未展示的字段保存时不会被误删，所以「缺 UI」不等于「会丢配置」。
+- **UI 层**：以 `AccountFeatureSettings.vue` 为根做 import 图遍历（11 个可达组件），在合并文本里搜字段名。132 个字段中 **53 个无入口**，其中断链型 11 项。
+
+> 用「可达性」而不是「全前端文本搜索」是这次的关键：后者会把死代码组件里的引用算成「已覆盖」，正好漏掉真正的问题。
+
+## 二、根因：死代码组件陷阱
+
+`AutomationSettingsForm.vue` 自 `v3.30.0`（`29380ddf`）起**不再被 `Settings.vue` 引用**。它唯一的调用方是 `views/RanchStrategy.vue`，而该处两处调用**全部传 `in-ranch`**；组件内部有 **7 处 `v-if="!inRanch"`**，因此这些分区恒假、永不渲染。
+
+任何只挂在这个组件里的开关 = 用户完全看不见、也关不掉。
+
+最严重的是两个**默认 `true`** 的总开关：
+
+| 开关 | 默认 | 行为 | 后果 |
+| --- | --- | --- | --- |
+| `farm_illustrated` | `true` | `illustrated-automation.ts` 每 5 分钟巡检一次领奖 | 一直在跑，用户关不掉 |
+| `friend` | `true` | `isAutomationOn('friend')` 在 5 处做前置闸门 | 好友互动一直在跑，用户关不掉 |
+
+## 三、修复：11 项逐条核实，8 项新增入口
+
+| 开关 | 落位分区 | 说明 |
+| --- | --- | --- |
+| `farm_illustrated` | 日常与活动 · 收藏图鉴 | 图鉴领奖总开关（每 5 分钟巡检） |
+| `farm_harvest_tiangong` | 种植与收获 | 自动收获天工作物 |
+| `show_manual_fertilizer` | 土地与施肥 | 显示手动施肥按钮 |
+| `friend` | 好友互动 | 好友互动总开关 |
+| `friend_steal` | 好友互动 | 自动偷菜 |
+| `friend_help_protect_dog_ignore_exp_limit` | 好友互动 | 护主犬经验满仍帮忙 |
+| `mystery_shop_auto_buy` | 神秘商人 · 自动购买 | 自动购买商品 |
+| `skip_auto_social_cleanup` | 神秘商人 · 自动购买 | 巡田时保留农场放置道具 |
+
+另 3 项核实为误报，界面上本来就有：`fertilizer_land_types`（已有「施肥范围」区块 + `toggleFertilizerLand`）、`fertilizer_smart_seconds`（已有 `fertilizerSmartValue` + `fertilizerSmartUnit` 换算控件）、`close_friend_auto_gids`（已有 `selectedFriendGids` 多选）。
+
+## 四、两条图鉴链路必须分开呈现
+
+`farm_illustrated` 与三个 `illustrated_*` 是**两条不同链路**，不能合并成一个开关：
+
+- `illustrated-automation.ts`：总开关 `farm_illustrated`，`CHECK_INTERVAL_MS = 5 * 60_000`，带「发出前落盘 + 回读确认」防重放保护（`pending[type]` 持久化，超时或断线不盲目重放，未确认则 `logWarn('...已暂停自动重试')`）；
+- `illustrated-auto.ts`：读三个 `illustrated_*` 开关（默认 `false`），按日期键每日只跑一次。
+
+两者在 `worker.ts` 分别调用（264 行 `illustratedAutomation.isDue()`、292 行 `runIllustratedDailyAutomation()`），互不替代。面板文案已显式说明「两条链路互不替代，关掉其中一个不会影响另一个」。
+
+## 五、新增守护测试
+
+`web/tests/settings-reachable-switches.test.mjs`（6 例）钉住三件事：
+
+1. **结构不变量**：`Settings.vue` 只引用 `AccountFeatureSettings`、不再引用 `AutomationSettingsForm`；`RanchStrategy` 的每次调用都必须传 `in-ranch`；死代码区 `v-if="!inRanch"` 的数量必须是 7（数量变化说明结构被动过，需重新评估）。
+2. **可达性**：从 `AccountFeatureSettings.vue` 做 import 图遍历，逐字段断言真渲染组件树里有入口。
+3. **反注释欺骗**：断言前先剥掉 HTML / JS 注释，并落到真实的 `automation.automation.X` 绑定形式上。
+
+> 第 3 条是反向验证逼出来的：第一版用裸 `includes`，我临时删掉 `mystery_shop_auto_buy` 的 `BaseSwitch` 后测试**仍然全绿** —— 因为注释里那行「`mystery_shop_auto_buy` 是…总开关」让 `includes` 为真。收紧到绑定形式后，删除开关立刻变红并准确点名。
+
+## 六、验证
+
+| 项 | 结果 |
+| --- | --- |
+| 前端测试 | **431 全绿**（基线 423，新增 8 例） |
+| 后端测试 | **1348 全绿**（与基线一致） |
+| `npx vue-tsc -b` | 通过 |
+| `npx eslint`（改动文件） | 通过 |
+| 反向验证 | 移除任一开关 → 守护测试变红并点名 |
+
+`web/tests/illustrated-auto.test.mjs` 同步更新：「三个开关」改为「四个开关」，补 `farm_illustrated` 与「两条链路互不替代」的断言，并新增一例钉住「图鉴总开关只挂在真渲染组件里」。
 
 ### 2026-12-08 · v3.50.9（#325） · 以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效
 

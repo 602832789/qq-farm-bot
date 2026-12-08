@@ -595,6 +595,7 @@ function cancel() {
                   <BaseSwitch v-model="automation.automation.golden_bug_clear" label="祛除黄金虫" />
                   <BaseSwitch v-model="automation.automation.farm_push" label="推送触发巡田" />
                   <BaseSwitch v-model="automation.automation.skip_own_weed_bug" label="保留自己农场的草虫" />
+                  <BaseSwitch v-model="automation.automation.farm_harvest_tiangong" label="自动收获天工作物" />
                   <BaseSwitch v-model="strategy.prioritize2x2Crops" label="优先种植 2×2 作物" />
                 </div>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -677,6 +678,15 @@ function cancel() {
                   <BaseSwitch v-model="automation.automation.fertilizer_2x2_ripen" label="2x2催熟" :disabled="mutationTestActive" />
                   <BaseSwitch v-model="automation.automation.fertilizer_multi_season" label="多季补肥" />
                 </div>
+                <!--
+                  show_manual_fertilizer 此前只挂在 AutomationSettingsForm.vue，
+                  而该组件已不被 Settings.vue 引用、唯一调用方 RanchStrategy 恒传 in-ranch，
+                  组件内 v-if="!inRanch" 的分区恒假 → 用户看不到也改不了。
+                  单独一行，避免打断上面两个开关的固定间距布局（fertilizer-switch-spacing.test.mjs）。
+                -->
+                <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
+                  <BaseSwitch v-model="automation.automation.show_manual_fertilizer" label="显示手动施肥按钮" />
+                </div>
               </section>
 
               <section v-if="automation.automation.fertilizer_buy_organic || automation.automation.fertilizer_buy_normal" class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
@@ -699,11 +709,28 @@ function cancel() {
                   好友互动
                 </div>
                 <div class="grid gap-3 sm:grid-cols-2">
+                  <!--
+                    friend 是好友互动的**总开关**（默认 true）：friend/golden-bug.ts、friend/scheduler.ts
+                    都用 isAutomationOn('friend') 做前置闸门，关掉后下面的子开关全部失效。
+                    它此前只挂在死代码 AutomationSettingsForm.vue 的 v-if="!inRanch" 分区里，
+                    用户既看不到也关不掉 —— 与 farm_illustrated 同一类断链。
+                  -->
+                  <BaseSwitch v-model="automation.automation.friend" label="启用好友互动（总开关）" />
                   <BaseSwitch v-model="automation.automation.friend_help" label="帮助好友" />
                   <BaseSwitch v-model="automation.automation.friend_bad" label="好友捣乱" />
                   <BaseSwitch v-model="automation.automation.friend_golden_bug" label="放黄金虫" />
                   <BaseSwitch v-model="automation.automation.friend_help_exp_limit" label="经验满只帮护主犬" />
+                  <!--
+                    friend_steal 与 friend_help_protect_dog_ignore_exp_limit 此前只挂在
+                    AutomationSettingsForm.vue 的 v-if="!inRanch" 分区里（恒假），
+                    用户看不到 → 偷菜与护主犬帮忙策略一直无法调整。
+                  -->
+                  <BaseSwitch v-model="automation.automation.friend_steal" label="自动偷菜" />
+                  <BaseSwitch v-model="automation.automation.friend_help_protect_dog_ignore_exp_limit" label="护主犬经验满仍帮忙" />
                 </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                  关掉「启用好友互动」后，帮助、捣乱、放虫、偷菜与护主犬策略全部停止，子开关的取值会保留、重新打开即恢复。
+                </p>
               </section>
 
               <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
@@ -797,6 +824,28 @@ function cancel() {
             </div>
 
             <div v-else-if="activeModule === 'merchant'" class="space-y-4">
+              <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
+                <div>
+                  <div class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
+                    自动购买
+                  </div>
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <!--
+                      mystery_shop_auto_buy 是神秘商人自动购买的**总开关**：下面「允许使用的货币」
+                      与「购买通知」都依赖它。它此前只挂在死代码 AutomationSettingsForm.vue 里，
+                      导致面板上能选货币、能开购买通知，却没有任何地方能打开自动购买本身。
+                    -->
+                    <BaseSwitch v-model="automation.automation.mystery_shop_auto_buy" label="自动购买商品" />
+                    <BaseSwitch
+                      v-model="automation.automation.skip_auto_social_cleanup"
+                      label="巡田时保留农场放置道具"
+                    />
+                  </div>
+                  <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                    自动购买关闭时，下面勾选的货币不会生效；「保留农场放置道具」开启后，巡田清理不会移除自己农场上摆放的道具（烟花、兔子、大葱、青蛙等）。
+                  </p>
+                </div>
+              </section>
               <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
                 <div>
                   <div class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
@@ -925,10 +974,23 @@ function cancel() {
                   </div>
                 </div>
                 <div class="grid gap-3 sm:grid-cols-2">
-                  <BaseSwitch v-model="automation.automation.illustrated_auto_claim_rewards" label="自动领取图鉴奖励" />
+                  <!--
+                    farm_illustrated 是图鉴领奖的**总开关**：后端 illustrated-automation.ts 的
+                    enabled() 只认这个键，默认 true、每 5 分钟巡检一次，且带「发出前落盘 + 回读确认」
+                    的防重放保护。它此前只挂在 AutomationSettingsForm.vue，而那个组件自 v3.30.0
+                    起不再被 Settings.vue 引用、唯一调用方 RanchStrategy 又恒传 in-ranch
+                    （组件内 7 处 v-if="!inRanch" 恒假），所以用户**根本关不掉自动领奖**。
+                    下面三个 illustrated_* 是「每日一次性任务」的子开关（默认 false），
+                    与这个高频巡检不是同一条链路，必须分开呈现，不能合并。
+                  -->
+                  <BaseSwitch v-model="automation.automation.farm_illustrated" label="自动领取图鉴奖励（每 5 分钟巡检）" />
+                  <BaseSwitch v-model="automation.automation.illustrated_auto_claim_rewards" label="每日自动领取图鉴奖励" />
                   <BaseSwitch v-model="automation.automation.illustrated_auto_buy_missing_seeds" label="自动购买未点亮种子" />
                   <BaseSwitch v-model="automation.automation.illustrated_buy_skip_bag" label="一键购买跳过背包已有" />
                 </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                  「每 5 分钟巡检」走高频通道，带发出前落盘与回读确认，领奖结果未确认时会自动暂停重试；「每日」那条每天只跑一次。两条链路互不替代，关掉其中一个不会影响另一个。
+                </p>
               </section>
             </div>
 
