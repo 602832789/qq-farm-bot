@@ -1,7 +1,15 @@
 #!/bin/sh
 # 版本号已在 pre-commit 阶段并入本次提交（见同目录 pre-commit）。
-# 这里只做兜底检查，不再单独创建 chore(version) 提交 —— GitHub 上每次更新只保留一条记录。
+# 这里做两件事：
+#   1) 兜底检查本次提交是否带了 version.json（不带只警告、不阻断）。
+#   2) 提交成功后自动推送到 origin（失败只警告，不回滚提交、不阻断流程）。
 # 启用方式：pnpm hooks:install  （git config core.hooksPath .githooks）
+#
+# 为什么自动推送放在 post-commit（实测结论）：
+#   推送只依赖「提交已存在」这一个事实，post-commit 之后 HEAD 已定稿，
+#   此处失败最多是「本地有、远端没有」，随时可手工 git push 补齐；
+#   放在 pre-commit 会因为推送失败而阻断提交，把「没网络」升级成「不能干活」。
+#   递归保护靠 FARM_AUTOPUSH_RUNNING，避免推送触发的后置钩子再次递归。
 
 msg=$(git log -1 --pretty=%s)
 
@@ -13,11 +21,62 @@ case "$msg" in
   "chore(version)"*) exit 0 ;;
 esac
 
-# 本次提交已带上 version.json，说明 prepare-commit-msg 正常生效
+# 本次提交已带上 version.json，说明 pre-commit 正常生效
 if git show --pretty=format: --name-only HEAD | grep -qx 'version.json'; then
+  :
+else
+  echo "[version] 本次提交没有带 version.json，可能是用了 --no-verify 或钩子未安装。" >&2
+  echo "[version] 未推送前可执行：pnpm version:bump && git commit --amend --no-edit" >&2
+fi
+
+# ---------------- 自动推送 ----------------
+# 临时关掉：FARM_AUTOPUSH_OFF=1 git commit ...
+if [ "${FARM_AUTOPUSH_OFF:-0}" = "1" ]; then
+  echo "[autopush] 已通过 FARM_AUTOPUSH_OFF=1 跳过。" >&2
   exit 0
 fi
 
-echo "[version] 本次提交没有带 version.json，可能是用了 --no-verify 或钩子未安装。" >&2
-echo "[version] 未推送前可执行：pnpm version:bump && git commit --amend --no-edit" >&2
+# 递归保护
+[ -n "${FARM_AUTOPUSH_RUNNING:-}" ] && exit 0
+FARM_AUTOPUSH_RUNNING=1
+
+# 只在主工作树推送。git worktree 里的上游对照仓与本仓共用 common dir、
+# 因而共用 local config 里的 core.hooksPath；必须显式排除，
+# 否则在 qq-farm-bot-li-test 里提交会推到本仓的 origin。
+git_dir="$(git rev-parse --git-dir 2>/dev/null)"
+common_dir="$(git rev-parse --git-common-dir 2>/dev/null)"
+[ "$git_dir" = "$common_dir" ] || exit 0
+
+# 合并 / 变基 / 拣选进行中不推送：中途提交不是可用状态，推上去会污染远端历史。
+[ -f "$(git rev-parse --git-path MERGE_HEAD)" ] && exit 0
+[ -d "$(git rev-parse --git-path rebase-merge)" ] && exit 0
+[ -d "$(git rev-parse --git-path rebase-apply)" ] && exit 0
+[ -f "$(git rev-parse --git-path CHERRY_PICK_HEAD)" ] && exit 0
+
+# 只在 main 分支推送（其它分支由人工决定推不推、推到哪）。
+branch="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
+[ "$branch" = "main" ] || exit 0
+
+# origin 必须是本仓，避免误推到别处（例如临时把 origin 改指上游做对比）。
+remote_url="$(git remote get-url origin 2>/dev/null || true)"
+[ -n "$remote_url" ] || exit 0
+case "$remote_url" in
+  *602832789/qq-farm-bot*) : ;;
+  *) exit 0 ;;
+esac
+
+# 同一提交已推送过就跳过（amend 后重跑钩子等场景）。
+head_sha="$(git rev-parse HEAD)"
+upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+if [ -n "$upstream" ]; then
+  upstream_sha="$(git rev-parse "$upstream" 2>/dev/null || true)"
+  [ "$head_sha" = "$upstream_sha" ] && exit 0
+fi
+
+echo "[autopush] 正在推送到 origin/main …"
+if git push origin main >/dev/null 2>&1; then
+  echo "[autopush] 已推送：$(git rev-parse --short HEAD)"
+else
+  echo "[autopush] 推送失败（网络 / 鉴权 / 非快进）。提交已在本地，稍后执行 git push origin main 补齐即可。" >&2
+fi
 exit 0
