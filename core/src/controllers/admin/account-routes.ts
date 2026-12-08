@@ -129,6 +129,12 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
              * 因此这里把「带 id 且携带新登录凭据」也认定为重新登录。
              */
             const hasLoginCredential = !!(payload.code || payload.refreshtoken || payload.loginBuffer);
+            /**
+             * 编辑态微信扫码：`/api/wx-login/tasks/:id/code` 已经把新 Code 连同长效凭据
+             * 写回账号，这里收到的必然是「同一个 Code」。前端显式带 `wxQrCodeSaved`
+             * 标记，避免被下面的重复码拦截当成旧码拒绝，同时仍要负责把停止中的账号拉起来。
+             */
+            const qrCodeAlreadySaved = (payload as any).wxQrCodeSaved === true;
             const isRelogin = isRemarkRelogin
                 || (isUpdate && !onlyRemarkChanged && hasLoginCredential);
 
@@ -143,7 +149,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
              */
             const submittedCode = typeof (payload as any).code === 'string' ? String((payload as any).code).trim() : '';
             const hasOtherCredential = !!(payload.refreshtoken || payload.loginBuffer);
-            if (isUpdate && !wasRunning && submittedCode && submittedCode === previousCode && !hasOtherCredential) {
+            if (isUpdate && !wasRunning && submittedCode && submittedCode === previousCode && !hasOtherCredential && !qrCodeAlreadySaved) {
                 res.json({ ok: false, error: '登录码没有变化：这个 Code 已经被用过，请重新扫码获取新的 Code' });
                 return;
             }

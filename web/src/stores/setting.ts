@@ -122,6 +122,15 @@ export interface AutomationConfig {
   yishu_quick_sell_enabled?: boolean
   /** 触发高价立即卖出的成交价阈值（福气币/个），默认 500。 */
   yishu_quick_sell_price?: number
+  // 好友互动 / 密友自动化
+  /** 总开关；开启后只对选定好友放道具、领取密友互动与等级奖励。 */
+  close_friend_auto_enabled?: boolean
+  /** 执行间隔（分钟），5 ~ 1440，默认 30。 */
+  close_friend_auto_interval_minutes?: number
+  /** 选定好友 GID；留空表示只领奖、不对任何好友放道具。 */
+  close_friend_auto_gids?: string[]
+  close_friend_auto_place_item?: boolean
+  close_friend_auto_claim_reward?: boolean
   // 七夕
   qixi_dew_use?: boolean
   qixi_bridge_build?: boolean

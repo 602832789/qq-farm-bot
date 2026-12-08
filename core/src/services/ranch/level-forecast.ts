@@ -138,7 +138,7 @@ function getRanchLevelForecast(state: any, expRun: any, auto: any): any {
         remainingExp: needed > 0 ? Math.max(0, needed - current) : 0,
         historyRate: elapsed >= HISTORY_MIN_SECONDS && gained > 0 ? gained / elapsed * 3600 : 0,
         connected: true,
-        autoHarvest: !!(auto && (auto.ranch_harvest || auto.ranch_produce)),
+        autoHarvest: !!(auto && auto.ranch_harvest),
     });
 }
 

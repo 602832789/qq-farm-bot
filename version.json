@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 3,
-  "build": 319,
-  "version": "3.50.3",
-  "updatedAt": "2026-12-05T19:33:56.771Z",
+  "patch": 5,
+  "build": 320,
+  "version": "3.50.5",
+  "updatedAt": "2026-12-08T02:58:03.928Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.5",
+      "build": 320,
+      "date": "2026-12-08",
+      "summary": "同步上游 li/main：好友互动自动化、稀有商店看广告改友好提示、运行中掉线误判修复",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.3",
       "build": 319,

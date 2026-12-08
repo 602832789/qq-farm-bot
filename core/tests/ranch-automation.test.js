@@ -25,7 +25,7 @@ function loadAutomation({ automation = {}, unlocked = true, taskState = { doneTo
 }
 
 test('牧场自动化默认只开任务与分享，其余会改状态的动作全部关闭', () => {
-    const actions = ['ranch_buy', 'ranch_upgrade', 'ranch_grass_buy', 'ranch_sell', 'ranch_fill_cans', 'ranch_feed_normal', 'ranch_feed_organic', 'ranch_harvest', 'ranch_produce', 'ranch_clean', 'ranch_grass'];
+    const actions = ['ranch_buy', 'ranch_upgrade', 'ranch_grass_buy', 'ranch_sell', 'ranch_fill_cans', 'ranch_feed_normal', 'ranch_feed_organic', 'ranch_harvest', 'ranch_clean', 'ranch_grass'];
     assert.deepEqual(actions.filter(key => RANCH_AUTOMATION_DEFAULTS[key] !== false), []);
     assert.deepEqual(actions.filter(key => !RANCH_SWITCH_KEYS.includes(key)), [], '每个自动动作都必须有对应开关');
     assert.equal(RANCH_AUTOMATION_DEFAULTS.ranch_task, true);

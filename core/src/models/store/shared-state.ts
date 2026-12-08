@@ -108,6 +108,12 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         // 避免默认行为突然变成「白天一有高价就卖」。
         yishu_quick_sell_enabled: false,
         yishu_quick_sell_price: 500,
+        // 好友互动 / 密友自动化默认关闭；开启后也只对用户显式选定的好友放道具。
+        close_friend_auto_enabled: false,
+        close_friend_auto_interval_minutes: 30,
+        close_friend_auto_gids: [],
+        close_friend_auto_place_item: true,
+        close_friend_auto_claim_reward: true,
         farm: true,
         farm_harvest_tiangong: true,
         farm_push: true,
@@ -517,10 +523,11 @@ const YISHU_NUMERIC_RANGES: Record<string, [number, number]> = {
 };
 
 /**
- * 卖薯开始时间 "HH:MM"。空串 / 非法值一律当「不限时段」，避免把界面输错的东西
- * 变成「永远不卖」——闸门只推迟卖薯，绝不该让它彻底停下。
+ * 自动化里的时间项 "HH:MM"（卖薯开始时间、稀有商店执行时段）。
+ * 空串 / 非法值一律当「不限时段」，避免把界面输错的东西变成「永远不做」；
+ * 历史存档中被 `!!value` 折成 false 的值也必须还原成空串，否则下拉框会显示 "false"。
  */
-function normalizeSellAfterTime(value: unknown): string {
+function normalizeAutomationTime(value: unknown): string {
     const raw = String(value ?? '').trim();
     if (!raw) return '';
     const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
@@ -540,17 +547,50 @@ function clampYishuNumber(value: unknown, range: [number, number]): number {
 }
 
 /**
- * 以薯换福配置统一归一化：数值走区间夹取，时间串走 HH:MM，其余按布尔。
+ * 类型化自动化键的统一归一化：数值走区间夹取、时间串走 HH:MM、GID 多选走数组，其余按布尔。
  *
- * 必须共用这一份：applyConfigSnapshot 的兜底分支是 `!!v`，会把 "23:00" 存成 true、
- * 把 6 存成 true，导致面板上选的出售时间保存后消失。新增 yishu_* 键时只要加进
- * YISHU_NUMERIC_RANGES 或这里的时间分支，两处保存链路自动同步。
+ * 必须共用这一份：`applyConfigSnapshot` 的兜底分支是 `!!v`，会把 "23:00" 存成 true、
+ * 把 6 存成 true，导致面板上选的出售时间 / 执行时段保存后消失、错峰 0 变 false。
+ * 新增这类键时只要加进 `TYPED_AUTOMATION_KEYS` 与这里的分支，两处保存链路自动同步。
  */
 function normalizeYishuAutomationValue(key: string, value: unknown): any {
     const range = YISHU_NUMERIC_RANGES[key];
     if (range) return clampYishuNumber(value, range);
-    if (key === 'yishu_sell_after_time') return normalizeSellAfterTime(value);
+    // "HH:MM" 是字符串项，不夹取就会被折成 true，卖薯 / 稀有商店的时间闸门直接失效。
+    if (key === 'yishu_sell_after_time' || key === 'rare_shop_execute_time') return normalizeAutomationTime(value);
+    // 稀有商店错峰是数字项，0 不能折成 false；false 读回来会在输入框里显示异常。
+    if (key === 'rare_shop_stagger_minutes') return Math.max(0, Math.min(59, Math.floor(Number(value) || 0)));
+    // 密友自动化的间隔与多选 GID 同理：不显式归一会被 `!!value` 折成 true。
+    if (key === 'close_friend_auto_interval_minutes') return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || 30));
+    if (key === 'close_friend_auto_gids') {
+        return Array.isArray(value)
+            ? [...new Set(value.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d*$/.test(gid)))]
+            : [];
+    }
     return value === true || value === 'true';
+}
+
+/** 必须走 `normalizeYishuAutomationValue` 的键：数值 / 时间串 / 数组，绝不能落进 `!!v` 兜底。 */
+const TYPED_AUTOMATION_KEYS: Set<string> = new Set([
+    'rare_shop_execute_time',
+    'rare_shop_stagger_minutes',
+    'close_friend_auto_interval_minutes',
+    'close_friend_auto_gids',
+]);
+
+/** 该键是否需要走类型化归一化（含全部 `yishu_*`）。 */
+function isTypedAutomationKey(key: string): boolean {
+    return key.startsWith('yishu_') || TYPED_AUTOMATION_KEYS.has(key);
+}
+
+/**
+ * 单个 automation 键的归一。两处写入路径（`normalizeAccountConfig` 读账号存档、
+ * `applyConfigSnapshot` 保存设置页）都走这一份，否则类型化键会被另一处的 `!!v` 布尔化。
+ * `current` 是该键归一前的现值；布尔键的非法值回到它而不是硬编码默认。
+ */
+function normalizeAutomationValue(key: string, value: unknown, current: any): any {
+    if (isTypedAutomationKey(key)) return normalizeYishuAutomationValue(key, value);
+    return typeof current === 'boolean' ? (value === true || value === 'true') : current;
 }
 
 /** 老版本「参与比价的好友数」默认值：用来识别「没被人动过的存量配置」。 */
@@ -591,12 +631,12 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             continue;
         }
         // "HH:MM" 是字符串项，不显式归一就会被当普通值透传，界面输错就永久不卖。
-        if (key === 'yishu_sell_after_time') {
+        if (key === 'yishu_sell_after_time' || key === 'rare_shop_execute_time') {
             // 只有「配置里确实没有这个键」才用默认值；显式存了空串表示「不限时段」，
             // 不能反过来被默认值覆盖——否则用户选了「留空」下次开机会又变回 23:00。
             (automation as any)[key] = srcAutomation[key] === undefined
-                ? DEFAULT_ACCOUNT_CONFIG.automation.yishu_sell_after_time
-                : normalizeSellAfterTime(srcAutomation[key]);
+                ? (DEFAULT_ACCOUNT_CONFIG.automation as any)[key]
+                : normalizeAutomationTime(srcAutomation[key]);
             continue;
         }
         if (srcAutomation[key] !== undefined) (automation as any)[key] = (srcAutomation as any)[key];
@@ -669,7 +709,7 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         }
         for (const [k, v] of Object.entries(migrateRanchMarketAutomation(migrateYishuScanFriendLimit(src.automation)))) {
             if (!ALLOWED_AUTOMATION_KEYS.has(k)) continue;
-            if (k.startsWith('yishu_')) {
+            if (isTypedAutomationKey(k)) {
                 (cfg.automation as any)[k] = normalizeYishuAutomationValue(k, v);
             } else if (k === 'fertilizer') {
                 (cfg.automation as any)[k] = normalizeFertilizerMode(v, cfg.automation.fertilizer);
@@ -1031,6 +1071,9 @@ module.exports = {
     set systemConfigMigrated(v: boolean) { systemConfigMigrated = !!v; },
     // Helpers
     normalizeYishuAutomationValue,
+    normalizeAutomationValue,
+    isTypedAutomationKey,
+    TYPED_AUTOMATION_KEYS,
     migrateYishuScanFriendLimit,
     normalizeKnownFriendGids,
     normalizeKnownFriendGidSyncCooldownSec,

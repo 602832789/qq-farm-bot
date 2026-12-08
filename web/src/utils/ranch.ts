@@ -985,7 +985,7 @@ export type RanchAutomationGroup = 'own' | 'friend' | 'reward'
 
 /** 设置页二级分组；好友牧场三项会真实拜访好友，单独成组便于提示。 */
 export const RANCH_AUTOMATION_GROUPS: ReadonlyArray<{ key: RanchAutomationGroup, title: string, detail: string }> = [
-  { key: 'own', title: '自家牧场', detail: '收获、催产、补栏、升级、出售、牧草、罐头与清理' },
+  { key: 'own', title: '自家牧场', detail: '收获、补栏、升级、出售、牧草、罐头与清理' },
   { key: 'friend', title: '好友牧场', detail: '进入好友牧场偷取、清理、抚摸与放蚊子，每轮巡查最多拜访三位好友' },
   { key: 'reward', title: '每日奖励', detail: '领取牧场任务奖励与每日分享礼包' },
 ]
@@ -993,7 +993,6 @@ export const RANCH_AUTOMATION_GROUPS: ReadonlyArray<{ key: RanchAutomationGroup,
 /** 牧场自动化配置：与 core/src/config/ranch-automation.ts 的默认值一一对应。 */
 export const RANCH_AUTOMATION_SWITCHES: ReadonlyArray<{ key: string, label: string, desc: string, group: RanchAutomationGroup }> = [
   { key: 'ranch_harvest', label: '自动收获', desc: '收获栏舍里已成熟的产物', group: 'own' },
-  { key: 'ranch_produce', label: '自动催产', desc: '触发可生产动物的产出', group: 'own' },
   { key: 'ranch_buy', label: '自动购买幼崽', desc: '按养殖策略在牧场商店补栏', group: 'own' },
   { key: 'ranch_activate_shed', label: '自动解锁一级棚', desc: '牧场 21 级后免费激活待解锁的一级棚，不再手动点', group: 'own' },
   { key: 'ranch_upgrade', label: '自动升级设施', desc: '满足等级与材料时升级窝、棚与牧草机', group: 'own' },
@@ -1022,7 +1021,6 @@ export const RANCH_AUTOMATION_SWITCHES: ReadonlyArray<{ key: string, label: stri
 /** 与 core/src/config/ranch-automation.ts 的 RANCH_AUTOMATION_DEFAULTS 逐 key、逐值对应，改动需同步。 */
 export const RANCH_AUTOMATION_DEFAULTS = {
   ranch_harvest: false,
-  ranch_produce: false,
   ranch_buy: false,
   ranch_activate_shed: false,
   ranch_upgrade: false,

@@ -24,6 +24,7 @@ const {
     normalizeAutoAcceptHarvestStealHarvest,
     normalizeAutoAcceptHarvestStealSteal,
     normalizeYishuAutomationValue,
+    isTypedAutomationKey,
     migrateYishuScanFriendLimit,
     normalizeCapitalMode,
     ALLOWED_PLANTING_STRATEGIES,
@@ -165,9 +166,10 @@ function applyConfigSnapshot(snapshot: Record<string, any> | undefined, options:
     if (cfg.automation && typeof cfg.automation === 'object') {
         for (const [k, v] of Object.entries(migrateRanchMarketAutomation(migrateYishuScanFriendLimit(cfg.automation)))) {
             if ((next.automation as any)[k] === undefined) continue;
-            // yishu_* 里既有数值也有 "HH:MM" 字符串，不能落进下面的 `!!v` 兜底，
-            // 否则界面选的「出售时间 23:00」保存后会变成 true，下拉框直接空掉。
-            if (k.startsWith('yishu_')) {
+            // yishu_* 里既有数值也有 "HH:MM" 字符串，稀有商店执行时段 / 错峰与密友自动化
+            // 的间隔 / GID 多选同理，都不能落进下面的 `!!v` 兜底，否则界面选的
+            // 「出售时间 23:00」保存后会变成 true，下拉框直接空掉。
+            if (isTypedAutomationKey(k)) {
                 (next.automation as any)[k] = normalizeYishuAutomationValue(k, v);
             } else if (k === 'fertilizer') {
                 // 白名单必须包含「只催熟」两种模式，否则保存时会被静默重置。

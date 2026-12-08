@@ -7,7 +7,6 @@ export const RANCH_NEAR_HARVEST_MS = 10 * 60_000;
 
 export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_harvest: false,
-    ranch_produce: false,
     ranch_buy: false,
     ranch_activate_shed: false,
     ranch_upgrade: false,

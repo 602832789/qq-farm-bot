@@ -26,6 +26,7 @@ const { refreshActivityWindows } = require('../services/activity-windows');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { startPetFeedCheckTimer, stopPetFeedCheckTimer } = require('../services/pet-feed');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
+const { startCloseFriendTimer } = require('../services/close-friend-auto');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
 const { cleanupTaskSystem, checkAndClaimTasks, getTaskClaimDailyState, getTaskDailyStateLikeApp, getGrowthTaskStateLikeApp } = require('../services/task');
@@ -906,6 +907,7 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
             startActivityAutomationTimer();
             startMugeAutomationTimer();
             startYishuTimer(workerScheduler, () => loginReady);
+            startCloseFriendTimer(workerScheduler, () => loginReady);
             startPetFeedCheckTimer();
         });
     } catch (e: any) {
@@ -1090,6 +1092,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             startActivityAutomationTimer();
             startMugeAutomationTimer();
             startYishuTimer(workerScheduler, () => loginReady);
+            startCloseFriendTimer(workerScheduler, () => loginReady);
             startPetFeedCheckTimer();
             // 化肥自动购买检测：原来只在 startFarmCheckLoop（登录/启动）建一次，
             // 而两个开关默认都是关的，登录时定时器根本不会建；之后在面板打开开关

@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.5 | #320 | 2026-12-08 | 同步上游 li/main：好友互动自动化、稀有商店看广告改友好提示、运行中掉线误判修复 | — |
 | v3.50.3 | #319 | 2026-12-06 | 同步上游 li/main：密友面板与协议、农场互动道具放置/清理、作物阶段贴图入库与分发、客户端 1.18.0.6 | — |
 | v3.50.2 | #318 | 2026-12-05 | 同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK | — |
 | v3.50.1 | #317 | 2026-12-03 | 同步上游 li/main：不跟进 dist 入库，改为修复 SPA fallback 的 MIME 白屏 | — |
@@ -302,6 +303,29 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-08 · v3.50.5（#320） · 同步上游 li/main：好友互动自动化、稀有商店看广告改友好提示、运行中掉线误判修复
+
+同步 `muyuewang/qq-farm-bot-li` 的 7 个提交（`1eac490a..0cc4a49d`）。主题三块：**好友互动自动化**、**稀有商店看广告刷新改为快速失败 + 换架推送监听**、**状态账本补齐回写修掉「运行中显示已掉线」**，另外删掉了本地早已废弃的牧歌初启与牧场自动生产。
+
+- **好友互动自动化（`services/close-friend-auto.ts`，新增 292 行）**：对选定好友放自有农场级道具（烟花 / 小兔子 / 大葱 / 青蛙），并领取密友互动奖励与等级提升奖励。导出 `runCloseFriendAutomation` / `startCloseFriendTimer` / `isEnabled` / `intervalMinutes` / `selectedGids`。目标好友**从好友列表多选**（普通好友即可，不需要密友关系），额度查询失败交由服务端裁决，不在本地预判。
+- **新增 5 个自动化配置字段**（`core/src/types/config.ts` + `models/store/shared-state.ts` 默认值）：`close_friend_auto_enabled`（默认 `false`）、`close_friend_auto_interval_minutes`（默认 `30`，夹 `5..1440`）、`close_friend_auto_gids`（`string[]`，去重后过滤非正整数）、`close_friend_auto_place_item`（默认 `true`）、`close_friend_auto_claim_reward`（默认 `true`）。
+- **配置归一化抽成统一入口（本地硬规则，不做必踩坑）**：`shared-state.ts` 新增 `TYPED_AUTOMATION_KEYS`（`Set`）+ `isTypedAutomationKey()` + `normalizeAutomationValue(key, value, current)`，把原先两处 `k.startsWith('yishu_')` 判断换成 `isTypedAutomationKey(k)`。原因：`applyConfigSnapshot`（保存设置页）与 `normalizeAccountConfig`（读存档）必须走**同一份**归一化，否则新增的 `close_friend_auto_*` 会被 `!!v` 一律布尔化 —— `interval_minutes` 变 `true`、`gids` 数组变 `true`，面板一保存就废。`normalizeSellAfterTime` 顺带改名 `normalizeAutomationTime`（已不只服务售卖时间）。`models/store/account-config.ts` 的 `applyConfigSnapshot` 同步改用 `isTypedAutomationKey(k)`。
+- **`core/src/core/worker.ts`**：两处启动序列（warmup 与保存设置后）在 `startYishuTimer` 之后补 `startCloseFriendTimer(workerScheduler, () => loginReady)`。本地原有的 `startActivityAutomationTimer()` / `startMugeAutomationTimer()` 调用**保持不动**。
+- **删除牧场自动生产与牧歌初启**：`config/ranch-automation.ts` 去掉 `ranch_produce` 与 `ranch_muge`；`services/ranch/automation.ts` 删 `produce` 阶段与 `muge` phase（连带 `const muge = require('./muge')`）；`services/ranch/level-forecast.ts` 的 `autoHarvest` 改为只认 `ranch_harvest`。前端同步：`web/src/utils/ranch.ts` 删开关项与默认值（分组描述「收获、催产、…」改「收获、补栏、…」）、`settings/AccountFeatureSettings.vue` 的 `ranch_husbandry` 模块组去掉 `ranch_produce`。`web/tests/ranch-automation-config.test.mjs` 的「前后端逐 key 逐值一致」与「每个开关后端都在用」两道闸门因此重新变绿。
+- **`services/ranch/automation.ts` 三方合并（本轮最费劲的一处）**：上游删 `produce` / `muge`，本地保留 `noteBookReward` / `pendingBookKinds` 的**图鉴通知驱动**（无 `nextBookCheckAt` 定时复查）、好友推送字段（`friendGid` / `hazardMosquito` / `hazardDirt`）与 `feed_count * 100 >= threshold` 判定。合并后逐段核对，两边的定制都在。
+- **稀有商店看广告刷新改为友好提示（上游先用 `7c46d8e1` 做诊断上报，再被 `e60d01c3` 覆盖成快速失败，本地取最终态）**：`services/rare-shop.ts` 的 `refreshWithAd` 直接抛 `RARE_SHOP_AD_UNAVAILABLE` 友好文案，不再发注定失败的 `RequestAd` / `ReportAd` —— 纯协议客户端拿不到广告平台回执，必须游戏内真实看完广告换架后重新读取。`services/rare-shop-auto.ts` 遇到该确定性失败**标记当日已处理**，消除每 30 分钟一次的无效重试与日志刷屏；自动购买不受影响。`web/src/components/commerce/RareShopPanel.vue` 禁用看广告刷新按钮并加提示条，移除注定失败的确认弹窗。
+- **换架推送监听（`utils/network.ts`）**：新增 `gamepb.shoppb.RefreshShopRefreshedNotify` 分支，解码 `source` 与 `goods_list` 打日志并 `networkEvents.emit('rareShopRefreshed', notify)`。服务端只在广告平台 S2S 回调后才推这条消息，所以它是「广告是否真的生效」的唯一可信信号。
+- **微信扫码重登：区分「Code 已由扫码接口保存」**：`controllers/admin/wx-login-routes.ts` 响应体新增 `code_saved`；`controllers/admin/account-routes.ts` 读 `wxQrCodeSaved` 并给重复码拦截加豁免（`&& !qrCodeAlreadySaved`）；`web/src/components/AccountModal.vue` 全链路接 `wxPendingCodeSaved`（`addQrAccount(..., codeSaved)` → `submitPendingQrAccount` → payload 带 `wxQrCodeSaved: true` → 保存成功/失败分别处理 → `resetWxLogin` 重置）。停止中的账号扫码后直接启动，不再被判成重复码。
+- **牧场每日福利 `goods_id` 2001 → 2013**（`services/ranch/daily-benefit.ts`）：2001 已下线，继续按 2001 找商品只会静默跳过。测试同步断言「列表只有 2001 时不识别」。
+- **「运行中账号显示已掉线」修复**：上游 `0fa93b32` 在 worker 生命周期四个确凿点补齐状态回写（启动 → `logging_in`、`status_sync connected=true` → `running`、停止 → `stopping`、进程退出 → `stopped` 且带 `onlyFrom` 保护）。**本地 `worker-manager.ts` 早已是等价超集**（8 处 `setAccountRuntimeState`，含 `previous.state === 'stopping' ? 'stopped' : 'offline'` 的崩溃/主动停止区分），本轮只补 `core/tests/account-runtime-status.test.js` 5 条回归用例。
+- **设置页「刷新好友」按当前账号主动拉取**：上游成因是 `Settings.vue` 渲染 `AutomationSettingsForm` 时没传 `account-id` / `connected`，组件首行判空后直接 `return`，按钮点了从不发请求。本地实现用账号 store 的当前账号（`effectiveAccountId`）作请求账号，去掉 `connected` 前置判断，按钮带 `loading`，失败 / 空列表 / 未选账号分别给明确提示，并 `watch` 账号切换自动重拉。
+- **不跟上游的两块 `build` 提交**：`213a4b8a`（把 `web/dist/game-config/plant_images` 镜像入库）与 `0cc4a49d`（清理 `web/dist/assets` 历史冗余 chunk）**一律不跟**。本地硬规则是 `web/dist` 不入库：贴图源目录 `core/src/gameConfig/plant_images`（1744 张）在 v3.50.3 已入库，镜像由 `web/package.json` 的 `build`（`vite build && node scripts/copy-plant-images.mjs`）在构建期生成，Docker 与 `start.sh` 都会跑。核对结果：`git ls-files web/dist | wc -l` = **0**。
+- **三条上游测试按本地语义改写（不改代码，改断言）**：
+  1. `ranch-illustrated-automation.test.js` 的 giant claim 用例：本地巨大图鉴领取**只发 `claimWeight`、不做 `weightBook` 回读**（这是本地早有的定制，CHANGELOG v3.50.3 已记载）。原断言 `['claimWeight', 'weightBook']` 改成 `['claimWeight']`，并补一条「回包 `claimed_ids` 或奖励不匹配 → `RANCH_RESULT_UNKNOWN`」。
+  2. `account-runtime-status.test.js` 第 71 行：本地进程自己挂掉收尾为 `offline`（已掉线），只有用户主动停止才 `stopped`。原断言 `stopped` 改为 `offline`，用例名同步改成「进程自己挂掉收尾为已掉线，不伪装成用户主动停止」。
+  3. `ranch-automation.test.js` 的默认值断言数组去掉 `ranch_produce`。
+- **验证**：`tsc`（core）无错；`vue-tsc -b`（web）无错；`vite build` 通过 + `copy-plant-images` 镜像 1744 张；后端 `node --test tests/*.test.js` **1347 项全绿**（上一版 1321，上游新增 `close-friend-auto.test.js` / `account-runtime-status.test.js` / `ranch-illustrated-automation.test.js`）；前端 `node --test tests/*.test.mjs` **423 项全绿**；本次改动的 7 个前端文件 `eslint --max-warnings=0` 干净。
 
 ### 2026-12-05 · v3.50.3（#319） · 同步上游 li/main：密友面板与协议、农场互动道具放置/清理、作物阶段贴图入库与分发、客户端 1.18.0.6
 

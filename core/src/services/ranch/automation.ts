@@ -179,7 +179,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             let steps = 0;
             const markStep = (action?: string) => {
                 steps++;
-                if (action !== 'harvest' && action !== 'produce') ownRecheckUsed = false;
+                if (action !== 'harvest') ownRecheckUsed = false;
             };
             const shouldYield = (friendActed = false) => options.canContinue?.() === false
                 || Date.now() >= (options.farmDeadline?.() ?? Infinity)
@@ -207,7 +207,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 const organicStage = auto.ranch_feed_organic && available(7004) > 0n && auto.ranch_feed_organic_stage;
                 const timedFeed = normalStage && normalStage !== 'any' || organicStage && organicStage !== 'any';
                 const upcoming = state.facilities.flatMap((f: any) => [
-                    ...(auto.ranch_harvest || auto.ranch_produce || timedFeed ? (f.ranch?.animals || []).flatMap((a: any) =>
+                    ...(auto.ranch_harvest || timedFeed ? (f.ranch?.animals || []).flatMap((a: any) =>
                         [a.nextAtMs, auto.ranch_harvest ? a.deliveringUntilMs : 0]) : []),
                     auto.ranch_upgrade && f.upgradeState ? (f.upgradeEndTime < 100_000_000_000 ? f.upgradeEndTime * 1000 : f.upgradeEndTime) : 0,
                 ]);
@@ -222,16 +222,14 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 }
                 const future = upcoming.filter((at: number) => at > state.serverTime);
                 nextActionAt = future.length ? Date.now() + Math.min(...future) - state.serverTime : Infinity;
-                for (const [action, flag] of [['harvest', 'can_harvest'], ['produce', 'can_deliver']]) {
-                    const ready = raw.cells.facilities.some((f: any) => f.ranch?.animals.some((a: any) => a[flag])
-                        || action === 'harvest' && f.ranch?.shelves.some((s: any) => s.can_collect));
-                    if (ready && enabled(action === 'harvest' ? 'ranch_harvest' : 'ranch_produce')) {
-                        if (reopenOwn && completedPhases.delete(action)) {
-                            completedSteps.delete(`${action}:{"all":true}`);
-                            ownRecheckUsed = true;
-                        }
-                        nextActionAt = Math.min(nextActionAt, Date.now());
+                const harvestReady = raw.cells.facilities.some((f: any) => f.ranch?.animals.some((a: any) => a.can_harvest)
+                    || f.ranch?.shelves.some((s: any) => s.can_collect));
+                if (harvestReady && enabled('ranch_harvest')) {
+                    if (reopenOwn && completedPhases.delete('harvest')) {
+                        completedSteps.delete('harvest:{"all":true}');
+                        ownRecheckUsed = true;
                     }
+                    nextActionAt = Math.min(nextActionAt, Date.now());
                 }
             };
             // 已完成的产出可以提前复查，随后先给本轮的其他待办一次执行机会。
@@ -307,7 +305,6 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             await phase('harvest', async () => {
                 if (await act('ranch_harvest', 'harvest', { all: true })) completedPhases.delete('buy');
             });
-            await phase('produce', () => act('ranch_produce', 'produce', { all: true }));
             await phase('clean', () => act('ranch_clean', 'clean'));
             await phase('sell', () => act('ranch_sell', 'sell', { all: true }));
 
