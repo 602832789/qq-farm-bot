@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 10,
-  "build": 326,
-  "version": "3.50.10",
-  "updatedAt": "2026-12-08T17:11:31.999Z",
+  "patch": 11,
+  "build": 327,
+  "version": "3.50.11",
+  "updatedAt": "2026-12-08T17:48:01.172Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.11",
+      "build": 327,
+      "date": "2026-12-09",
+      "summary": "清掉 web 侧 142 个历史 lint 错误",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.10",
       "build": 326,

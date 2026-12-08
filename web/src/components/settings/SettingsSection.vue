@@ -26,7 +26,7 @@ const toneClass: Record<string, string> = {
 </script>
 
 <template>
-  <section class="farm-card settings-section rounded-lg p-4">
+  <section class="settings-section farm-card rounded-lg p-4">
     <div class="mb-4 flex gap-3" :class="subtitle ? 'items-start' : 'items-center'">
       <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg" :class="toneClass[tone]">
         <span class="text-xl" :class="icon" />

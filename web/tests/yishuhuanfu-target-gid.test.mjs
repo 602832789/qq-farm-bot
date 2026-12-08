@@ -30,7 +30,7 @@ function loadTabComponent() {
       return { default: { name: 'StubComponent', template: '<div />' } }
     return require(id)
   }
-  // eslint-disable-next-line no-new-func
+
   new Function('require', 'module', 'exports', outputText)(stubRequire, module, module.exports)
   return module.exports.default
 }

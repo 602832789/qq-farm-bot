@@ -89,13 +89,13 @@ function relationLabel(type: number, name: string) {
 }
 
 /** 密友列表与互动记录共用：「兄弟 1 级」；设置过称谓时用称谓替代关系名，与游戏内一致。 */
-function relationText(item: { relationType: number; relationTypeName: string; relationLevel: number; remark?: string }) {
+function relationText(item: { relationType: number, relationTypeName: string, relationLevel: number, remark?: string }) {
   const base = relationBase(item)
   return item.relationLevel > 0 ? `${base} ${item.relationLevel} 级` : base
 }
 
 /** 只取称谓 / 关系名：列表里等级由亲密度旁的胶囊单独显示，不在同一行写两遍。 */
-function relationBase(item: { relationType: number; relationTypeName: string; remark?: string }) {
+function relationBase(item: { relationType: number, relationTypeName: string, remark?: string }) {
   return item.remark || relationLabel(item.relationType, item.relationTypeName)
 }
 
@@ -143,7 +143,7 @@ async function load(force = false) {
 // 协议已用 TSDK 还原：申请 / 接受 / 拒绝 / 解除都只发目标 GID，
 // 申请多一个关系类型，改称谓多一个字符串。
 const busyGid = ref('')
-const remarkModal = ref<{ open: boolean; gid: string; name: string; value: string; relationType: number }>({
+const remarkModal = ref<{ open: boolean, gid: string, name: string, value: string, relationType: number }>({
   open: false,
   gid: '',
   name: '',
@@ -152,7 +152,7 @@ const remarkModal = ref<{ open: boolean; gid: string; name: string; value: strin
 })
 
 /** 建立关系弹窗：关系类型来自服务端下发的选项，默认兄弟（唯一确证值）。 */
-const relationModal = ref<{ open: boolean; gid: string; name: string; type: number }>({
+const relationModal = ref<{ open: boolean, gid: string, name: string, type: number }>({
   open: false,
   gid: '',
   name: '',
@@ -222,15 +222,15 @@ async function runAction(gid: string, action: () => Promise<void>, okText: strin
 const claimedKeys = ref<Set<string>>(new Set())
 const claimingKey = ref('')
 
-function interactionKey(item: { gid: string; createdAt: number }) {
+function interactionKey(item: { gid: string, createdAt: number }) {
   return `${item.gid}-${item.createdAt}`
 }
 
-function isClaimed(item: { gid: string; createdAt: number }) {
+function isClaimed(item: { gid: string, createdAt: number }) {
   return claimedKeys.value.has(interactionKey(item))
 }
 
-async function claimReward(item: { gid: string; createdAt: number; eventType: number }) {
+async function claimReward(item: { gid: string, createdAt: number, eventType: number }) {
   const key = interactionKey(item)
   if (claimingKey.value || claimedKeys.value.has(key))
     return
@@ -277,7 +277,7 @@ function rejectFriend(gid: string) {
   return runAction(gid, () => closeFriendStore.reject(gid), '已拒绝密友申请')
 }
 
-const dissolveTarget = ref<{ gid: string; name: string } | null>(null)
+const dissolveTarget = ref<{ gid: string, name: string } | null>(null)
 
 function askDissolve(gid: string, name: string) {
   if (busyGid.value)
@@ -377,8 +377,12 @@ onMounted(() => {
           <span class="cf-badge" :class="{ 'cf-badge--muted': friends.length === 0 }">{{ friends.length }} 人</span>
         </header>
 
-        <p v-if="overview?.friendsError" class="cf-error">{{ overview.friendsError }}</p>
-        <p v-else-if="friends.length === 0" class="cf-muted">还没有建立任何密友关系。</p>
+        <p v-if="overview?.friendsError" class="cf-error">
+          {{ overview.friendsError }}
+        </p>
+        <p v-else-if="friends.length === 0" class="cf-muted">
+          还没有建立任何密友关系。
+        </p>
 
         <ul v-else class="cf-friend-list">
           <li v-for="friend in friends" :key="friend.gid" class="cf-friend">
@@ -398,7 +402,9 @@ onMounted(() => {
                 <strong>{{ friend.name || `GID:${friend.gid}` }}</strong>
                 <span v-if="friend.level > 0" class="cf-level">Lv.{{ friend.level }}</span>
               </div>
-              <div class="cf-friend__gid">GID {{ friend.gid }}</div>
+              <div class="cf-friend__gid">
+                GID {{ friend.gid }}
+              </div>
               <div class="cf-friend__tags">
                 <span class="cf-relation" :class="`cf-relation--${friend.relationType}`">{{ relationBase(friend) }}</span>
               </div>
@@ -479,8 +485,12 @@ onMounted(() => {
           <span class="cf-badge" :class="{ 'cf-badge--muted': applications.length === 0 }">{{ applications.length }} 条</span>
         </header>
 
-        <p v-if="overview?.applicationsError" class="cf-error">{{ overview.applicationsError }}</p>
-        <p v-else-if="applications.length === 0" class="cf-muted">当前没有待处理的密友申请。</p>
+        <p v-if="overview?.applicationsError" class="cf-error">
+          {{ overview.applicationsError }}
+        </p>
+        <p v-else-if="applications.length === 0" class="cf-muted">
+          当前没有待处理的密友申请。
+        </p>
 
         <ul v-else class="cf-rows">
           <li v-for="app in applications" :key="app.gid" class="cf-row">
@@ -511,7 +521,9 @@ onMounted(() => {
               </NButton>
               <NPopconfirm @positive-click="rejectFriend(app.gid)">
                 <template #trigger>
-                  <NButton size="tiny" quaternary :disabled="!!busyGid">拒绝</NButton>
+                  <NButton size="tiny" quaternary :disabled="!!busyGid">
+                    拒绝
+                  </NButton>
                 </template>
                 拒绝 {{ app.name || `GID:${app.gid}` }} 的密友申请？
               </NPopconfirm>
@@ -528,8 +540,12 @@ onMounted(() => {
           <span class="cf-badge" :class="{ 'cf-badge--muted': candidates.length === 0 }">{{ candidates.length }} 人</span>
         </header>
 
-        <p v-if="overview?.candidatesError" class="cf-error">{{ overview.candidatesError }}</p>
-        <p v-else-if="candidates.length === 0" class="cf-muted">当前没有可建立关系的好友。</p>
+        <p v-if="overview?.candidatesError" class="cf-error">
+          {{ overview.candidatesError }}
+        </p>
+        <p v-else-if="candidates.length === 0" class="cf-muted">
+          当前没有可建立关系的好友。
+        </p>
 
         <ul v-else class="cf-rows">
           <li v-for="cand in candidates" :key="cand.gid" class="cf-row">
@@ -570,8 +586,12 @@ onMounted(() => {
           <span class="cf-badge" :class="{ 'cf-badge--muted': interactions.length === 0 }">{{ interactions.length }} 条</span>
         </header>
 
-        <p v-if="overview?.interactionsError" class="cf-error">{{ overview.interactionsError }}</p>
-        <p v-else-if="interactions.length === 0" class="cf-muted">还没有互助记录。</p>
+        <p v-if="overview?.interactionsError" class="cf-error">
+          {{ overview.interactionsError }}
+        </p>
+        <p v-else-if="interactions.length === 0" class="cf-muted">
+          还没有互助记录。
+        </p>
 
         <ul v-else class="cf-rows">
           <li v-for="(item, index) in interactions" :key="`${item.gid}-${item.createdAt}-${index}`" class="cf-row">
@@ -614,7 +634,6 @@ onMounted(() => {
         </ul>
       </section>
 
-
       <NModal
         :show="remarkModal.open"
         preset="card"
@@ -637,11 +656,17 @@ onMounted(() => {
         <p v-if="remarkSelectOptions.length" class="cf-tip">
           可选：{{ remarkSelectOptions.map(item => item.label).join(' / ') }}
         </p>
-        <p v-else class="cf-tip">该关系类型暂时没有可用的称谓选项。</p>
+        <p v-else class="cf-tip">
+          该关系类型暂时没有可用的称谓选项。
+        </p>
         <template #footer>
           <div class="cf-remark-actions">
-            <NButton size="small" secondary @click="closeRemark">取消</NButton>
-            <NButton size="small" type="primary" :disabled="remarkSelectOptions.length === 0" @click="saveRemark">保存</NButton>
+            <NButton size="small" secondary @click="closeRemark">
+              取消
+            </NButton>
+            <NButton size="small" type="primary" :disabled="remarkSelectOptions.length === 0" @click="saveRemark">
+              保存
+            </NButton>
           </div>
         </template>
       </NModal>
@@ -681,11 +706,17 @@ onMounted(() => {
             </span>
           </button>
         </div>
-        <p class="cf-tip">四种关系均需亲密度达到门槛才可建立，人数上限取自客户端配置表。</p>
+        <p class="cf-tip">
+          四种关系均需亲密度达到门槛才可建立，人数上限取自客户端配置表。
+        </p>
         <template #footer>
           <div class="cf-remark-actions">
-            <NButton size="small" secondary @click="closeRelation">取消</NButton>
-            <NButton size="small" type="primary" @click="confirmRelation">发送申请</NButton>
+            <NButton size="small" secondary @click="closeRelation">
+              取消
+            </NButton>
+            <NButton size="small" type="primary" @click="confirmRelation">
+              发送申请
+            </NButton>
           </div>
         </template>
       </NModal>
@@ -745,9 +776,7 @@ onMounted(() => {
   border: 1px solid var(--cf-line);
   border-radius: var(--ui-radius-card);
   /* 左侧一团淡粉暖光，让概览条和下面的白卡片拉开层次。 */
-  background:
-    radial-gradient(120% 180% at 0% 50%, var(--cf-glow) 0%, transparent 62%),
-    var(--ui-surface);
+  background: radial-gradient(120% 180% at 0% 50%, var(--cf-glow) 0%, transparent 62%), var(--ui-surface);
 }
 
 /* 游戏内密友贴图（粉心 + 星光），纯装饰。 */
@@ -1178,15 +1207,39 @@ onMounted(() => {
   font-weight: 600;
 }
 
-.cf-relation--1 { --cf-tag: #e8749a; --cf-tag-ink: #c9527a; }
-.cf-relation--2 { --cf-tag: #b06abd; --cf-tag-ink: #8f4d9c; }
-.cf-relation--3 { --cf-tag: #5b8fc9; --cf-tag-ink: #3f72a8; }
-.cf-relation--4 { --cf-tag: #4f9b6a; --cf-tag-ink: #377a51; }
+.cf-relation--1 {
+  --cf-tag: #e8749a;
+  --cf-tag-ink: #c9527a;
+}
+.cf-relation--2 {
+  --cf-tag: #b06abd;
+  --cf-tag-ink: #8f4d9c;
+}
+.cf-relation--3 {
+  --cf-tag: #5b8fc9;
+  --cf-tag-ink: #3f72a8;
+}
+.cf-relation--4 {
+  --cf-tag: #4f9b6a;
+  --cf-tag-ink: #377a51;
+}
 
-.dark .cf-relation--1 { --cf-tag: #f090b0; --cf-tag-ink: #f7b3c8; }
-.dark .cf-relation--2 { --cf-tag: #c99ad6; --cf-tag-ink: #dcb6e6; }
-.dark .cf-relation--3 { --cf-tag: #82b6d6; --cf-tag-ink: #a8cde4; }
-.dark .cf-relation--4 { --cf-tag: #6cc2a1; --cf-tag-ink: #96d6bd; }
+.dark .cf-relation--1 {
+  --cf-tag: #f090b0;
+  --cf-tag-ink: #f7b3c8;
+}
+.dark .cf-relation--2 {
+  --cf-tag: #c99ad6;
+  --cf-tag-ink: #dcb6e6;
+}
+.dark .cf-relation--3 {
+  --cf-tag: #82b6d6;
+  --cf-tag-ink: #a8cde4;
+}
+.dark .cf-relation--4 {
+  --cf-tag: #6cc2a1;
+  --cf-tag-ink: #96d6bd;
+}
 
 .cf-dot {
   width: 7px;
@@ -1243,7 +1296,10 @@ onMounted(() => {
   color: inherit;
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    box-shadow 0.15s;
 }
 
 .cf-relation-option:hover {
@@ -1327,15 +1383,23 @@ onMounted(() => {
     gap: 8px 12px;
   }
 
-  .cf-friend > .cf-avatar { grid-area: avatar; }
-  .cf-friend__identity { grid-area: identity; }
-  .cf-friend__intimacy { grid-area: intimacy; }
+  .cf-friend > .cf-avatar {
+    grid-area: avatar;
+  }
+  .cf-friend__identity {
+    grid-area: identity;
+  }
+  .cf-friend__intimacy {
+    grid-area: intimacy;
+  }
   .cf-friend__stats {
     grid-area: stats;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     width: 100%;
     padding: 8px 2px;
   }
-  .cf-friend__ops { grid-area: ops; }
+  .cf-friend__ops {
+    grid-area: ops;
+  }
 }
 </style>

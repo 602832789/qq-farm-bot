@@ -2,12 +2,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 // This repository runs its tests with Node's built-in runner.
-// eslint-disable-next-line test/no-import-node-test
 import test from 'node:test'
 
 const require = createRequire(import.meta.url)
-const ts = require('typescript')
 const { createPinia, setActivePinia } = require('pinia')
+const ts = require('typescript')
 
 // 收购记录（cmd 95）是按账号取的：切号后必须重新请求并替换列表。
 // 之前的实现把列表放在全局 ref 里，页面又用「列表非空就跳过」当守卫，
@@ -25,7 +24,6 @@ function loadStoreModule() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   })
   const module = { exports: {} }
-  // eslint-disable-next-line no-new-func
   new Function('require', 'module', 'exports', outputText)(id => imports[id] || require(id), module, module.exports)
   return module.exports
 }

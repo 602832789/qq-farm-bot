@@ -1203,7 +1203,8 @@ function yshfBalanceCache(): Record<string, YshfBalanceCacheEntry> {
     const raw = store ? store.getItem(YSHF_BALANCE_CACHE_KEY) : null
     const parsed = raw ? JSON.parse(raw) : null
     return isRecord(parsed) ? parsed as Record<string, YshfBalanceCacheEntry> : {}
-  } catch {
+  }
+  catch {
     return {}
   }
 }
@@ -1218,7 +1219,8 @@ function writeYshfBalanceCache(key: string, entry: YshfBalanceCacheEntry) {
     const cache = yshfBalanceCache()
     cache[key] = entry
     store.setItem(YSHF_BALANCE_CACHE_KEY, JSON.stringify(cache))
-  } catch {
+  }
+  catch {
     // localStorage 不可用（隐私模式 / 配额满）时忽略，不影响主流程。
   }
 }
@@ -1371,7 +1373,8 @@ function keepCatalogOnRefresh(previous: Record<string, unknown>, incoming: unkno
   return { ...next, catalog: previousCatalog, catalogLoaded: true }
 }
 
-function normalizeQingMei(value: unknown): QingMeiActivityDto | null {  if (!isRecord(value))
+function normalizeQingMei(value: unknown): QingMeiActivityDto | null {
+  if (!isRecord(value))
     return null
   const raw = value
   const actions = record(raw.actions)
@@ -2039,7 +2042,7 @@ function errorMessage(error: unknown, fallback = '活动数据加载失败') {
   // 后端兜底时会带 errorDetail（服务端原始原因）。把 gamepb 前缀和 code= 去掉再展示，
   // 免得用户只看到“活动操作失败，请刷新页面后重试”这种没有任何信息量的文案。
   const detail = String(candidate.response?.data?.errorDetail || candidate.detail || '').replace(/^[\w.]*code=\d+\s*/, '').trim()
-  if (detail && !/^活动操作失败/.test(detail))
+  if (detail && !detail.startsWith('活动操作失败'))
     return detail
   if (rawMessage.includes('当前无可领取的奖励节点'))
     return activityErrorMessages['1034038']!
@@ -2095,8 +2098,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     summonWeatherRain: false,
     claimYishuHuanfuSeed: false,
     exchangeYishuHuanfuGoods: false,
-  importYishuHuanfuShareKey: false,
-  forgetYishuHuanfuShareKey: false,
+    importYishuHuanfuShareKey: false,
+    forgetYishuHuanfuShareKey: false,
     sellYishuHuanfuSweetPotato: false,
     shareYishuHuanfuShop: false,
     refreshYishuHuanfuQuote: false,
@@ -2521,11 +2524,13 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
       yishuHuanfuRecordsNote.value = text(payload.message)
       yishuHuanfuRecordsLoaded.value = true
       return true
-    } catch (error) {
+    }
+    catch (error) {
       if (yishuHuanfuRecordsAccountId.value === requestedAccountId)
         yishuHuanfuRecordsNote.value = errorMessage(error, '收购记录加载失败')
       return false
-    } finally {
+    }
+    finally {
       // 只有仍然属于这个账号时才关掉 loading，避免旧请求把新账号的加载态提前结束。
       if (yishuHuanfuRecordsAccountId.value === requestedAccountId)
         yishuHuanfuRecordsLoading.value = false
@@ -2605,7 +2610,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         },
       })
       return true
-    } catch {
+    }
+    catch {
       return false
     }
   }
@@ -2693,7 +2699,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         },
       })
       return true
-    } catch {
+    }
+    catch {
       return false
     }
   }
@@ -2776,18 +2783,20 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         || (failed > 0 && scanError
           ? `已扫描 ${scanned} 个铺子，${failed} 个查询失败：${scanError}`
           : (scanned === 0
-            ? (blockedCount ? `本账号查价被服务端限了（${blockedCount} 家回「分享链接已失效」），换账号再扫一次` : '没有可查询的铺子')
-            : `已扫描 ${yishuHuanfuFriendShops.value.length} 个铺子`
-              + `${panelFriendCount ? `（含其它账号 ${panelFriendCount} 个）` : ''}`
-              + `${blockedCount ? `，本账号被限 ${blockedCount} 家没查到（标识都还在，换账号可查）` : ''}`
-              + `${failed ? `，${failed} 个查询失败` : ''}`
-              + `${pendingCount ? `，还有 ${pendingCount} 个候选待下一轮轮换` : ''}`))
+              ? (blockedCount ? `本账号查价被服务端限了（${blockedCount} 家回「分享链接已失效」），换账号再扫一次` : '没有可查询的铺子')
+              : `已扫描 ${yishuHuanfuFriendShops.value.length} 个铺子`
+                + `${panelFriendCount ? `（含其它账号 ${panelFriendCount} 个）` : ''}`
+                + `${blockedCount ? `，本账号被限 ${blockedCount} 家没查到（标识都还在，换账号可查）` : ''}`
+                + `${failed ? `，${failed} 个查询失败` : ''}`
+                + `${pendingCount ? `，还有 ${pendingCount} 个候选待下一轮轮换` : ''}`))
       return true
-    } catch (scanError) {
+    }
+    catch (scanError) {
       if (yishuHuanfuFriendShopsAccountId.value === requestedAccountId)
         yishuHuanfuFriendScanNote.value = errorMessage(scanError, '好友铺子比价失败')
       return false
-    } finally {
+    }
+    finally {
       if (yishuHuanfuFriendShopsAccountId.value === requestedAccountId)
         yishuHuanfuFriendShopsLoading.value = false
     }

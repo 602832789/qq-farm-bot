@@ -98,13 +98,13 @@ test('今日统计图标按动作上色，与农场首页同一套色相', () =>
   assert.ok(!source.includes('text-base text-teal-600 2xl:text-lg'), '不能再给所有图标套同一个 teal 色')
 
   const display = readFileSync(new URL('../src/utils/ranch-display.ts', import.meta.url), 'utf8')
-  const section = name => {
+  const section = (name) => {
     const start = display.indexOf(`export const ${name}`)
     assert.ok(start >= 0, `缺少 ${name}`)
     const next = display.indexOf('export ', start + 1)
     return display.slice(start, next < 0 ? undefined : next)
   }
-  const keys = text => [...text.matchAll(/^\s{2}([a-zA-Z]+): '/gm)].map(match => match[1])
+  const keys = text => [...text.matchAll(/^\s{2}([a-z]+): '/gim)].map(match => match[1])
 
   const colorKeys = new Set(keys(section('ranchActionColors')))
   for (const key of keys(section('ranchActionLabels')))

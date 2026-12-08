@@ -340,7 +340,10 @@ test('面板版本号运行时向服务端取，构建期常量只作首屏兜�
   assert.match(sidebar, /const versionLabel = ref\(__APP_VERSION_LABEL__\)/, '构建常量只能当初值')
   assert.match(sidebar, /api\.get\('\/api\/version'\)/, '要问服务端的真源版本')
   assert.match(sidebar, /versionLabel\.value = label/, '拿到服务端结果要覆盖初值')
-  assert.match(sidebar, /onMounted\(\(\) => \{ void loadVersionLabel\(\) \}\)/, '挂载时必须触发一次')
+  // 挂载时必须触发一次。允许单行与多行两种写法：
+  // style/max-statements-per-line 不允许 `onMounted(() => { void f() })` 这种单行双语句，
+  // 所以实际代码是多行；这里只校验「onMounted 里调用了 loadVersionLabel」这件事。
+  assert.match(sidebar, /onMounted\(\(\)\s*=>\s*\{[^}]*loadVersionLabel\(\)/, '挂载时必须触发一次')
   // 服务不可达时保持常量，不能把版本号整行清空。
   assert.doesNotMatch(sidebar, /versionLabel\.value = ''/, '请求失败不能清空版本号')
 

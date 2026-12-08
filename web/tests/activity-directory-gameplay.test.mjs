@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 // This repository runs its tests with Node's built-in runner.
-// eslint-disable-next-line test/no-import-node-test
 import test from 'node:test'
 
 const require = createRequire(import.meta.url)
@@ -18,7 +17,6 @@ function loadStoreModule() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   })
   const module = { exports: {} }
-  // eslint-disable-next-line no-new-func
   new Function('require', 'module', 'exports', outputText)(id => imports[id] || require(id), module, module.exports)
   return module.exports
 }

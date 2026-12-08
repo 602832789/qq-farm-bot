@@ -208,13 +208,16 @@ async function loadVersionLabel() {
   try {
     const res = await api.get('/api/version')
     const label = String(res.data?.data?.label || '').trim()
-    if (label) versionLabel.value = label
+    if (label)
+      versionLabel.value = label
   }
   catch {
     // 服务暂时不可达就保持构建期常量，不要因此把版本号整行清空。
   }
 }
-onMounted(() => { void loadVersionLabel() })
+onMounted(() => {
+  void loadVersionLabel()
+})
 
 watch(
   () => route.path,

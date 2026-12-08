@@ -2,12 +2,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 // 仓库统一用 Node 内置 runner。
-// eslint-disable-next-line test/no-import-node-test
 import test from 'node:test'
 
 const require = createRequire(import.meta.url)
-const ts = require('typescript')
 const { createPinia, setActivePinia } = require('pinia')
+const ts = require('typescript')
 
 // 2026-11-28 晚实测：1034184「分享链接已失效」不是对方链接坏了 —— 当天标识一整天都有效，
 // 同一条链接换个账号照样能查能卖，是本账号被限了。后端一条存档都不删，
@@ -25,7 +24,6 @@ function loadStoreModule() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   })
   const module = { exports: {} }
-  // eslint-disable-next-line no-new-func
   new Function('require', 'module', 'exports', outputText)(id => imports[id] || require(id), module, module.exports)
   return module.exports
 }

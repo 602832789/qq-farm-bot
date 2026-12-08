@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-// eslint-disable-next-line test/no-import-node-test
+
 import test from 'node:test'
 
 const require = createRequire(import.meta.url)
@@ -29,13 +29,15 @@ test('farm and ranch illustrated switches save independently for the selected ac
   // 本地 setting store 还依赖 `@/utils/*` 下的 TS 小工具（时/分解析、模板归一化、请求守卫），
   // 上游没有这些依赖。这里按需把别名下的 .ts 现编成 CommonJS；相对路径（含 .json 模板）
   // 交给该文件自己的 createRequire 解析，避免把测试文件所在目录当成基准。
-  const compileModule = (fileUrl) => {
+  // compileModule 与 loadAliasModule 互相递归（别名模块里还会 import 别的别名），
+  // 用函数声明而不是 const 箭头函数，靠提升避免「先引用后定义」。
+  function compileModule(fileUrl) {
     const compiled = ts.transpileModule(readFileSync(fileUrl, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
     })
     const compiledModule = { exports: {} }
     const localRequire = createRequire(fileUrl)
-    // eslint-disable-next-line no-new-func
+
     new Function('require', 'module', 'exports', compiled.outputText)(
       id => id.startsWith('@/') ? loadAliasModule(id) : localRequire(id),
       compiledModule,
@@ -43,7 +45,7 @@ test('farm and ranch illustrated switches save independently for the selected ac
     )
     return compiledModule.exports
   }
-  const loadAliasModule = (spec) => {
+  function loadAliasModule(spec) {
     if (spec === '@/api')
       return { __esModule: true, default: api, getApiErrorMessage: value => value.error }
     return compileModule(new URL(`../src/${spec.slice(2)}.ts`, import.meta.url))

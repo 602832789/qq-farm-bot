@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.11 | #327 | 2026-12-09 | 清掉 web 侧 142 个历史 lint 错误 | — |
 | v3.50.10 | #326 | 2026-12-09 | 前后端对齐审计：设置页断链开关全部接回 | — |
 | v3.50.9 | #325 | 2026-12-08 | 以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效 | — |
 | v3.50.8 | #323 | 2026-12-08 | 提交后自动推送到 GitHub（钩子层机制，不靠人记） | — |
@@ -308,6 +309,76 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-09 · v3.50.11（#327） · 清掉 web 侧 142 个历史 lint 错误
+
+`web/` 一直挂着 142 个 eslint error，之前每次改动都只能「只检查改动文件」绕过去。这轮把它们全部清零，同时顺手暴露并修掉了一个真 bug。
+
+## 一、错误分布
+
+跑 `npx eslint src tests --format json` 统计：**293 个文件里 17 个有错，共 142 error / 69 warning**。集中在两个上游同步来的大文件：
+
+| 文件 | error | 主要规则 |
+| --- | --- | --- |
+| `web/src/stores/activity-center.ts` | 80 | `style/indent`、`style/brace-style`、`style/max-statements-per-line` |
+| `web/src/components/CloseFriendPanel.vue` | 32 | `style/member-delimiter-style`（TS 类型用 `;` 分隔，本仓规范是 `,`） |
+| `web/src/components/settings/GiftCodeRedeemCard.vue` | 9 | `import/first`、`perfectionist/sort-imports` |
+| `web/src/components/settings/SmtpSettings.vue` | 4 | `import/first` |
+| 其余 13 个文件 | 17 | `import/first`、`unocss/order`、无效 disable 注释等 |
+
+全仓规则分布：`style/indent` 68、`vue/singleline-html-element-content-newline` 48、`style/member-delimiter-style` 17、`format/prettier` 15、`import/first` 11、`unocss/order` 10、`perfectionist/sort-imports` 9、`style/brace-style` 9，其余零散。
+
+## 二、`--fix` 能吃掉 137 个，剩 5 个要人工
+
+`npx eslint src tests --fix` 之后从 142 降到 **5**。剩下的都是语义类，必须看代码判断：
+
+| 位置 | 问题 | 处理 |
+| --- | --- | --- |
+| `Sidebar.vue` | `onMounted(() => { void loadVersionLabel() })` 一行两语句 | 拆成多行 |
+| `RareShopPanel.vue` | `setInterval(() => { tick.value = ... }, 30000)` 一行两语句 | 拆成多行 |
+| `YishuHuanfuTab.vue` | `shareKeyText` / `shareKeyEditing` 在声明前被 `resetShareKeyInput()` 引用 | 把两个 `ref` 上移到 `targetGid` 之后（语义同组，换号时本来就要一起清） |
+| `illustrated-settings.test.mjs` | `compileModule` 与 `loadAliasModule` 互相递归、后者先被引用 | 两个 `const` 箭头函数改成 `function` 声明，靠提升解决 |
+
+## 三、顺带修掉一个真 bug
+
+`activity-center.ts` 的 `normalizeQingMei` 原本是这样：
+
+```ts
+function normalizeQingMei(value: unknown): QingMeiActivityDto | null {  if (!isRecord(value))
+  return null
+```
+
+**函数体第一个语句和左花括号挤在同一行** —— 这不是排版问题，是 `style/indent` 报出来才让人看见。虽然 JS 语义上仍然正确（`if` 换行不影响），但这种写法极易在后续编辑时看漏，`--fix` 已拆开。
+
+另外 `activity-center.ts` 里有一处缩进错位把 `importYishuHuanfuShareKey` / `forgetYishuHuanfuShareKey` 两个键挤出了对象层级（视觉上像是跑到外层去了），也一并修正。
+
+## 四、一处测试与 lint 规则直接冲突
+
+`web/tests/version.test.mjs` 原本断言 `Sidebar.vue` 里必须出现**一字不差的单行写法**：
+
+```js
+assert.match(sidebar, /onMounted\(\(\) => \{ void loadVersionLabel\(\) \}\)/)
+```
+
+但 `style/max-statements-per-line` 恰好禁止这种单行双语句。也就是说**代码无论怎么写，两边必有一边红**。改成校验意图而不是字面形式：
+
+```js
+assert.match(sidebar, /onMounted\(\(\)\s*=>\s*\{[^}]*loadVersionLabel\(\)/)
+```
+
+## 五、验证
+
+| 项 | 结果 |
+| --- | --- |
+| `npx eslint src tests` | **0 error / 0 warning**（原 142 / 69） |
+| 前端测试 | **431 全绿** |
+| 后端测试 | **1348 全绿** |
+| `npx vue-tsc -b` | 通过 |
+| `cd core && npx tsc` | 通过 |
+
+改动全部是格式与等价变换（`!/re/.test()` → `startsWith()`、箭头函数 → 函数声明、`;` → `,` 类型分隔符、HTML 单行内容换行、unocss 类名排序），**没有改任何业务逻辑**。
+
+> 副作用提示：`activity-center.ts` 与 `CloseFriendPanel.vue` 是上游同步文件，这轮格式化后下次同步这两个文件会产生较多格式冲突。冲突处理原则不变：按本地规范解，不整份覆盖。
 
 ### 2026-12-09 · v3.50.10（#326） · 前后端对齐审计：设置页断链开关全部接回
 

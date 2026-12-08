@@ -528,7 +528,7 @@ function itemDescription(item: any): string {
                     {{ item.exp || '-' }}
                   </td>
                   <td class="px-4 py-2">
-                    <div v-if="item.mutationEffects?.length" class="flex max-w-[16rem] flex-wrap gap-1">
+                    <div v-if="item.mutationEffects?.length" class="max-w-[16rem] flex flex-wrap gap-1">
                       <span
                         v-for="effect in item.mutationEffects"
                         :key="effect.id"

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-// embedded=true 时不自带卡片外框与标题，由父级 SettingsSection 提供。
-withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
-import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+// embedded=true 时不自带卡片外框与标题，由父级 SettingsSection 提供。
+import { computed, onMounted, ref, watch } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
-import { useAccountStore } from '@/stores/account'
-import { getAccountRuntimeStatus, isAccountActive } from '@/utils/account-runtime'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import { useAccountStore } from '@/stores/account'
+import { getAccountRuntimeStatus, isAccountActive } from '@/utils/account-runtime'
+
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
 const accountStore = useAccountStore()
 const { accounts, currentAccountId } = storeToRefs(accountStore)
@@ -191,7 +192,7 @@ onMounted(() => {
       </BaseButton>
     </div>
 
-    <div class="mt-3 rounded-lg border border-gray-100 p-3 dark:border-gray-700">
+    <div class="mt-3 border border-gray-100 rounded-lg p-3 dark:border-gray-700">
       <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
         <span class="text-xs text-gray-500 dark:text-gray-400">
           在线 {{ activeAccounts.length }} / 共 {{ accountList.length }} 个账号，已选 {{ selectedCount }} 个
@@ -200,15 +201,15 @@ onMounted(() => {
           </span>
         </span>
         <div class="flex items-center gap-2 text-xs">
-          <button type="button" class="text-emerald-600 hover:underline disabled:opacity-40 dark:text-emerald-400" :disabled="submitting || activeAccounts.length === 0" @click="selectOnline">
+          <button type="button" class="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-40" :disabled="submitting || activeAccounts.length === 0" @click="selectOnline">
             全选在线
           </button>
           <span class="text-gray-300 dark:text-gray-600">|</span>
-          <button type="button" class="text-gray-600 hover:underline disabled:opacity-40 dark:text-gray-300" :disabled="submitting || !currentAccountId" @click="selectCurrent">
+          <button type="button" class="text-gray-600 dark:text-gray-300 hover:underline disabled:opacity-40" :disabled="submitting || !currentAccountId" @click="selectCurrent">
             仅当前账号
           </button>
           <span class="text-gray-300 dark:text-gray-600">|</span>
-          <button type="button" class="text-gray-500 hover:underline disabled:opacity-40 dark:text-gray-400" :disabled="submitting || selectedCount === 0" @click="clearSelection">
+          <button type="button" class="text-gray-500 dark:text-gray-400 hover:underline disabled:opacity-40" :disabled="submitting || selectedCount === 0" @click="clearSelection">
             清空
           </button>
         </div>
@@ -222,7 +223,7 @@ onMounted(() => {
           v-for="acc in accountList"
           :key="String(acc.id)"
           type="button"
-          class="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition"
+          class="flex items-center gap-1.5 border rounded-md px-2.5 py-1 text-xs transition"
           :class="selectedSet.has(String(acc.id))
             ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-emerald-900/25 dark:text-emerald-300'
             : 'border-gray-200 text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:text-gray-300'"
@@ -251,12 +252,12 @@ onMounted(() => {
       {{ error }}
     </div>
 
-    <div v-if="results.length" class="mt-2 divide-y rounded-md border border-gray-100 dark:divide-gray-700 dark:border-gray-700">
+    <div v-if="results.length" class="mt-2 border border-gray-100 rounded-md divide-y dark:border-gray-700 dark:divide-gray-700">
       <div v-for="item in results" :key="String(item.accountId)" class="flex items-start gap-2 px-3 py-1.5 text-xs">
         <span :class="resultTone(item).icon" class="mt-0.5 shrink-0">
           {{ item.ok ? '✔' : (item.outcomeUnknown ? '?' : '✘') }}
         </span>
-        <span class="shrink-0 font-medium text-gray-700 dark:text-gray-200">
+        <span class="shrink-0 text-gray-700 font-medium dark:text-gray-200">
           {{ platformOf(String(item.accountId)) }} {{ nameOf(String(item.accountId)) }}
         </span>
         <span class="min-w-0 flex-1 break-words" :class="resultTone(item).text">

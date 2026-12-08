@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 // This repository runs its tests with Node's built-in runner.
-// eslint-disable-next-line test/no-import-node-test
 import test from 'node:test'
 
 const require = createRequire(import.meta.url)
@@ -18,24 +17,25 @@ function loadStoreModule() {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   })
   const module = { exports: {} }
-  // eslint-disable-next-line no-new-func
   new Function('require', 'module', 'exports', outputText)(id => imports[id] || require(id), module, module.exports)
   return module.exports
 }
 
-const catalogEntry = overrides => ({
-  index: 5,
-  itemId: '35002',
-  name: '有机化肥',
-  nameKnown: true,
-  price: '8500',
-  status: 2,
-  limit: '50',
-  exchanged: '0',
-  remaining: '50',
-  image: '',
-  ...overrides,
-})
+function catalogEntry(overrides) {
+  return {
+    index: 5,
+    itemId: '35002',
+    name: '有机化肥',
+    nameKnown: true,
+    price: '8500',
+    status: 2,
+    limit: '50',
+    exchanged: '0',
+    remaining: '50',
+    image: '',
+    ...overrides,
+  }
+}
 
 test('catalog entries keep the server exchangeable flag through snapshot normalization', () => {
   const { normalizeActivitySnapshot } = loadStoreModule()

@@ -53,6 +53,12 @@ const tab = ref<TabKey>('shop')
 const sellCountText = ref('')
 // 空字符串代表卖给自己铺子。
 const targetGid = ref('')
+// 手动粘贴对方的分享标识（链接/卡片文本都行），用于面板外的真人好友。
+// 与 targetGid 同组：换号时 resetShareKeyInput() 要清掉它们，
+// 所以必须声明在 onGidInput / resetShareKeyInput 之前。
+const shareKeyText = ref('')
+// 已经带上标识时默认折叠成一行状态，想换标识再点开输入框。
+const shareKeyEditing = ref(false)
 
 const busy = computed(() => props.pendingSeed || props.pendingSell || props.pendingShare || props.pendingExchange || props.pendingQuote || props.pendingCommission)
 const activity = computed(() => props.activity)
@@ -261,10 +267,6 @@ function submitSell() {
 // 点开弹窗再填数量（参考同类工具的做法：避免误触一换就是多份）。
 const exchangeTarget = ref<YishuHuanfuCatalogEntryDto | null>(null)
 const exchangeQty = ref(1)
-// 手动粘贴对方的分享标识（链接/卡片文本都行），用于面板外的真人好友。
-const shareKeyText = ref('')
-// 已经带上标识时默认折叠成一行状态，想换标识再点开输入框。
-const shareKeyEditing = ref(false)
 
 // 比价页的「手动添加铺子」：面板外的真人好友只能靠手填 gid + 标识进池。
 const addShopOpen = ref(false)
@@ -762,9 +764,15 @@ function scanAgo() {
             <img v-if="entry.image" :src="entry.image" :alt="goodsTitle(entry)">
             <span v-else class="catalog-placeholder">#{{ entry.index }}</span>
           </div>
-          <p class="catalog-name">{{ goodsTitle(entry) }}</p>
-          <p class="catalog-limit">限购 {{ entry.remaining }}/{{ entry.limit }}</p>
-          <p class="catalog-price">{{ formatPrice(entry.price) }} 福气币 / 次</p>
+          <p class="catalog-name">
+            {{ goodsTitle(entry) }}
+          </p>
+          <p class="catalog-limit">
+            限购 {{ entry.remaining }}/{{ entry.limit }}
+          </p>
+          <p class="catalog-price">
+            {{ formatPrice(entry.price) }} 福气币 / 次
+          </p>
           <button
             type="button"
             class="catalog-buy"
@@ -840,7 +848,11 @@ function scanAgo() {
         </div>
       </div>
 
-      <p v-if="friendScanNote" class="compare-note">{{ friendScanNote }}<template v-if="friendScanAt">（{{ scanAgo() }}）</template></p>
+      <p v-if="friendScanNote" class="compare-note">
+        {{ friendScanNote }}<template v-if="friendScanAt">
+          （{{ scanAgo() }}）
+        </template>
+      </p>
       <!-- 被 1034184 挡回来的铺子单列出来。**别写成「对方链接失效」**：当天标识一整天都有效，
            同一条链接换个账号照样能查能卖，这是本账号这一轮被限了。
            标识一条都没删，所以提示里只让用户「换个账号再扫」或「过十几分钟再试」，

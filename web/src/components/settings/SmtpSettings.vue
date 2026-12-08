@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-// embedded=true 时不再自带卡片外框与标题，由父级 SettingsSection 提供，
-// 避免「卡片套卡片」的双层边框与重复标题。
-withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
+// embedded=true 时不再自带卡片外框与标题，由父级 SettingsSection 提供，
+// 避免「卡片套卡片」的双层边框与重复标题。
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
 const loading = ref(false)
 const saving = ref(false)
@@ -139,7 +139,7 @@ onMounted(load)
         v-for="preset in PRESETS"
         :key="preset.host"
         type="button"
-        class="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-600 hover:border-emerald-400 hover:text-emerald-600 dark:border-gray-700 dark:text-gray-300"
+        class="border border-gray-200 rounded-md px-2.5 py-1 text-xs text-gray-600 dark:border-gray-700 hover:border-emerald-400 dark:text-gray-300 hover:text-emerald-600"
         @click="applyPreset(preset)"
       >
         {{ preset.label }}

@@ -132,7 +132,9 @@ watch(rare, () => {
 })
 onMounted(() => {
   load()
-  ticker = setInterval(() => { tick.value = Date.now() }, 30000)
+  ticker = setInterval(() => {
+    tick.value = Date.now()
+  }, 30000)
 })
 onBeforeUnmount(() => {
   if (ticker)
@@ -289,10 +291,16 @@ onBeforeUnmount(() => {
           <div class="rare-dialog__count">
             <span>购买数量</span>
             <div class="rare-stepper">
-              <button type="button" aria-label="减少数量" :disabled="count <= 1" @click="count = Math.max(1, count - 1)">−</button>
+              <button type="button" aria-label="减少数量" :disabled="count <= 1" @click="count = Math.max(1, count - 1)">
+                −
+              </button>
               <input v-model.number="count" type="number" min="1" :max="maxCount" aria-label="购买数量">
-              <button type="button" aria-label="增加数量" :disabled="count >= maxCount" @click="count = Math.min(maxCount, count + 1)">+</button>
-              <button type="button" class="rare-stepper__max" :disabled="count >= maxCount" @click="count = maxCount">最大</button>
+              <button type="button" aria-label="增加数量" :disabled="count >= maxCount" @click="count = Math.min(maxCount, count + 1)">
+                +
+              </button>
+              <button type="button" class="rare-stepper__max" :disabled="count >= maxCount" @click="count = maxCount">
+                最大
+              </button>
             </div>
           </div>
           <p class="rare-dialog__total">
@@ -466,7 +474,9 @@ onBeforeUnmount(() => {
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
   background: var(--ui-surface);
-  box-shadow: inset 0 1px 0 var(--glass-highlight), var(--ui-shadow-sm);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    var(--ui-shadow-sm);
 }
 
 .rare-card.is-unavailable {
