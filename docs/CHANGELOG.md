@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.7 | #322 | 2026-12-08 | 修复好友互动自动化与稀有商店在设置页没有入口（同步时误加进已不再挂载的组件） | — |
 | v3.50.6 | #321 | 2026-12-08 | 同步上游 li/main：补全冬至 / 小寒 / 腊八 / 大寒四个节令题库 | — |
 | v3.50.5 | #320 | 2026-12-08 | 同步上游 li/main：好友互动自动化、稀有商店看广告改友好提示、运行中掉线误判修复 | — |
 | v3.50.3 | #319 | 2026-12-06 | 同步上游 li/main：密友面板与协议、农场互动道具放置/清理、作物阶段贴图入库与分发、客户端 1.18.0.6 | — |
@@ -304,6 +305,22 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-08 · v3.50.7（#322） · 修复好友互动自动化与稀有商店在设置页没有入口（同步时误加进已不再挂载的组件）
+
+v3.50.2 与 v3.50.5 两次同步都把新分区加进了 `web/src/components/settings/AutomationSettingsForm.vue`，但那个组件本地自 v3.30.0（`29380ddf`）起**已经不被 `Settings.vue` 引用**，设置页实际渲染的是本地独有架构 `AccountFeatureSettings.vue`（模块卡片 + 弹窗）。结果：**后端服务、worker 定时器、配置字段、测试全部就位，前端却永远看不到入口** —— 用户「后端同步了吗」的答案是「同步了」，「入口在哪」的答案是「没有」。
+
+- **根因**：`AutomationSettingsForm.vue` 是上游单页平铺布局的产物，本地用 `AccountFeatureSettings.vue` 的「模块卡片 → 弹窗」结构替代了它（上游**完全没有**这个文件）。两次同步按「上游新增文件 / 上游改动文件」机械照搬，只核对了「文件里有没有这段」，没核对「这个文件还在不在渲染树上」。上游自己也在 `0cc4a49d` 里把 `AutomationSettingsForm` 从 `Settings.vue` 摘掉了（改由 `RanchStrategy.vue` 以 `inRanch=true` 调用），所以那两个分区在上游也是**只在牧场策略页可见、在设置页不可见**。
+- **死代码的确凿形态**：`AutomationSettingsForm.vue` 里两处 `v-if="!inRanch"`（`#auto-close-friend` 第 520 行、`#auto-rare-shop` 第 646 行），而该组件唯一调用点 `RanchStrategy.vue` 传的是 `inRanch=true` ⇒ 两个分区**永远不渲染**。这不是「样式问题」，是结构性死代码。
+- **修复方向（选定，勿改回）**：**补进仍被挂载的 `AccountFeatureSettings.vue`**，而不是复活旧组件。复活旧组件等于把本地整套设置页架构回退到上游单页版，会连带丢掉 9 分区 tab、模块卡片、`moduleInfo` 图标与摘要标签。
+- **好友互动自动化分区（`activeModule === 'friends'`，置于 `StrategyTimingPanel` 之前）**：`close_friend_auto_enabled` 开关 + `close_friend_auto_interval_minutes`（5~1440）+ `close_friend_auto_place_item` / `close_friend_auto_claim_reward` 两个行为开关 + **好友多选**（`NCheckboxGroup`，`:value="selectedFriendGids"` + `@update:value="onFriendGidsChange as any"`）+ `刷新好友列表` 按钮。
+- **好友列表拉取必须用账号 store 的当前账号**：`effectiveAccountId = computed(() => String(currentAccountId.value || props.currentAccountId || ''))`，`onMounted` 与 `watch(effectiveAccountId)` 各触发一次 `reloadFriends()`（仅当 `close_friend_auto_enabled` 为真）。失败 / 空列表 / 未选账号三种情况分别给明确文案，不静默。**不做 `connected` 前置判断** —— 这正是上游「按钮点了从不发请求」的成因（组件首行判空后直接 `return`）。
+- **稀有商店分区（`activeModule === 'merchant'`，置于神秘商人推送 section 之后）**：`rare_shop_auto_refresh` 开关 + `rare_shop_execute_time`（`BaseSelect`，选项为「不限时段（轮询到就执行）」+ 每 30 分钟一档的 `HH:MM`，共 49 档）+ `rare_shop_stagger_minutes`（0~59）+ `rare_shop_only_missing_illustrated` + `rare_shop_purchase_notify` + `rare_shop_allow_gold` / `rare_shop_allow_diamond`。
+- **`rareExecuteTimeOptions` 用 `computed` 而非常量**：时段选项依赖「当前小时」的语义（`0..23` 时 × `00/30` 分），保留为 `computed` 便于后续接服务端下发的时间档；当前实现是固定全集（`for (let minutes = 0; minutes < 24 * 60; minutes += 30)`），不随当前时间收窄 —— 收窄会让「已保存但当前不在档内」的值在下拉里消失、一保存就被归一化成空。
+- **naive-ui `NCheckboxGroup` 的两个必踩坑**：① 用 `:value` + `@update:value`，**不是** `v-model:value`（后者在 `NCheckboxGroup` 上不生效）；② 回调值类型是 `(string | number)[]`，不能声明成 `string[]` —— `vue-tsc` 会报 `(value: string[]) => void` 不能赋给 `MaybeArray<(value: (string|number)[], meta) => void>`。处理：签名写 `onFriendGidsChange(value: Array<string | number>)`，内部 `.map(item => String(item))`，模板回调加 `as any` 收口。
+- **`@click="reloadFriends()"` 不能写 `@click="reloadFriends"`**：`reloadFriends(forceSync?: boolean)` 直接作事件处理器时，`MouseEvent` 会被当成 `forceSync` 传进去，`vue-tsc` 报 `(forceSync?: boolean) => Promise<void>` 不能赋给 `(event: MouseEvent) => any`。显式调用即消除。
+- **验证**：`npx vue-tsc -b` 通过；`npx eslint src/components/settings/AccountFeatureSettings.vue --max-warnings=0` 0 problems；前端 `node --test tests/*.test.mjs` **423 项全绿**；`npx vite build` 通过（33.77s）+ `copy-plant-images` 恢复 1744 张；构建产物里 `RanchStrategy-*.js` 与 `Settings-*.js` 两个 chunk 都能 grep 到「好友互动自动化」「每日自动刷新并购买」「运行间隔（分钟）」「错峰（分钟，0~59）」各 1 次；重跑 `web/dist` 后本地实例（3007）返回的 `index.html` 引用新 hash 的 `assets/index-*.js`。
+- **两个实例并行验证**：本地 PID 20352 监听 3007（`core/data`），上游 worktree PID 5196 监听 3107（`_li-test-data`），互不影响。
 
 ### 2026-12-08 · v3.50.6（#321） · 同步上游 li/main：补全冬至 / 小寒 / 腊八 / 大寒四个节令题库
 

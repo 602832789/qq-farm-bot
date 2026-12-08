@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { FertilizerTimeUnit } from '@/utils/fertilizer-time'
-import { computed, ref } from 'vue'
+import { NCheckbox, NCheckboxGroup } from 'naive-ui/es/checkbox'
+import { storeToRefs } from 'pinia'
+import { computed, onMounted, ref, watch } from 'vue'
 import MilkTeaActivityPanel from '@/components/settings/MilkTeaActivityPanel.vue'
 import StrategySettingsPanel from '@/components/settings/StrategySettingsPanel.vue'
 import StrategyTimingPanel from '@/components/settings/StrategyTimingPanel.vue'
@@ -11,6 +13,8 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import HourInput from '@/components/ui/HourInput.vue'
 import { MILK_TEA_ACTIVITY_WINDOW, MILK_TEA_AUTOMATION_OPTIONS, SHARE_REWARD_ACTIVITY_WINDOW } from '@/constants/activity-windows'
+import { useAccountStore } from '@/stores/account'
+import { useFriendStore } from '@/stores/friend'
 import { FERTILIZER_TIME_UNITS, fertilizerTimeSeconds, fertilizerTimeValue } from '@/utils/fertilizer-time'
 import {
   RANCH_AUTOMATION_LIMITS,
@@ -55,6 +59,70 @@ const emit = defineEmits<{
 const strategy = defineModel<any>('strategy', { required: true })
 const automation = defineModel<any>('automation', { required: true })
 const activeModule = ref<ModuleKey | null>(null)
+
+// ---- 好友互动自动化：好友列表拉取 + 选定 GID 回写 ----
+// 与 AutomationSettingsForm 同一套逻辑：优先用账号 store 的当前账号，
+// props.currentAccountId 只在 store 尚未就绪时兜底，避免「id 不匹配 ⇒ 静默 return」。
+const accountStore = useAccountStore()
+const friendStore = useFriendStore()
+const { currentAccountId } = storeToRefs(accountStore)
+const effectiveAccountId = computed(() => String(currentAccountId.value || props.currentAccountId || ''))
+const friendsLoading = ref(false)
+const friendsError = ref('')
+const friendChoices = computed(() => (friendStore.friends || []).map((friend: any) => ({
+  label: `${friend.name || `GID:${friend.gid}`}（${friend.gid}）`,
+  value: String(friend.gid),
+})))
+const selectedFriendGids = computed<string[]>(() => {
+  const list = automation.value?.automation?.close_friend_auto_gids
+  return Array.isArray(list) ? list.map((item: any) => String(item)) : []
+})
+function onFriendGidsChange(value: Array<string | number>) {
+  automation.value.automation.close_friend_auto_gids = value.map(item => String(item))
+}
+async function reloadFriends(forceSync = false): Promise<void> {
+  const accountId = effectiveAccountId.value
+  if (!accountId) {
+    friendsError.value = '请先在左上角选择账号'
+    return
+  }
+  friendsLoading.value = true
+  friendsError.value = ''
+  try {
+    await friendStore.fetchFriends(accountId, forceSync)
+    // fetchFriends 内部吞掉异常、只写状态，这里回读一次给用户明确结果。
+    if (friendStore.friendsListState === 'error')
+      friendsError.value = friendStore.friendsError || '读取好友列表失败'
+    else if (!friendStore.friends.length)
+      friendsError.value = '好友列表为空，确认该账号已登录后再刷新'
+  }
+  catch (error: any) {
+    friendsError.value = error?.message || '读取好友列表失败'
+  }
+  finally {
+    friendsLoading.value = false
+  }
+}
+onMounted(() => {
+  if (automation.value?.automation?.close_friend_auto_enabled)
+    void reloadFriends()
+})
+watch(effectiveAccountId, () => {
+  if (automation.value?.automation?.close_friend_auto_enabled)
+    void reloadFriends()
+})
+
+// 稀有商店执行时段：每 30 分钟一档，留空表示随轮询立即执行。
+const rareExecuteTimeOptions = computed(() => {
+  const options: Array<{ label: string, value: string }> = [
+    { label: '不限时段（轮询到就执行）', value: '' },
+  ]
+  for (let minutes = 0; minutes < 24 * 60; minutes += 30) {
+    const label = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+    options.push({ label, value: label })
+  }
+  return options
+})
 const mutationTestActive = ref(false)
 const editSnapshot = ref<{ strategy: any, automation: any } | null>(null)
 // 活动结束后就不再展示它的自动化开关：留一个怎么点都不会生效的开关只会误导。
@@ -653,6 +721,61 @@ function cancel() {
                 </div>
               </section>
 
+              <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
+                <div class="flex items-start justify-between gap-3">
+                  <div>
+                    <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
+                      好友互动自动化
+                    </div>
+                    <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      对选定好友放自有农场级互动道具，领取密友互动奖励与等级提升奖励；目标好友从好友列表多选，普通好友即可。
+                    </div>
+                  </div>
+                  <BaseSwitch v-model="automation.automation.close_friend_auto_enabled" label="开启" />
+                </div>
+                <div v-if="automation.automation.close_friend_auto_enabled" class="pt-1 space-y-3">
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseInput
+                      v-model.number="automation.automation.close_friend_auto_interval_minutes"
+                      label="运行间隔（分钟）"
+                      type="number"
+                      min="5"
+                      max="1440"
+                    />
+                  </div>
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseSwitch v-model="automation.automation.close_friend_auto_place_item" label="自动对选定好友放互动道具" />
+                    <BaseSwitch v-model="automation.automation.close_friend_auto_claim_reward" label="自动领取互动 / 等级提升奖励" />
+                  </div>
+                  <div v-if="automation.automation.close_friend_auto_place_item" class="space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-sm text-gray-700 dark:text-gray-300">选定好友</span>
+                      <BaseButton size="sm" variant="ghost" :loading="friendsLoading" @click="reloadFriends()">
+                        刷新好友列表
+                      </BaseButton>
+                    </div>
+                    <p v-if="friendsError" class="text-xs text-red-500">
+                      {{ friendsError }}
+                    </p>
+                    <p v-else-if="!friendsLoading && !friendChoices.length" class="text-xs text-gray-500 dark:text-gray-400">
+                      暂无好友数据，请先让该账号登录游戏后点「刷新好友列表」。
+                    </p>
+                    <div v-else class="max-h-64 overflow-y-auto">
+                      <NCheckboxGroup :value="selectedFriendGids" @update:value="onFriendGidsChange as any">
+                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                          <NCheckbox
+                            v-for="option in friendChoices"
+                            :key="option.value"
+                            :value="option.value"
+                            :label="option.label"
+                          />
+                        </div>
+                      </NCheckboxGroup>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
               <section class="border border-gray-100 rounded-lg p-4 dark:border-gray-700">
                 <StrategyTimingPanel v-model:settings="strategy" section="friends" />
               </section>
@@ -693,6 +816,52 @@ function cancel() {
                   </div>
                   <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                     神秘商人到货、自动购买成功都会记入顶栏「消息」，无需配置任何推送渠道。下面两个开关控制是否额外推送到外部渠道（渠道在「设置 → 下线提醒」配置）：到货提醒单独开启也会启动每 10 分钟巡查；购买通知需配合自动购买，仅在买成功后推送。
+                  </p>
+                </div>
+              </section>
+
+              <!-- 稀有商店（每周一/周五 00:00 刷新，看广告换架暂不支持） -->
+              <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
+                <div class="flex items-start justify-between gap-3">
+                  <div>
+                    <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
+                      稀有商店
+                    </div>
+                    <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      每周一、周五 00:00 刷新；看广告换架目前不支持。到点后每 30 分钟轮询一次，先买当前货架，每个自然日只做一次。
+                    </div>
+                  </div>
+                  <BaseSwitch v-model="automation.automation.rare_shop_auto_refresh" label="每日自动刷新并购买" />
+                </div>
+                <div v-if="automation.automation.rare_shop_auto_refresh" class="pt-1 space-y-3">
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseSelect
+                      v-model="automation.automation.rare_shop_execute_time"
+                      label="执行时段"
+                      :options="rareExecuteTimeOptions"
+                    />
+                    <BaseInput
+                      v-model.number="automation.automation.rare_shop_stagger_minutes"
+                      label="错峰（分钟，0~59）"
+                      type="number"
+                      min="0"
+                      max="59"
+                    />
+                  </div>
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseSwitch v-model="automation.automation.rare_shop_only_missing_illustrated" label="仅购买图鉴未解锁的种子" />
+                    <BaseSwitch
+                      v-model="automation.automation.rare_shop_purchase_notify"
+                      label="购买提醒"
+                      :disabled="!automation.automation.rare_shop_auto_refresh"
+                    />
+                  </div>
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseSwitch v-model="automation.automation.rare_shop_allow_gold" label="允许使用金币" />
+                    <BaseSwitch v-model="automation.automation.rare_shop_allow_diamond" label="允许使用钻石" />
+                  </div>
+                  <p class="text-xs text-gray-500 dark:text-gray-400">
+                    错峰会按账号固定偏移 0~N 分钟，避免多账号同分钟撞服务端。看广告刷新本身需要手机端完成，自动流程大概率失败，失败不影响后续读取。
                   </p>
                 </div>
               </section>

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 6,
-  "build": 321,
-  "version": "3.50.6",
-  "updatedAt": "2026-12-08T08:46:28.708Z",
+  "patch": 7,
+  "build": 322,
+  "version": "3.50.7",
+  "updatedAt": "2026-12-08T10:29:11.583Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.7",
+      "build": 322,
+      "date": "2026-12-08",
+      "summary": "修复好友互动自动化与稀有商店在设置页没有入口（同步时误加进已不再挂载的组件）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.6",
       "build": 321,
