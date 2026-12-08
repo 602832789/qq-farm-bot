@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 5,
-  "build": 320,
-  "version": "3.50.5",
-  "updatedAt": "2026-12-08T02:58:03.928Z",
+  "patch": 6,
+  "build": 321,
+  "version": "3.50.6",
+  "updatedAt": "2026-12-08T08:46:28.708Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.6",
+      "build": 321,
+      "date": "2026-12-08",
+      "summary": "同步上游 li/main：补全冬至 / 小寒 / 腊八 / 大寒四个节令题库",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.5",
       "build": 320,

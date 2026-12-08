@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.6 | #321 | 2026-12-08 | 同步上游 li/main：补全冬至 / 小寒 / 腊八 / 大寒四个节令题库 | — |
 | v3.50.5 | #320 | 2026-12-08 | 同步上游 li/main：好友互动自动化、稀有商店看广告改友好提示、运行中掉线误判修复 | — |
 | v3.50.3 | #319 | 2026-12-06 | 同步上游 li/main：密友面板与协议、农场互动道具放置/清理、作物阶段贴图入库与分发、客户端 1.18.0.6 | — |
 | v3.50.2 | #318 | 2026-12-05 | 同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK | — |
@@ -303,6 +304,21 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-08 · v3.50.6（#321） · 同步上游 li/main：补全冬至 / 小寒 / 腊八 / 大寒四个节令题库
+
+同步 `muyuewang/qq-farm-bot-li` 的 1 个提交（`0cc4a49d..8654e2d2`）。上游只改了 2 个文件：`core/src/activity-data/solar-calendar.json` 与 `core/dist/` 里的同份产物，净变化 +80 行，其中 `core/dist` 按本地硬规则跳过，实际入库 **+40 行**。
+
+- **节令题库补齐 406~409**：从 QQ 端 `delayRes` bundle 的 `config/SolarTerms`（uuid `4793f84e-…`，共 20 条）取官方题库，补上 **406 冬至 / 407 小寒 / 408 腊八 / 409 大寒** 的 `question` / `answer` / `answer_index` / `error_tips` / `help`，让节令自动答题能覆盖到当前日历尾部，不再「日历有窗口但答不了题」。
+  - 冬至：`A.汤圆`（`answer_index=0`）
+  - 小寒：`A.梅花`（`answer_index=0`）
+  - 腊八：`A.腊八粥`（`answer_index=0`）
+  - 大寒：`B.最后一个`（`answer_index=1`）
+  - 四条 `description` 均为 `null`（官方配置表里没有这句诗句，上游没有编造）。
+- **本地定制保留：404 小雪 / 405 大雪 的 `description` 继续留空**。这两条的 `description` 是写死的农历日期诗句（「农历 十月十四…」「农历 十月廿九…」），过期后与真实节令窗口错位、反而误导用户；本地自 v3.30.0（`29380ddf`）起就删掉了这两个字段。**上游本次在同一位置后追加新条目，正好与本地删除点相邻，三方合并必然冲突** —— 处理方式是取上游全集后重新 `pop('description')`，不是接受上游的 `description`。
+- **合并方式（可复用的判据）**：先 `git hash-object` 三方比对确认本地已分歧，再逐字段 diff 共有条目 —— 结果是 **除 `description` 外 20 条共有条目零差异，上游只新增 4 条**。这种情况用脚本 `json.load` → 删除定制字段 → `json.dumps(ensure_ascii=False, indent=2)` 写回即可，**前提是先验证序列化能无损复现本地文件**（本轮实测 `roundtrip identical: True`），否则会把整份文件的格式刷掉、diff 变成几百行。
+- **`core/dist/activity-data/solar-calendar.json` 不入库但仍需重编**：本地测试跑 `core/dist`，`npx tsc` 会复制 `activity-data/*.json`，编译后 dist 也含 406~409。这一步不做的话，`solar-calendar.test.js` 走的是旧数据。
+- **验证**：`npx tsc` 无错；`node --test tests/solar-calendar.test.js` 6 项通过；后端全量 `node --test tests/*.test.js` **1347 项全绿**（与上一版同数，本轮无新增测试文件）。上游提交说明里写的「tests/solar*.test.js 26 条」是上游自己两个文件（`solar-calendar.test.js` + `solar-calendar-auto.test.js`）的合计；本地没有 `solar-calendar-auto.ts`（节令自动化走本地 `startActivityAutomationTimer` 体系），因此只有 6 条，三方 sha 确认该测试文件本地与上游完全一致、无需同步。
 
 ### 2026-12-08 · v3.50.5（#320） · 同步上游 li/main：好友互动自动化、稀有商店看广告改友好提示、运行中掉线误判修复
 
