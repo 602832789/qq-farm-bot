@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 11,
-  "build": 327,
-  "version": "3.50.11",
-  "updatedAt": "2026-12-08T17:48:01.172Z",
+  "patch": 12,
+  "build": 328,
+  "version": "3.50.12",
+  "updatedAt": "2026-12-08T18:18:26.209Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.12",
+      "build": 328,
+      "date": "2026-12-09",
+      "summary": "全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.11",
       "build": 327,

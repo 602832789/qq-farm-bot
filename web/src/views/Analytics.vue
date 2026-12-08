@@ -268,6 +268,9 @@ onMounted(() => {
 
 watch([currentAccountId, sortKey], () => {
   loadAnalytics()
+  // 黑名单是按账号存的（后端 /api/plant-blacklist 用 x-account-id 区分）。
+  // 少了这一行，切账号后「禁止种植」列表还是上一个号的 —— 用户会以为新号也拉黑了这些种子。
+  plantBlacklistStore.fetchBlacklist()
   if (currentAccountId.value) {
     settingStore.fetchSettings(currentAccountId.value)
   }

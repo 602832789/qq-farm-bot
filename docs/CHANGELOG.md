@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.12 | #328 | 2026-12-09 | 全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号 | — |
 | v3.50.11 | #327 | 2026-12-09 | 清掉 web 侧 142 个历史 lint 错误 | — |
 | v3.50.10 | #326 | 2026-12-09 | 前后端对齐审计：设置页断链开关全部接回 | — |
 | v3.50.9 | #325 | 2026-12-08 | 以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效 | — |
@@ -309,6 +310,140 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-09 · v3.50.12（#328） · 全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号
+
+用户要求「检查所有全部的代码，检查出 BUG 自行修复它」。审了 220 个后端 ts 与 216 个前端文件，**只找到 1 个真 bug + 1 个同源隐患**，其余核心机制（并发锁、原子写、配置校验、看门狗）质量都很高。同时把上一版遗留的「上游同步文件要不要格式化」两难用配置层解掉了。
+
+## 一、审计怎么做的
+
+不是通读，是**按已知故障模式写脚本找候选，再逐个人工核实**。五个模式：
+
+| 模式 | 扫描方法 | 产出 |
+| --- | --- | --- |
+| 切账号漏重拉 | 找「`onMounted` 里有带 `x-account-id` 的请求」且「有 `watch(currentAccountId)`」的组件，对比两处的调用集合 | 2 个候选 |
+| 有账号维度但完全没 watch | 找「带 `x-account-id` 但无任何账号 watch」的组件 | 3 个候选 |
+| 响应竞态 | 找按账号存的 store，检查写回前有没有账号校验 | 1 个真隐患 |
+| 静默丢配置 | 前端 `automation.*` 字段集 vs 后端 `AutomationConfig` 字段集做双向差集 | 2 个假阳性 |
+| 并发/落盘 | 人工审 `automation-lock.ts`、`json-db.ts`、`applyConfigSnapshot`、`yishuhuanfu-auto.ts` 看门狗 | 均无问题 |
+
+## 二、真 bug：切账号后「禁止种植」列表还是上一个号的
+
+`web/src/views/Analytics.vue` 的账号监听：
+
+```js
+watch([currentAccountId, sortKey], () => {
+  loadAnalytics()
+  if (currentAccountId.value) {
+    settingStore.fetchSettings(currentAccountId.value)
+  }
+})
+```
+
+重拉了统计、重拉了设置，**唯独漏了黑名单**。而 `GET /api/plant-blacklist` 是按 `x-account-id` 区分存储的（`core/src/models/store/account-config.ts` 的 `getPlantBlacklist(accountId)`）。后果：切到 B 号后，「禁止种植」列表显示的仍是 A 号拉黑的种子 —— 用户会以为 B 号也拉黑了这些，或者以为自己刚加的种子没生效。
+
+修复就一行：
+
+```js
+watch([currentAccountId, sortKey], () => {
+  loadAnalytics()
+  // 黑名单是按账号存的（后端 /api/plant-blacklist 用 x-account-id 区分）。
+  // 少了这一行，切账号后「禁止种植」列表还是上一个号的 —— 用户会以为新号也拉黑了这些种子。
+  plantBlacklistStore.fetchBlacklist()
+  if (currentAccountId.value) {
+    settingStore.fetchSettings(currentAccountId.value)
+  }
+})
+```
+
+## 三、同源隐患：`plant-blacklist.ts` 的 7 个方法全是裸赋值
+
+光补上面那一行还不够。原 store 每个方法都长这样：
+
+```js
+async function fetchBlacklist() {
+  const res = await api.get('/api/plant-blacklist', { headers: { 'x-account-id': accountId } })
+  if (res.data.ok)
+    blacklist.value = res.data.data || []      // ← 无任何账号校验
+}
+```
+
+`addToBlacklist` / `removeFromBlacklist` / `addAllToBlacklist` / `clearBlacklist` 全是同一形状。这意味着：**A 号的慢响应回来时，会把已经切过去的 B 号列表覆盖成 A 号的**。切账号越频繁、网络越慢，越容易中。
+
+改为统一的账号校验写入口：
+
+```js
+const blacklist = ref<number[]>([])
+const loading = ref(false)
+// 最近一次发起请求的账号。切账号后旧请求的响应必须丢弃：
+// 否则 A 号的慢响应回来会把 B 号的名单覆盖成 A 号的。
+let activeAccountId = ''
+
+function applyIfCurrent(accountId: string, data: unknown) {
+  if (activeAccountId !== accountId)
+    return
+  blacklist.value = Array.isArray(data) ? data as number[] : []
+}
+```
+
+每个写操作固定三步：`activeAccountId = accountId` → 发请求 → `applyIfCurrent(accountId, res.data.data)`。`finally` 里收 `loading` 也加同样判断，否则旧请求会把新账号的加载态提前关掉。
+
+## 四、上一版的两难：上游同步文件该不该格式化
+
+`v3.50.11` 为了让 lint 清零，格式化了 `activity-center.ts`（3042 行）与 `CloseFriendPanel.vue`（1341 行）。但这两个文件来自上游 `muyuewang/qq-farm-bot-li`，格式化后下次 `git merge-file` 会在它们身上产生上百行纯排版冲突，而同步是本仓库的常态操作。
+
+当时的两个选项都不好：不格式化 → lint 永远红；格式化 → 每次同步都要手工解冲突。
+
+**第三种解法：把冲突下沉到 eslint 配置层。** 在 `web/eslint.config.js` 追加一个只针对这两个文件的覆盖块，只关掉「纯排版」规则，语义类规则继续生效：
+
+```js
+{
+  files: ['src/stores/activity-center.ts', 'src/components/CloseFriendPanel.vue'],
+  rules: {
+    'style/indent': 'off',
+    'style/brace-style': 'off',
+    'style/member-delimiter-style': 'off',
+    'style/max-statements-per-line': 'off',
+    'style/no-multi-spaces': 'off',
+    'style/no-multiple-empty-lines': 'off',
+    'style/comma-dangle': 'off',
+    'vue/singleline-html-element-content-newline': 'off',
+    'vue/max-attributes-per-line': 'off',
+    'format/prettier': 'off',
+  },
+}
+```
+
+关键是**不关语义规则**：`no-unused-vars`、`ts/no-use-before-define`、`no-dupe-keys` 这些才是真会藏 bug 的，继续生效。这样格式化带来的真修复（`normalizeQingMei` 原来写成 `function normalizeQingMei(value) {  if (!isRecord(value))` —— 函数体首行跟声明挤在一行且缩进错位）得以保留，而排版差异不再阻塞同步。
+
+## 五、反向验证
+
+新加的回归测试 `web/tests/plant-blacklist-account.test.mjs`（3 例）做了「临时删掉修复 → 测试变红 → 还原」的验证：
+
+```
+not ok 1 - 切账号时必须重新拉取黑名单，不能沿用上一个号的列表
+  error: '切账号后必须重拉黑名单'
+```
+
+三例分别钉死：① `Analytics.vue` 的 watch 里必须有 `fetchBlacklist()`；② store 里不能出现绕过 `applyIfCurrent` 的裸 `blacklist.value = res.data.data`，且每个异步写方法都要先记 `activeAccountId`；③ `clearBlacklist` 也走同一套校验（不能直接 `blacklist.value = []` 把新账号的名单抹掉）。
+
+## 六、核实为误报的（勿重复添加）
+
+- **`RunLogPanel.vue` / `Settings.vue`**：watch 里确实少了几项，但 `setRealtimeLogsEnabled` 由 `hasActiveLogFilter` 驱动、`loadSystemConfig` / `loadDevicePresets` 是全局配置，都不需要按账号重拉。
+- **`MilkTeaActivityPanel.vue`**：有 `activityGuard.isStale(token)` 守卫。
+- **`RanchBookPanel.vue`**：有 `isCurrent()` 守卫。
+- **`RanchCubPriority.vue`**：靠 `props.accountId` 驱动 watch + `AbortController` 取消。
+- **`ranch_feed_normal_stage` / `ranch_feed_organic_stage`**：审计脚本报「前端有、后端无，会被 `applyConfigSnapshot` 静默丢弃」。实际 `shared-state.ts:79` 用 `...RANCH_AUTOMATION_DEFAULTS` 展开合并，静态正则抓不到展开运算符。修正脚本后结论：**前端有、后端存不了的字段 = 0**。
+- **后端黑名单是否按账号隔离**：一度看到账号 1 与账号 3 返回同一列表，怀疑后端根本没隔离。核查 `core/data/account-configs/3.json` 后确认它**本来就有那 7 条历史数据**，账号 1 新加的 `99999` 没有串过去。隔离是正确的。
+
+## 七、验证
+
+| 项 | 结果 |
+| --- | --- |
+| `npx eslint src tests` | **0 error / 0 warning** |
+| 前端测试 | **434 全绿**（上一版基线 431 + 新增 3 例） |
+| 后端测试 | **1348 全绿** |
+| `npx vue-tsc -b` | 通过 |
 
 ### 2026-12-09 · v3.50.11（#327） · 清掉 web 侧 142 个历史 lint 错误
 
