@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 8,
-  "build": 323,
-  "version": "3.50.8",
-  "updatedAt": "2026-12-08T10:35:08.268Z",
+  "patch": 9,
+  "build": 325,
+  "version": "3.50.9",
+  "updatedAt": "2026-12-08T12:23:40.920Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.9",
+      "build": 325,
+      "date": "2026-12-08",
+      "summary": "以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.8",
       "build": 323,

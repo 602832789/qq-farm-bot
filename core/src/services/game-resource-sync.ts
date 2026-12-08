@@ -123,6 +123,8 @@ interface InternalDetectedSource extends PublicDetectedSource {
 export interface SyncSummary {
     configsUpdated: number;
     updatedConfigFiles: string[];
+    /** 因「比内置表少行」被判定为降级而跳过的表（见 diffMissingRows）。 */
+    skippedDowngrades: string[];
     addedItems: number;
     addedPlants: number;
     addedIllustrated: number;
@@ -967,6 +969,41 @@ function diffAddedRows(existingRows: any[] | null, nextRows: any[]): any[] {
     return nextRows.filter(row => !seen.has(recordRowKey(row)));
 }
 
+/**
+ * 内置表里有、待写入表里找不到的行（按稳定主键比对）。
+ *
+ * 用途：识别「更旧的客户端表」。官方 CDN 是跟着**本机客户端版本**走的，
+ * 机器上留着老版微信缓存（实测 v73）时，同步回来的 Plant 只有 274 条，
+ * 而内置 1.18.0.6 的表有 346 条——整份覆盖会把内置独有的 72 条（含红薯 1020307，
+ * 以薯换福的核心作物）直接抹掉，农场页随即认不出这些作物。
+ * 只要丢了行就不是「更新」，是降级，不能写。
+ *
+ * 主键只在有稳定标量键（id / level / goods_id / land_id / mutant_id / series_id）
+ * 时才判定：这些表换行的语义就是「删行」。没有主键的表（如按整行 JSON 去重）
+ * 无法区分「改了值」和「丢了行」，一律不拦，避免误封合法更新。
+ */
+const ROW_KEY_CANDIDATES = ['id', 'level', 'goods_id', 'land_id', 'mutant_id', 'series_id'] as const;
+
+function pickRowKeyField(rows: any[]): string | null {
+    for (const field of ROW_KEY_CANDIDATES) {
+        const usable = rows.every(row => row && typeof row === 'object'
+            && row[field] !== undefined && row[field] !== null
+            && typeof row[field] !== 'object');
+        if (usable) return field;
+    }
+    return null;
+}
+
+function diffMissingRows(builtinRows: any[] | null, nextRows: any[]): any[] {
+    if (!Array.isArray(builtinRows) || !Array.isArray(nextRows) || builtinRows.length === 0) return [];
+    const field = pickRowKeyField(builtinRows);
+    if (!field) return [];
+    // 下发结果的主键集合；对方缺这个字段时也视为不可比对
+    if (!nextRows.every(row => row && typeof row === 'object' && row[field] !== undefined && row[field] !== null)) return [];
+    const nextKeys = new Set(nextRows.map(row => String(row[field])));
+    return builtinRows.filter(row => !nextKeys.has(String(row[field])));
+}
+
 function diffChangedIds(existingRows: any[] | null, nextRows: any[]): Set<number> {
     const changed = new Set<number>();
     const prevById = new Map<number, string>();
@@ -1024,6 +1061,7 @@ async function executeSyncJob(
     const summary: SyncSummary = {
         configsUpdated: 0,
         updatedConfigFiles: [],
+        skippedDowngrades: [],
         addedItems: 0,
         addedPlants: 0,
         addedIllustrated: 0,
@@ -1117,10 +1155,17 @@ async function executeSyncJob(
 
             const sameAsBuiltin = builtinRows !== null && JSON.stringify(builtinRows) === JSON.stringify(nextRows);
             const sameAsActive = activeRows !== null && JSON.stringify(activeRows) === JSON.stringify(nextRows);
+            // 降级守卫：内置表里有、下发结果里没有的行 —— 写下去就等于删配置。
+            // 官方 CDN 跟本机客户端版本走，老缓存（v73）会把 Plant 从 346 条砍到 274 条，
+            // 红薯等 72 种作物当场消失。这里宁可保留内置表，也不接受少行的「更新」。
+            const missingRows = diffMissingRows(builtinRows, nextRows);
             if (sameAsBuiltin) {
                 if (fs.existsSync(overlayFile)) {
                     try { fs.unlinkSync(overlayFile); } catch {}
                 }
+            } else if (missingRows.length > 0) {
+                summary.skippedDowngrades.push(target.relOutput.replace(/\\/g, '/'));
+                pushJobLog(job, `已跳过 ${target.relOutput}：下发结果比内置表少 ${missingRows.length} 行，按降级处理（来源客户端可能过旧）`);
             } else if (!sameAsActive) {
                 writeFileAtomic(overlayFile, `${JSON.stringify(nextRows, null, 2)}\n`);
                 summary.configsUpdated += 1;
@@ -1498,6 +1543,7 @@ module.exports = {
     assertAllowedCdnUrl,
     parseSettingsPayload,
     validatePng,
+    diffMissingRows,
     detectLocalOfficialSources,
     getGameResourceSyncStatus,
     scanLocalGameResourceSources,

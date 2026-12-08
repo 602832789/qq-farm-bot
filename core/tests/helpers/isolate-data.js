@@ -23,21 +23,24 @@ fs.mkdirSync(tempData, { recursive: true });
 const target = require.resolve('../../dist/config/runtime-paths');
 const real = require(target);
 
-require.cache[target] = {
-    id: target,
-    filename: target,
-    loaded: true,
-    exports: {
-        ...real,
-        getDataDir: () => tempData,
-        getDataFile: (filename) => path.join(tempData, filename),
-        ensureDataDir: () => {
-            if (!fs.existsSync(tempData)) fs.mkdirSync(tempData, { recursive: true });
-            return tempData;
-        },
-        getShareFilePath: () => path.join(tempRoot, 'share.txt'),
+/**
+ * 必须**原地改写** `real` 的属性，不能给 `require.cache[target]` 换一个新 exports 对象。
+ *
+ * 原因：`runtime-paths` 自己的 `getGameConfigOverlayDir` / `getDataFile` 内部写的是
+ * `(module.exports.getDataDir || getDataDir)()`——闭包里的 `module.exports` 永远是原对象。
+ * 换掉缓存里的 exports 只影响**后来 require 它的模块**，改不到模块内部的引用，
+ * 于是覆盖层目录一直指向真实的 `core/data`（2026-12-08 实测：三个用例读到了线上同步结果）。
+ */
+Object.assign(real, {
+    getDataDir: () => tempData,
+    getDataFile: (filename) => path.join(tempData, filename),
+    ensureDataDir: () => {
+        if (!fs.existsSync(tempData)) fs.mkdirSync(tempData, { recursive: true });
+        return tempData;
     },
-};
+    getShareFilePath: () => path.join(tempRoot, 'share.txt'),
+});
+require.cache[target].exports = real;
 
 // Windows 上 rmSync 遇到仍被打开的文件会抛 EPERM/EBUSY，force 并不重试。
 process.on('exit', () => {

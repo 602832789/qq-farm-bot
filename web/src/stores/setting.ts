@@ -95,21 +95,17 @@ export interface AutomationConfig {
   qingmei_seed_claim?: boolean
   qingmei_wine_brew?: boolean
   // 以薯换福
-  /** 总开关：关掉之后整个自动任务不跑。 */
-  yishu_enabled?: boolean
+  // 开关只为对齐上游：上游只有 4 个子开关（任一为真即视为启用），没有总开关、
+  // 「定时比价」与「高价立即卖出」—— 这三项本地加过，已按「完全对齐上游」删除。
   yishu_claim_seed?: boolean
   yishu_share?: boolean
   yishu_auto_sell?: boolean
   yishu_claim_commission?: boolean
   /** 两次领取提成之间的最小间隔（小时）。 */
   yishu_commission_interval_hours?: number
-  /** 定时比较好友收购价；关掉后只卖自己铺子。 */
-  yishu_scan_enabled?: boolean
   yishu_sell_fallback_own?: boolean
   yishu_scan_friend_limit?: number
-  /** 两次比价之间的最小间隔（小时）。 */
-  yishu_scan_interval_hours?: number
-  /** 旧字段（分钟），仅兼容旧数据，界面不再展示。 */
+  /** 两次比价之间的最小间隔（分钟）。对齐上游字段。 */
   yishu_scan_interval_minutes?: number
   yishu_sell_min_count?: number
   /** 好友收购价至少要高于自家这么多才卖。 */
@@ -118,10 +114,6 @@ export interface AutomationConfig {
   yishu_sell_keep_count?: number
   /** 到点之后才开始卖薯（"HH:MM"，空串 = 不限时段） */
   yishu_sell_after_time?: string
-  /** 高价立即卖出：扫到成交价 >= 阈值时忽略出售时间闸门直接卖。 */
-  yishu_quick_sell_enabled?: boolean
-  /** 触发高价立即卖出的成交价阈值（福气币/个），默认 500。 */
-  yishu_quick_sell_price?: number
   // 好友互动 / 密友自动化
   /** 总开关；开启后只对选定好友放道具、领取密友互动与等级奖励。 */
   close_friend_auto_enabled?: boolean
@@ -331,7 +323,7 @@ export function isPushChannelConfigured(input?: Partial<OfflineChannelConfig>): 
   const token = String(input.token || '').trim()
   // 邮箱渠道没有 token：按「至少有一个合法地址」判定，和 后端 isPushChannelConfigured 对齐。
   if (channel === 'email')
-    return /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(endpoint.split(/[,，;；\s]+/)[0] || '')
+    return /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(endpoint.split(/[,，;；\s]+/)[0] || '')
   if (channel === 'webhook')
     return endpoint.length > 0
   if (channel === 'dingtalk')

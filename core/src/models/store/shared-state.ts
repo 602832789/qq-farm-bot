@@ -79,24 +79,21 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         ...RANCH_AUTOMATION_DEFAULTS,
         // 默认只做「领种子 + 分享」这两件零风险的事；自动卖薯要动别人的铺子额度，
         // 默认也开，但好友都收满时默认兜底卖给自己，避免一批蜜薯烂在背包里。
-        yishu_enabled: true,
         yishu_claim_seed: true,
         yishu_share: true,
         yishu_auto_sell: true,
         yishu_claim_commission: true,
         // 提成是累计金额，6 小时看一次足够；每 10 分钟查一次只是白花读请求。
         yishu_commission_interval_hours: 6,
-        yishu_scan_enabled: true,
         yishu_sell_fallback_own: true,
-        // 每轮比价窗口 60 家：一轮 15~25 秒（并发 2 + 批间隔 250ms），
+        // 每轮比价窗口 50 家（对齐上游）：一轮 15~25 秒（并发 2 + 批间隔 250ms），
         // 好友更多的账号由 cursor 轮换，分几次覆盖完。
-        yishu_scan_friend_limit: 60,
-        // 存量迁移标记：老版本默认 20，升级时一次性抬到 60；
+        yishu_scan_friend_limit: 50,
+        // 存量迁移标记：老版本默认 20，升级时一次性抬到 50；
         // 之后用户显式改回 20 不会再被覆盖（见 migrateYishuScanFriendLimit）。
         yishu_scan_limit_migrated: false,
-        // 比价按小时节流：一轮扫描就要遍历几十家铺子，2 小时内复用结果。
-        yishu_scan_interval_hours: 2,
-        yishu_scan_interval_minutes: 30,
+        // 比价按分钟节流（对齐上游字段）：一轮扫描就要遍历几十家铺子，2 小时内复用结果。
+        yishu_scan_interval_minutes: 120,
         yishu_sell_min_count: 1,
         // 好友只比自己高 0~1 个福气币时不值得换铺子，默认要求至少高 1。
         yishu_sell_min_gain: 1,
@@ -104,10 +101,6 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         // 默认等到 23:00 再卖：此时好友当天基本都分享过、暴击加成已经加上。
         // 留空表示不限时段（旧行为），填 "HH:MM" 就是过了这个点才卖。
         yishu_sell_after_time: '23:00',
-        // 高价立即卖出默认关：只有扫到的成交价 >= 阈值才绕过上面的出售时间闸门，
-        // 避免默认行为突然变成「白天一有高价就卖」。
-        yishu_quick_sell_enabled: false,
-        yishu_quick_sell_price: 500,
         // 好友互动 / 密友自动化默认关闭；开启后也只对用户显式选定的好友放道具。
         close_friend_auto_enabled: false,
         close_friend_auto_interval_minutes: 30,
@@ -513,13 +506,11 @@ function normalizeIntervals(intervals: Partial<IntervalConfig> | undefined): Int
  */
 const YISHU_NUMERIC_RANGES: Record<string, [number, number]> = {
     yishu_scan_friend_limit: [1, 200],
-    yishu_scan_interval_hours: [1, 48],
     yishu_scan_interval_minutes: [5, 720],
     yishu_commission_interval_hours: [1, 48],
     yishu_sell_min_count: [1, 10000],
     yishu_sell_min_gain: [0, 100000],
     yishu_sell_keep_count: [0, 100000],
-    yishu_quick_sell_price: [1, 1000000],
 };
 
 /**
@@ -597,10 +588,10 @@ function normalizeAutomationValue(key: string, value: unknown, current: any): an
 const LEGACY_YISHU_SCAN_FRIEND_LIMIT = 20;
 
 /**
- * 存量配置一次性抬升：比价窗口从 20 家改成 60 家。
+ * 存量配置一次性抬升：比价窗口从 20 家改成 50 家（对齐上游的 `AUTO_SCAN_MIN_LIMIT`）。
  *
  * 只看「配置里完全没写过标记」且值仍是老默认 20 的存档——这类账号一定是没动过这一项的。
- * 迁移完写 `yishu_scan_limit_migrated: true`，此后用户主动改成 20 也不会被悄悄改回 60。
+ * 迁移完写 `yishu_scan_limit_migrated: true`，此后用户主动改成 20 也不会被悄悄改回 50。
  */
 function migrateYishuScanFriendLimit(input: Record<string, any>): Record<string, any> {
     if (!input || typeof input !== 'object') return input;
@@ -613,9 +604,32 @@ function migrateYishuScanFriendLimit(input: Record<string, any>): Record<string,
     };
 }
 
+/**
+ * 比价间隔字段对齐：本地曾用 `yishu_scan_interval_hours`（默认 2 小时），
+ * 上游只有 `yishu_scan_interval_minutes`（默认 120 分钟）。两者表达同一件事，
+ * 但同一份配置传到另一个实例会静默错位：本地读 hours 忽略 minutes，上游反过来。
+ *
+ * 迁移规则：存档里有 hours 就按 `hours * 60` 折算进 minutes 并删掉 hours。
+ * 这样本地「2 小时」的定制在原样保留（→ 120 分钟），用户设的 3 小时也变成 180 分钟，
+ * 不会因为删字段被悄悄改回默认。折算结果再走一遍区间夹取（5 ~ 720）。
+ */
+function migrateYishuScanInterval(input: Record<string, any>): Record<string, any> {
+    if (!input || typeof input !== 'object') return input;
+    const rawHours = input.yishu_scan_interval_hours;
+    if (rawHours === undefined || rawHours === null || String(rawHours).trim() === '') return input;
+    const hours = Number.parseInt(String(rawHours), 10);
+    if (!Number.isFinite(hours)) return input;
+    const { yishu_scan_interval_hours: _dropped, ...rest } = input;
+    const range = YISHU_NUMERIC_RANGES.yishu_scan_interval_minutes;
+    return {
+        ...rest,
+        yishu_scan_interval_minutes: clampYishuNumber(hours * 60, range),
+    };
+}
+
 function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFIG): AccountConfig {
     const srcAutomation = (base && base.automation && typeof base.automation === 'object')
-        ? migrateRanchMarketAutomation(migrateYishuScanFriendLimit(base.automation))
+        ? migrateRanchMarketAutomation(migrateYishuScanInterval(migrateYishuScanFriendLimit(base.automation)))
         : {} as Partial<AutomationConfig>;
     const automation: AutomationConfig = { ...DEFAULT_ACCOUNT_CONFIG.automation };
     for (const key of Object.keys(automation) as Array<keyof AutomationConfig>) {
@@ -707,7 +721,7 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         if (src.automation.ranch_activate_shed === undefined && src.automation.ranch_upgrade === false && src.automation.ranch_buy === false) {
             (cfg.automation as any).ranch_activate_shed = false;
         }
-        for (const [k, v] of Object.entries(migrateRanchMarketAutomation(migrateYishuScanFriendLimit(src.automation)))) {
+        for (const [k, v] of Object.entries(migrateRanchMarketAutomation(migrateYishuScanInterval(migrateYishuScanFriendLimit(src.automation))))) {
             if (!ALLOWED_AUTOMATION_KEYS.has(k)) continue;
             if (isTypedAutomationKey(k)) {
                 (cfg.automation as any)[k] = normalizeYishuAutomationValue(k, v);
@@ -1075,6 +1089,7 @@ module.exports = {
     isTypedAutomationKey,
     TYPED_AUTOMATION_KEYS,
     migrateYishuScanFriendLimit,
+    migrateYishuScanInterval,
     normalizeKnownFriendGids,
     normalizeKnownFriendGidSyncCooldownSec,
     normalizeFriendsListCacheTtlSec,

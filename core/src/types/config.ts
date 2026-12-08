@@ -64,8 +64,9 @@ export interface AutomationConfig extends RanchAutomationConfig {
   skip_auto_social_cleanup: boolean;
   show_manual_fertilizer: boolean;
   // 以薯换福：领种子 / 分享 / 自动按好友收购价卖薯，数值项控制比价频率与分摊风险。
-  /** 总开关：关掉之后整轮不跑，哪怕下面的子开关还开着。 */
-  yishu_enabled: boolean;
+  // 开关只为对齐上游：上游只有这 4 个子开关（任一为真即视为启用），没有总开关、
+  // 没有「定时比价」开关、没有「高价立即卖出」—— 本地 v3.39.11 / v3.39.26 加过这三项，
+  // 已按「完全对齐上游」的决定删除，`isYishuAutomationEnabled` 也回到上游的语义。
   yishu_claim_seed: boolean;
   yishu_share: boolean;
   yishu_auto_sell: boolean;
@@ -73,20 +74,16 @@ export interface AutomationConfig extends RanchAutomationConfig {
   yishu_claim_commission: boolean;
   /** 两次领取提成之间的最小间隔（小时）：提成是累计的，不必每 10 分钟看一次。 */
   yishu_commission_interval_hours: number;
-  /** 定时比较好友收购价；关掉之后不扫好友，只卖自己铺子。 */
-  yishu_scan_enabled: boolean;
   /** 好友铺子当天都收满时，把剩下的卖给自己铺子（不浪费已收获的蜜薯）。 */
   yishu_sell_fallback_own: boolean;
   /** 每次比价扫描的好友数量上限，好友越多单轮读请求越多。 */
   yishu_scan_friend_limit: number;
   /**
-   * 一次性迁移标记：老版本默认 20，升级后存量配置抬到 60。
+   * 一次性迁移标记：老版本默认 20，升级后存量配置抬到 50。
    * 有了这个标记，用户之后显式改回 20 不会再被迁移逻辑覆盖。
    */
   yishu_scan_limit_migrated?: boolean;
-  /** 两次比价之间的最小间隔（小时），间隔内复用上一轮结果。 */
-  yishu_scan_interval_hours: number;
-  /** 旧字段（分钟），只在没有 hours 的旧配置里兼容读取，界面不再展示。 */
+  /** 两次比价之间的最小间隔（分钟），间隔内复用上一轮结果。对齐上游字段。 */
   yishu_scan_interval_minutes: number;
   /** 背包蜜薯达到这个数量才自动卖出。 */
   yishu_sell_min_count: number;
@@ -100,13 +97,6 @@ export interface AutomationConfig extends RanchAutomationConfig {
    * 卖太早好友还没暴击、价格排后面；卖太晚高价铺子的额度又可能被别人吃满。
    */
   yishu_sell_after_time: string;
-  /**
-   * 高价立即卖出：比价扫到好友铺子成交价达到阈值时，不受「出售时间」和
-   * 「至少比自家高」限制，直接卖给最高价的那家。关掉后完全按原闸门走。
-   */
-  yishu_quick_sell_enabled: boolean;
-  /** 触发立即卖出的成交价阈值（福气币/个），默认 500。 */
-  yishu_quick_sell_price: number;
 
   // ---- 好友互动 / 密友自动化 ----
   /** 总开关：默认关闭；开启后也只对用户显式选定的好友放道具。 */

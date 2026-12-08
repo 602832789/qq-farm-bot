@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.9 | #325 | 2026-12-08 | 以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效 | — |
 | v3.50.8 | #323 | 2026-12-08 | 提交后自动推送到 GitHub（钩子层机制，不靠人记） | — |
 | v3.50.7 | #322 | 2026-12-08 | 修复好友互动自动化与稀有商店在设置页没有入口（同步时误加进已不再挂载的组件） | — |
 | v3.50.6 | #321 | 2026-12-08 | 同步上游 li/main：补全冬至 / 小寒 / 腊八 / 大寒四个节令题库 | — |
@@ -306,6 +307,66 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-08 · v3.50.9（#325） · 以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效
+
+以薯换福的自动化开关此前是本地自行扩展过的（v3.39.11 加总开关、v3.39.26 加「定时比价」与「高价立即卖出」），与上游 muyuewang/qq-farm-bot-li 对不上：同一份配置在两个实例间传会静默错位。本轮按「完全对齐上游」处理；顺带查出并修掉两个更要紧的问题 —— 官方资源热同步会用旧客户端的表**整份覆盖**内置表（把红薯等 72 种作物抹掉），以及测试隔离器其实一直没生效。
+
+## 一、以薯换福：开关与间隔字段对齐上游
+
+- **删掉 3 个本地独有开关**（上游从未有过，`git log -S` 在 `li/main` 上返回空，是本地自己加的）：
+  - `yishu_enabled`（v3.39.11 加的总开关）→ 上游语义是「4 个子开关任一为真即视为启用」，`isYishuAutomationEnabled` 回到该语义；
+  - `yishu_scan_enabled`（v3.39.26 加的「定时比较好友收购价」）→ 删掉后不再有「关掉即只卖自己铺子」的分支，永远走 `rankedShops(...)`；
+  - `yishu_quick_sell_enabled` / `yishu_quick_sell_price`（扫到高价即绕过出售时间闸门）→ 出售闸门只剩「出售时间」一个，与上游一致。
+- **比价间隔字段统一到分钟**：本地原来用 `yishu_scan_interval_hours`（默认 2 小时），上游只有 `yishu_scan_interval_minutes`（默认 120）。两者表达同一件事，但同一份配置跨实例会静默错位 —— 本地读 hours 忽略 minutes，上游反过来。
+  - 面板改回「两次比价间隔（分钟）」，范围 5~720，默认 120；
+  - 加一次性迁移 `migrateYishuScanInterval`：存档里有 hours 就按 `hours * 60` 折算进 minutes 并删掉 hours 键，再走 `clampYishuNumber` 夹取。这样本地的「2 小时」定制原样保留为 120，用户设的 3 小时变 180，**不会因为删字段被悄悄改回默认**；
+  - 迁移挂在三条链路上：`cloneAccountConfig`（读存档）、`normalizeAccountConfig`（归一化）、`applyConfigSnapshot`（保存设置页）。漏一处就会「保存后值丢失」。
+- **每轮比价家数加保底 `AUTO_SCAN_MIN_LIMIT = 50`**（对齐上游）：老配置存的 20 会把候选池后半段的最优价截在窗口外，所以用 `Math.max(toInt(...), 50)`；用户调大按用户的值，上限仍是 200。默认值也从 60 改回 50。
+
+## 二、官方资源热同步：禁止「降级覆盖」
+
+这是本轮最要紧的修复，起因是跑全量测试时 9 项失败。
+
+- **现象**：`game-config-data.test.js` 报「红薯 应有生长时间」，`collections` / `farm-placement-items` / `farm-interaction-cleanup` 连片失败。
+- **根因**：`data/game-config-sync/` 覆盖层里的 `Plant.json` 只有 274 条，而内置 `core/src/gameConfig/Plant.json` 有 346 条（上游同为 346）。同步器（v3.50.0）的写盘判据只比较「是否与内置表**完全相同**」，相同就删覆盖文件、不同就整份写入 —— **从不检查「是否少了行」**。该覆盖层的来源是 `v73` 旧微信缓存，而官方 CDN 是跟着本机客户端版本走的，于是旧表整份顶掉了新表。
+- **实测损失面**（覆盖层 vs 内置表）：
+
+  | 表 | 覆盖层 | 内置 | 丢失 |
+  | --- | --- | --- | --- |
+  | ItemInfo | 793 | 1305 | 512 |
+  | Illustrated | 252 | 352 | 100 |
+  | Plant | 274 | 346 | 72 |
+  | Goods | 144 | 204 | 67 |
+  | BuffCfg | 28 | 63 | 35 |
+  | RoleLevel | 200 | 280 | 80 |
+  | LandLevelNeed | 96 | 120 | 24 |
+  | MutantEffect | 16 | 18 | 2 |
+  | MCItemInfo | 1183 | 1186 | 3 |
+
+  方向全部是「仅覆盖层有 0 条、内置独有若干条」，即纯粹降级。丢的 72 条植物里包含 **红薯 1020307** —— 正是以薯换福的核心作物，农场页会认不出它、领种子与卖薯的判断也跟着受影响。
+- **修法**：新增 `diffMissingRows(builtinRows, nextRows)`，写盘前先算「内置有、下发没有」的行；非空就判为降级，**不写覆盖层**，把表名记进 `summary.skippedDowngrades`、并在任务日志写明原因（`下发结果比内置表少 N 行，按降级处理（来源客户端可能过旧）`）。
+- **主键选择克制**：只在 `id / level / goods_id / land_id / mutant_id / series_id` 有稳定标量值时才判定。没有主键的表一律不拦 —— 拿整行 JSON 当键会把「改了值」误判成「丢了行」，反而封死合法更新。宁可放过，也不误封。
+
+## 三、测试隔离器失效（上面那 9 项失败的真正前提）
+
+- `tests/helpers/isolate-data.js` 原来用「给 `require.cache[target]` 换一个新 exports 对象」的方式改写 `getDataDir`。但 `runtime-paths` 自己的 `getGameConfigOverlayDir()` / `getDataFile()` 内部写的是 `(module.exports.getDataDir || getDataDir)()` —— **闭包里的 `module.exports` 永远是原对象**，换缓存只影响后来 require 它的模块，改不到模块内部引用。结果：覆盖层目录一直指向真实 `core/data`，三个本来「已隔离」的测试其实读的是线上同步结果。
+- 改为 `Object.assign(real, {...})` **原地改写**原对象属性，再 `require.cache[target].exports = real`。
+- `game-config-data.test.js` 原本把 `FARM_DATA_DIR` 硬指向 `core/data`，但它校验的是**内置表**本身的完整度 —— 校验对象被覆盖层换掉了。改用隔离器后必然回落内置表。
+- `collections.test.js` / `farm-placement-items.test.js` 补上 `require('./helpers/isolate-data')`（必须在任何业务模块之前）。
+- `game-config-overlay.test.js` **去掉**隔离器引用：它自己就把 `FARM_DATA_DIR` 指到独立临时目录，两套机制叠加会互相顶掉。
+
+## 四、顺手修掉两处既有 lint 错误
+
+- `Settings.vue`：`GameResourceSyncPanel` 的 import 顺序错位（v3.50.0 加面板时留下的），按 `perfectionist/sort-imports` 调整。
+- `setting.ts`：邮箱校验正则的分组改成非捕获 `(?:\.[^\s@.]+)+`，语义不变。
+
+## 验证
+
+- 后端全量 `node --test tests/*.test.js` → **1348 项全绿**（基线 1347，本轮新增降级守卫 5 例）。
+- 前端全量 `node --test tests/*.test.mjs` → **424 项全绿**（基线 423，新增反向闸门 1 例）。
+- `npx tsc` 干净；本轮改动的 3 个前端文件 `eslint --max-warnings=0` 零告警。
+- `npx vite build` 通过，1744 张阶段贴图已镜像进 `web/dist`，`index.html` 的 7 个资源引用全部存在。
 
 ### 2026-12-08 · v3.50.8（#323） · 提交后自动推送到 GitHub（钩子层机制，不靠人记）
 

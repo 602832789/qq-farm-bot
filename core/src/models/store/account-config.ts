@@ -26,6 +26,7 @@ const {
     normalizeYishuAutomationValue,
     isTypedAutomationKey,
     migrateYishuScanFriendLimit,
+    migrateYishuScanInterval,
     normalizeCapitalMode,
     ALLOWED_PLANTING_STRATEGIES,
 } = sharedState;
@@ -164,7 +165,7 @@ function applyConfigSnapshot(snapshot: Record<string, any> | undefined, options:
     const next = normalizeAccountConfig(current, sharedState.accountFallbackConfig);
 
     if (cfg.automation && typeof cfg.automation === 'object') {
-        for (const [k, v] of Object.entries(migrateRanchMarketAutomation(migrateYishuScanFriendLimit(cfg.automation)))) {
+        for (const [k, v] of Object.entries(migrateRanchMarketAutomation(migrateYishuScanInterval(migrateYishuScanFriendLimit(cfg.automation))))) {
             if ((next.automation as any)[k] === undefined) continue;
             // yishu_* 里既有数值也有 "HH:MM" 字符串，稀有商店执行时段 / 错峰与密友自动化
             // 的间隔 / GID 多选同理，都不能落进下面的 `!!v` 兜底，否则界面选的

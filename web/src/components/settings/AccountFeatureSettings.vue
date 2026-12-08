@@ -237,8 +237,11 @@ const activityKeys = computed(() => [
   'share_reward_share',
   'share_reward_daily',
   'share_reward_milestones',
-  // 以薯换福整块现在归在活动卡片里，总开关也算一项「已配置」。
-  'yishu_enabled',
+  // 以薯换福整块归在活动卡片里；对齐上游后没有总开关，用四个子开关判「已配置」。
+  'yishu_claim_seed',
+  'yishu_share',
+  'yishu_claim_commission',
+  'yishu_auto_sell',
 ])
 /** 已结束活动的开关不再出现在界面上，也不能算进「已开 N 项」。 */
 function activityKeyVisible(key: string) {
@@ -344,7 +347,9 @@ function summaryTags(key: ModuleKey) {
       mugeSettings.some(setting => automation.value.automation[setting.key]) && '牧歌初启',
       showMilkTeaActivity.value && milkTeaSettings.value.some(setting => milkTeaOptionEffective(setting) && automation.value.automation[setting.key]) && '奶茶热销中',
       shareRewardActivityEnabled.value && '快乐不独享',
-      automation.value.automation.yishu_enabled !== false && '以薯换福',
+      // 对齐上游后没有总开关：四个子开关任一开启即算「已配置」。
+      ['yishu_claim_seed', 'yishu_share', 'yishu_claim_commission', 'yishu_auto_sell']
+        .some(key => automation.value.automation[key] === true) && '以薯换福',
       activityEnabledCount.value === 0 && '未开启活动',
     ].filter(Boolean)
   }

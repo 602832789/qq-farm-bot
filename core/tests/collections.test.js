@@ -10,6 +10,7 @@
  * 所以这里不硬编码配置里的具体数值（配置会变），只锁结构性不变量。
  */
 
+require('./helpers/isolate-data');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 

@@ -1,5 +1,3 @@
-require('./helpers/isolate-data');
-
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

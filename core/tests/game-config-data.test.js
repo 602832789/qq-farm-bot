@@ -1,9 +1,14 @@
+// 这个用例校验的是**内置表**（gameConfig/*.json）本身的数据完整度。
+// 以前把 FARM_DATA_DIR 指向真实 core/data，一旦线上同步过官方资源，
+// 覆盖层（旧客户端子集，如 v73 只有 274 条 Plant）就会顶掉内置表，
+// 用例随即报「红薯 应有生长时间」——校验对象被换掉了。
+// 这里改用隔离数据目录：没有覆盖层，resolveGameConfigFile 必然回落内置表。
+require('./helpers/isolate-data');
+
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-
-process.env.FARM_DATA_DIR = path.resolve(__dirname, '..', 'data');
 
 const gameConfig = require('../dist/config/gameConfig');
 

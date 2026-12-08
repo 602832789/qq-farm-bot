@@ -277,7 +277,9 @@ test('friend price scan is throttled by the configured interval', async () => {
     // 第二轮在 30 分钟窗口内，直接复用上一轮的排序结果。
     assert.equal(harness.calls.filter(entry => entry[0] === 'scanFriends').length, 1);
     // 比价只传好友数上限，force 由自动任务自己控制。
-    assert.deepEqual(harness.calls.find(entry => entry[0] === 'scanFriends')[1], { limit: 20, force: true });
+    // ALL_ON 里配的是 20，但上游有 AUTO_SCAN_MIN_LIMIT=50 的保底：
+    // 老配置的 20 会把候选池后半段最优价截在窗口外，所以实际按 50 扫。
+    assert.deepEqual(harness.calls.find(entry => entry[0] === 'scanFriends')[1], { limit: 50, force: true });
 });
 
 test('an inactive activity window stops the whole round', async () => {
@@ -496,20 +498,6 @@ test('没配开始售卖时间时保持随时可卖', async () => {
 
 // ---------- 面板配置项（对齐 v1.0.2 的脚本配置） ----------
 
-test('总开关关掉时整轮不跑，哪怕子开关还开着', async () => {
-    const automation = { ...ALL_ON, yishu_enabled: false };
-    assert.equal(isYishuAutomationEnabled(automation), false);
-    // 没写过这个字段的旧配置按启用处理，避免升级后自动任务静默停掉。
-    assert.equal(isYishuAutomationEnabled({ yishu_share: true }), true);
-
-    const harness = createHarness({
-        snapshot: makeSnapshot({ sweetPotatoBalance: '10' }),
-        shops: [makeShop({ quota: '1000' })],
-    });
-    await harness.automation.runYishuAutomation(automation);
-    assert.equal(harness.calls.length, 0);
-});
-
 test('保留蜜薯数量先从可卖量里扣掉，再判起卖阈值', async () => {
     const harness = createHarness({
         snapshot: makeSnapshot({ sweetPotatoBalance: '10' }),
@@ -558,44 +546,17 @@ test('所有好友都达不到最小价差时本轮不卖，并说明原因', as
     assert.ok(harness.logs.some(entry => entry.message.includes('都没比自家')));
 });
 
-test('比价间隔按小时配置，窗口内复用上一轮结果', async () => {
+test('比价间隔按分钟配置，窗口内复用上一轮结果', async () => {
     const harness = createHarness({
         snapshot: makeSnapshot({ sweetPotatoBalance: '10' }),
         shops: [makeShop({ quota: '1000' })],
     });
-    const automation = { ...ALL_ON, yishu_scan_interval_hours: 2 };
+    const automation = { ...ALL_ON, yishu_scan_interval_minutes: 120 };
     await harness.automation.runYishuAutomation(automation);
     harness.setSnapshot(makeSnapshot({ sweetPotatoBalance: '10' }));
     await harness.automation.runYishuAutomation(automation);
 
     assert.equal(harness.calls.filter(entry => entry[0] === 'scanFriends').length, 1);
-});
-
-test('关闭定时比价后不扫好友，只卖自己铺子', async () => {
-    const harness = createHarness({
-        snapshot: makeSnapshot({ sweetPotatoBalance: '10' }),
-        shops: [makeShop({ gid: '2001', quota: '1000' })],
-    });
-    await harness.automation.runYishuAutomation({ ...ALL_ON, yishu_scan_enabled: false });
-
-    assert.equal(harness.calls.filter(entry => entry[0] === 'scanFriends').length, 0);
-    assert.deepEqual(harness.sells().map(entry => entry[1]), [null]);
-    assert.deepEqual(harness.sells().map(entry => entry[2]), ['10']);
-});
-
-test('关闭定时比价且不允许卖自己时本轮不卖', async () => {
-    const harness = createHarness({
-        snapshot: makeSnapshot({ sweetPotatoBalance: '10' }),
-        shops: [makeShop({ quota: '1000' })],
-    });
-    await harness.automation.runYishuAutomation({
-        ...ALL_ON,
-        yishu_scan_enabled: false,
-        yishu_sell_fallback_own: false,
-    });
-
-    assert.equal(harness.sells().length, 0);
-    assert.ok(harness.logs.some(entry => entry.message.includes('已关闭好友比价')));
 });
 
 test('提成按配置的间隔节流：首次领，间隔内不重复领', async () => {
@@ -617,106 +578,6 @@ test('提成按配置的间隔节流：首次领，间隔内不重复领', async
     assert.ok(harness.logs.some(entry => entry.message.includes('距上次领取不足 6 小时')));
 });
 
-// ---------- 高价立即卖出 ----------
-// 未到出售时间（北京 22:00），但开了高价直卖且扫到 >= 阈值的成交价，应当立即卖。
-test('未到出售时间但扫到高价时立即卖出，并忽略最小价差', async () => {
-    const harness = createHarness({
-        nowSec: BEIJING_2200_SEC,
-        snapshot: makeSnapshot({ sweetPotato: { balance: '6', balanceKnown: true } }),
-        // 自家 144，好友 520；默认 minGain=1 时 520 远高于 144+1，但这里特意把
-        // minGain 设成 1000 来证明高价直卖确实绕过了「至少比自家高」的限制。
-        shops: [
-            makeShop({ gid: '9', name: '高价', totalPrice: '520', quota: '100' }),
-        ],
-    });
-    await harness.automation.runYishuAutomation({
-        ...ALL_ON,
-        yishu_sell_after_time: '23:00',
-        yishu_sell_min_gain: 1000,
-        yishu_quick_sell_enabled: true,
-        yishu_quick_sell_price: 500,
-    });
-
-    assert.equal(harness.sells().length, 1);
-    assert.equal(harness.sells()[0][1], '9');
-    assert.ok(harness.logs.some(entry => entry.message.includes('触发高价立即卖出')));
-    const summary = harness.logs.find(entry => entry.message === '以薯换福自动本轮开始');
-    assert.equal(summary.meta.sellGateOpen, false);
-    assert.equal(summary.meta.quickSellEnabled, true);
-    assert.equal(summary.meta.quickSellPrice, 500);
-});
-
-test('开了高价直卖但扫到的价格未达阈值时，仍按出售时间闸门跳过', async () => {
-    const harness = createHarness({
-        nowSec: BEIJING_2200_SEC,
-        snapshot: makeSnapshot({ sweetPotato: { balance: '6', balanceKnown: true } }),
-        shops: [makeShop({ totalPrice: '320', quota: '100' })],
-    });
-    await harness.automation.runYishuAutomation({
-        ...ALL_ON,
-        yishu_sell_after_time: '23:00',
-        yishu_quick_sell_enabled: true,
-        yishu_quick_sell_price: 500,
-    });
-
-    assert.equal(harness.sells().length, 0);
-    assert.ok(harness.logs.some(entry => entry.message.includes('还没到开始售卖时间 23:00')));
-});
-
-test('高价直卖阈值可配置：门槛较低时按新阈值触发', async () => {
-    const harness = createHarness({
-        nowSec: BEIJING_2200_SEC,
-        snapshot: makeSnapshot({ sweetPotato: { balance: '6', balanceKnown: true } }),
-        shops: [makeShop({ totalPrice: '380', quota: '100' })],
-    });
-    await harness.automation.runYishuAutomation({
-        ...ALL_ON,
-        yishu_sell_after_time: '23:00',
-        yishu_quick_sell_enabled: true,
-        yishu_quick_sell_price: 350,
-    });
-
-    assert.equal(harness.sells().length, 1);
-    assert.ok(harness.logs.some(entry => entry.message.includes('扫到好友铺子最高成交价 380 >= 350')));
-});
-
-test('只开卖薯+高价直卖且未到点时也会读状态并扫价（不提前短路）', async () => {
-    const harness = createHarness({
-        nowSec: BEIJING_2200_SEC,
-        snapshot: makeSnapshot({ sweetPotato: { balance: '6', balanceKnown: true } }),
-        shops: [makeShop({ totalPrice: '700', quota: '100' })],
-    });
-    await harness.automation.runYishuAutomation({
-        yishu_auto_sell: true,
-        yishu_sell_after_time: '23:00',
-        yishu_quick_sell_enabled: true,
-        yishu_quick_sell_price: 500,
-    });
-
-    assert.equal(harness.calls.filter(entry => entry[0] === 'getActivity').length, 1);
-    assert.equal(harness.calls.filter(entry => entry[0] === 'scanFriends').length, 1);
-    assert.equal(harness.sells().length, 1);
-});
-
-test('默认不enable高价直卖时行为不变（未到点仍不扫不卖）', async () => {
-    const harness = createHarness({
-        nowSec: BEIJING_2200_SEC,
-        snapshot: makeSnapshot({ sweetPotato: { balance: '6', balanceKnown: true } }),
-        shops: [makeShop({ totalPrice: '9999', quota: '100' })],
-    });
-    await harness.automation.runYishuAutomation({
-        ...ALL_ON,
-        yishu_sell_after_time: '23:00',
-    });
-
-    // ALL_ON 里领种子/分享/提成也开着，所以会读状态，但卖薯被闸门挡住。
-    assert.equal(harness.sells().length, 0);
-    assert.equal(harness.calls.filter(entry => entry[0] === 'scanFriends').length, 0);
-});
-
-// 2026-11-28 起，比价池本身只包含「自家 + 当天分享过的账号」，
-// 自动任务不再需要按 share_key 二次过滤：缺标识的铺子连 price 都查不到，进不了 shops。
-// 真遇到标识正好被删（文件清掉 / 跨日）时，卖薯会抛 YSHF_SHARE_KEY_MISSING 被跳过。
 test('比价池里最高价直接成交，不再二次筛标识', async () => {
     const harness = createHarness({
         snapshot: makeSnapshot({ sweetPotatoBalance: '30' }),

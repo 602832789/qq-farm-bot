@@ -45,15 +45,18 @@ const YISHU_SKIP_SHOP_CODES = new Set([
     'YSHF_SHOP_LOOKUP_BLOCKED',
 ]);
 
-const DEFAULT_FRIEND_LIMIT = 60;
-const DEFAULT_SCAN_INTERVAL_MINUTES = 30;
-const DEFAULT_SCAN_INTERVAL_HOURS = 2;
+const DEFAULT_FRIEND_LIMIT = 50;
+/**
+ * 每轮比价至少扫这么多家（对齐上游 `AUTO_SCAN_MIN_LIMIT`）。
+ * 老配置里存的 20 会把候选池后半段的最优价截在窗口外，所以用 `Math.max` 抬到 50；
+ * 用户调大则按用户的值，上限仍是 200。
+ */
+const AUTO_SCAN_MIN_LIMIT = 50;
+const DEFAULT_SCAN_INTERVAL_MINUTES = 120;
 const DEFAULT_COMMISSION_INTERVAL_HOURS = 6;
 const DEFAULT_SELL_MIN_GAIN = 1;
 const DEFAULT_SELL_KEEP_COUNT = 0;
 const DEFAULT_SELL_MIN_COUNT = 1;
-/** 高价立即卖出的默认成交价阈值（福气币/个）。 */
-const DEFAULT_QUICK_SELL_PRICE = 500;
 /** 自动任务沿用旧余额的上限：与 activity-center 的 AUTO_BALANCE_STALE_MAX_MS 对齐。 */
 const YISHU_BALANCE_STALE_MAX_MS = 60 * 60 * 1000;
 
@@ -85,28 +88,29 @@ function formatMinutesOfDay(minutes: number): string {
 }
 
 /**
- * 总开关优先：`yishu_enabled === false` 时整轮不跑，哪怕子开关还是开着的旧配置。
- * 没写过这个字段的旧账号按「启用」处理——否则升级一次，所有账号的自动任务会静默停掉。
+ * 是否启用：与上游一致 —— 四个子开关任一为真即视为启用，没有总开关。
+ * 本地 v3.39.11 加过 `yishu_enabled` 总开关（关掉整轮不跑），v3.39.26 加过
+ * `yishu_quick_sell_enabled`，v3.39.11 还加过 `yishu_scan_enabled`；
+ * 按「完全对齐上游」的决定三者已删除，这里回到上游语义。
  */
 function isYishuAutomationEnabled(automation: any = {}): boolean {
     if (!automation || typeof automation !== 'object') return false;
-    if (automation.yishu_enabled === false) return false;
     return YISHU_AUTOMATION_KEYS.some(key => automation[key] === true);
 }
 
 /**
- * 比价间隔统一折算成分钟给 scanCache 用。
- * 优先读小时项（界面上的「比价间隔（小时）」），没有小时项的旧配置按分钟项走，
- * 保证升级后不会因为少一个字段把间隔算成 0（每轮全量扫好友）。
+ * 比价间隔折算成分钟给 scanCache 用。
+ *
+ * 对齐上游后只剩 `yishu_scan_interval_minutes` 一个字段；存量配置里的
+ * `yishu_scan_interval_hours` 由 `shared-state.migrateYishuScanInterval`
+ * 在读存档时折算并删除，所以这里不必再兼容 hours —— 真留了也读不到。
+ * 兜底用默认 120 分钟，避免少字段把间隔算成 0（每轮全量扫好友）。
  */
 function resolveScanIntervalMinutes(automation: any = {}): number {
-    const hours = automation?.yishu_scan_interval_hours;
-    if (hours !== undefined && hours !== null && String(hours).trim() !== '')
-        return toInt(hours, DEFAULT_SCAN_INTERVAL_HOURS, 1, 48) * 60;
-    const legacyMinutes = automation?.yishu_scan_interval_minutes;
-    if (legacyMinutes !== undefined && legacyMinutes !== null && String(legacyMinutes).trim() !== '')
-        return toInt(legacyMinutes, DEFAULT_SCAN_INTERVAL_MINUTES, 5, 720);
-    return DEFAULT_SCAN_INTERVAL_HOURS * 60;
+    const minutes = automation?.yishu_scan_interval_minutes;
+    if (minutes !== undefined && minutes !== null && String(minutes).trim() !== '')
+        return toInt(minutes, DEFAULT_SCAN_INTERVAL_MINUTES, 5, 720);
+    return DEFAULT_SCAN_INTERVAL_MINUTES;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -198,15 +202,12 @@ function createYishuAutomation(deps: {
     async function sellSweetPotatoes(snapshot: any, options: {
         friendLimit: number;
         scanIntervalMinutes: number;
-        scanEnabled: boolean;
         sellMinCount: number;
         keepCount: number;
         minGain: number;
         fallbackOwn: boolean;
         sellGateOpen: boolean;
         sellGateSkipText: string;
-        quickSellEnabled: boolean;
-        quickSellPrice: number;
     }): Promise<void> {
         const bag = readSweetPotatoCount(snapshot);
         if (!bag.known) {
@@ -237,32 +238,16 @@ function createYishuAutomation(deps: {
             return;
         }
 
+        // 与上游一致：始终扫好友比价，没有「关闭定时比价」开关。
+        // 想只卖自己铺子就把 `yishu_scan_friend_limit` 留着不管，靠 `yishu_sell_fallback_own`
+        // 决定好友铺子收满后是否兜底卖自家 —— 这是上游的行为，别再加回开关。
         let shops: any[];
-        if (!options.scanEnabled) {
-            // 关掉「定时比较好友收购价」之后手上没有好友报价，只能卖自己的铺子；
-            // 而自家铺子不限额度（服务端不会回 quota 限制），所以用 unlimited 标记跳过额度判断。
-            if (!options.fallbackOwn) {
-                skip('sell', '已关闭好友比价、也没开启卖给自己铺子，这一轮不卖');
-                return;
-            }
-            shops = [{
-                gid: null,
-                own: true,
-                name: '我的铺子',
-                unlimited: true,
-                totalPrice: String(snapshot?.shop?.estimatedPrice || snapshot?.shop?.price || '0'),
-                quota: null,
-                canSell: null,
-            }];
+        try {
+            shops = await rankedShops(options.friendLimit, options.scanIntervalMinutes);
         }
-        else {
-            try {
-                shops = await rankedShops(options.friendLimit, options.scanIntervalMinutes);
-            }
-            catch (e: any) {
-                failed('scan', `好友铺子比价失败: ${e?.message || e}`);
-                return;
-            }
+        catch (e: any) {
+            failed('scan', `好友铺子比价失败: ${e?.message || e}`);
+            return;
         }
 
         // 自家价作为基准：优先用本轮扫到的自家铺子报价，没有就用快照里的今日成交价。
@@ -272,23 +257,10 @@ function createYishuAutomation(deps: {
         if (/^\d+$/.test(ownPriceText)) ownPrice = BigInt(ownPriceText);
         const minGain = BigInt(Math.max(0, options.minGain));
 
-        // 高价立即卖出：扫到任意好友铺子的成交价 >= 阈值时，无视「出售时间」闸门和
-        // 「至少比自家高 N 个」的价差限制，按成交价降序直接卖。没有扫到高价就维持
-        // 原来的时间闸门 + minGain 逻辑，不改变默认行为。
-        const quickSellThreshold = BigInt(Math.max(1, options.quickSellPrice));
-        const bestFriendPrice = shops.reduce((best: bigint, shop: any) => {
-            if (shop.own) return best;
-            const price = /^\d+$/.test(String(shop.totalPrice ?? '')) ? BigInt(shop.totalPrice) : 0n;
-            return price > best ? price : best;
-        }, 0n);
-        const quickSellHit = options.quickSellEnabled && bestFriendPrice >= quickSellThreshold;
-
-        if (!options.sellGateOpen && !quickSellHit) {
+        // 与上游一致：只有「出售时间」一个闸门，没有「扫到高价立即卖出」的旁路。
+        if (!options.sellGateOpen) {
             skip('sell', options.sellGateSkipText);
             return;
-        }
-        if (quickSellHit) {
-            done('sell', `扫到好友铺子最高成交价 ${bestFriendPrice} >= ${quickSellThreshold}，触发高价立即卖出（忽略出售时间与最小价差）`);
         }
 
         // 比价池已经只包含「能查能卖」的铺子（自家 + 当天分享过的账号），不再按标识二次过滤。
@@ -296,11 +268,6 @@ function createYishuAutomation(deps: {
         const candidates = shops.filter((shop: any) => {
             // 自家铺子只由 fallbackOwn 决定：不存在「比自己高」的比较。
             if (shop.own) return options.fallbackOwn;
-            // 高价直卖命中时，候选只看是否达到阈值，绕过 minGain 比较。
-            if (quickSellHit) {
-                const price = /^\d+$/.test(String(shop.totalPrice ?? '')) ? BigInt(shop.totalPrice) : 0n;
-                return price >= quickSellThreshold;
-            }
             if (ownPrice !== null && minGain > 0n) {
                 const price = /^\d+$/.test(String(shop.totalPrice ?? '')) ? BigInt(shop.totalPrice) : 0n;
                 if (price < ownPrice + minGain) {
@@ -370,9 +337,7 @@ function createYishuAutomation(deps: {
     }
 
     async function runYishuAutomation(automation: any = {}): Promise<void> {
-        // 总开关关掉就整轮不跑：调度器已经拦过一次，这里再拦一次，
-        // 保证「直接调 runYishuAutomation」的路径（手动触发 / 测试）行为一致。
-        if (automation.yishu_enabled === false) return;
+        // 与上游一致：没有总开关，四个子开关全关才整轮不跑。
         const claimSeedEnabled = automation.yishu_claim_seed === true;
         const shareEnabled = automation.yishu_share === true;
         const commissionEnabled = automation.yishu_claim_commission === true;
@@ -385,13 +350,9 @@ function createYishuAutomation(deps: {
         const sellGateOpen = sellAfterMinutes === null
             || currentMinutesOfDay(getServerTimeSec()) >= sellAfterMinutes;
         const sellGateSkipText = `还没到开始售卖时间 ${sellAfterLabel}，到点后每轮都会卖`;
-        // 高价立即卖出：开了之后即使没到出售时间，也要读状态并扫好友铺子，
-        // 只有扫到成交价 >= 阈值才卖，否则仍按时间闸门跳过。
-        const quickSellEnabled = automation.yishu_quick_sell_enabled === true;
-        const quickSellPrice = toInt(automation.yishu_quick_sell_price, DEFAULT_QUICK_SELL_PRICE, 1, 1000000);
 
-        // 只开了卖薯、又还没到点、又没开高价直卖：连活动状态都不用读，直接按天记一行跳过。
-        if (sellEnabled && !sellGateOpen && !quickSellEnabled && !claimSeedEnabled && !shareEnabled && !commissionEnabled) {
+        // 只开了卖薯、又还没到点：连活动状态都不用读，直接按天记一行跳过。
+        if (sellEnabled && !sellGateOpen && !claimSeedEnabled && !shareEnabled && !commissionEnabled) {
             skip('sell', sellGateSkipText);
             return;
         }
@@ -436,9 +397,7 @@ function createYishuAutomation(deps: {
             // 保留量与最小价差同样是「为什么没卖」的常见原因，一并写进摘要。
             sellKeep: toInt(automation.yishu_sell_keep_count, DEFAULT_SELL_KEEP_COUNT, 0, 100000),
             sellMinGain: toInt(automation.yishu_sell_min_gain, DEFAULT_SELL_MIN_GAIN, 0, 100000),
-            quickSellEnabled,
-            quickSellPrice,
-            scanEnabled: automation.yishu_scan_enabled !== false,
+            scanIntervalMinutes: resolveScanIntervalMinutes(automation),
         });
 
         let wrote = false;
@@ -504,24 +463,20 @@ function createYishuAutomation(deps: {
             }
         }
 
-        if (sellEnabled && !sellGateOpen && !quickSellEnabled) {
+        if (sellEnabled && !sellGateOpen) {
             // 到点前不卖，其余（领种子 / 分享 / 收提成）照常，不影响当天的准备动作。
-            // 开了高价直卖时不能在这里拦：得先扫好友铺子才知道够不够阈值。
             skip('sell', sellGateSkipText);
         }
         else if (sellEnabled) {
             await sellSweetPotatoes(snapshot, {
-                friendLimit: toInt(automation.yishu_scan_friend_limit, DEFAULT_FRIEND_LIMIT, 1, 200),
+                friendLimit: Math.max(toInt(automation.yishu_scan_friend_limit, DEFAULT_FRIEND_LIMIT, 1, 200), AUTO_SCAN_MIN_LIMIT),
                 scanIntervalMinutes: resolveScanIntervalMinutes(automation),
-                scanEnabled: automation.yishu_scan_enabled !== false,
                 sellMinCount: toInt(automation.yishu_sell_min_count, DEFAULT_SELL_MIN_COUNT, 1, 10000),
                 keepCount: toInt(automation.yishu_sell_keep_count, DEFAULT_SELL_KEEP_COUNT, 0, 100000),
                 minGain: toInt(automation.yishu_sell_min_gain, DEFAULT_SELL_MIN_GAIN, 0, 100000),
                 fallbackOwn: automation.yishu_sell_fallback_own !== false,
                 sellGateOpen,
                 sellGateSkipText,
-                quickSellEnabled,
-                quickSellPrice,
             });
         }
 

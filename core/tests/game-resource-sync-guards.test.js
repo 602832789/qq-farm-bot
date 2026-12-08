@@ -87,6 +87,53 @@ test('清理临时数据目录', () => {
     assert.equal(fs.existsSync(dataDir), false);
 });
 
+// ---------- 降级守卫：旧客户端表不许覆盖内置表 ----------
+// 2026-12-08 实测：本机残留旧版微信缓存（v73），同步回来的 Plant 只有 274 条，
+// 内置 1.18.0.6 是 346 条。整份覆盖会抹掉红薯 1020307 等 72 种作物，
+// 农场页随即认不出这些作物、以薯换福的领种子/卖薯也跟着受影响。
+
+test('下发结果比内置表少行时判为降级', () => {
+    const builtin = [
+        { id: 1, name: '小麦' },
+        { id: 2, name: '红薯' },
+        { id: 3, name: '玉米' },
+    ];
+    const nextRows = [
+        { id: 1, name: '小麦' },
+        { id: 3, name: '玉米（改名）' },
+    ];
+    const missing = sync.diffMissingRows(builtin, nextRows);
+    assert.equal(missing.length, 1, '只丢了 id=2 一行');
+    assert.equal(missing[0].name, '红薯');
+});
+
+test('下发结果与内置表行集一致时不算降级（改名不算丢行）', () => {
+    const builtin = [{ id: 1, name: '小麦' }, { id: 2, name: '红薯' }];
+    const nextRows = [{ id: 1, name: '小麦·新' }, { id: 2, name: '红薯' }];
+    assert.equal(sync.diffMissingRows(builtin, nextRows).length, 0);
+});
+
+test('下发结果多出行时不算降级', () => {
+    const builtin = [{ id: 1, name: '小麦' }];
+    const nextRows = [{ id: 1, name: '小麦' }, { id: 9, name: '新作物' }];
+    assert.equal(sync.diffMissingRows(builtin, nextRows).length, 0);
+});
+
+test('没有稳定主键的表不参与降级判定，避免把改值误判成丢行', () => {
+    // RoleLevel 是 {level, exp}：level 稳定，能判；这里测的是真正没主键的形状
+    const builtin = [{ name: '无主键甲', value: 1 }, { name: '无主键乙', value: 2 }];
+    const nextRows = [{ name: '无主键甲', value: 99 }];
+    assert.deepEqual(sync.diffMissingRows(builtin, nextRows), [], '无主键时一律不拦，宁可放过也不误封');
+});
+
+test('level 作主键的表同样受保护（RoleLevel 少了等级会被拦下）', () => {
+    const builtin = [{ level: 1, exp: 0 }, { level: 2, exp: 100 }, { level: 3, exp: 300 }];
+    const nextRows = [{ level: 1, exp: 0 }, { level: 2, exp: 100 }];
+    const missing = sync.diffMissingRows(builtin, nextRows);
+    assert.equal(missing.length, 1);
+    assert.equal(missing[0].level, 3);
+});
+
 test('点开头的内部文件不计入配置份数', async () => {
     const overlayDir = runtimePaths.getGameConfigOverlayDir();
     fs.mkdirSync(overlayDir, { recursive: true });
