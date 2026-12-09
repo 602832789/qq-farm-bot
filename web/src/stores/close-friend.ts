@@ -293,6 +293,21 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
     return mutate('/api/close-friend/interactions/viewed', { page })
   }
 
+  /**
+   * 把收到的密友申请标记已读（抓包 f1 = packed gid 列表）。
+   * 后端 `/api/close-friend/applications/viewed` 一直有注册，但前端从来没调过，
+   * 面板上「N 条未读」会一直累积不清零。传空数组时后端直接抛「需要至少一个 GID」，
+   * 所以这里先自己挡掉。
+   */
+  function markApplicationsViewed(gids: Array<string | number>) {
+    const list = (Array.isArray(gids) ? gids : [])
+      .map(gid => String(gid ?? '').trim())
+      .filter(gid => /^[1-9]\d*$/.test(gid))
+    if (list.length === 0)
+      return Promise.resolve()
+    return mutate('/api/close-friend/applications/viewed', { gids: list })
+  }
+
   return {
     overview,
     options,
@@ -308,5 +323,6 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
     setRemark,
     claimReward,
     markInteractionsViewed,
+    markApplicationsViewed,
   }
 })

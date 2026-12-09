@@ -11,6 +11,7 @@ import { NSpin } from 'naive-ui/es/spin'
 import { NTab } from 'naive-ui/es/tabs'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { getApiErrorMessage } from '@/api'
 import CareerHarvestSteal from '@/components/CareerHarvestSteal.vue'
 import CloseFriendPanel from '@/components/CloseFriendPanel.vue'
@@ -217,6 +218,7 @@ const selectedInteractionLandIds = ref<Record<string, string[]>>({})
 const lastInteractionResults = ref<Record<string, FriendInteractionResultDto[]>>({})
 const currentPage = ref(1)
 const pageSize = 25
+const route = useRoute()
 
 const selectedInteractionItem = computed<FriendInteractionItemDto | null>(() => {
   return interactionItems.value.find(item => String(item.itemId) === selectedInteractionItemId.value) || null
@@ -535,6 +537,14 @@ watch(friendDataLoadScope, (scope) => {
 }, { immediate: true })
 
 watch(interactionItems, (items) => {
+  // 天气活动页的「青蛙使坏瓶 / 乌云使坏瓶 / 霹雳引雷瓶」按钮会把道具 id 带在
+  // `?interactionItem=5006` 上跳过来。以前这里完全不读这个参数，跳转后还是空选择，
+  // 用户得自己在「特殊互动道具」里再点一次。这里优先按 URL 预选，背包里没有才退回空。
+  const requestedItemId = String(route.query.interactionItem || '').trim()
+  if (requestedItemId && items.some(item => String(item.itemId) === requestedItemId)) {
+    selectedInteractionItemId.value = requestedItemId
+    return
+  }
   if (!items.some(item => String(item.itemId) === selectedInteractionItemId.value))
     selectedInteractionItemId.value = ''
 }, { immediate: true })

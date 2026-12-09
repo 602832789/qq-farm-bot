@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.16 | #331 | 2026-12-09 | 前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选 | — |
 | v3.50.15 | #330 | 2026-12-09 | 全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断 | — |
 | v3.50.13 | #329 | 2026-12-09 | 修复土地详情页场景视图不显示蓝晶土地 | — |
 | v3.50.12 | #328 | 2026-12-09 | 全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号 | — |
@@ -312,6 +313,120 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-09 · v3.50.16（#331） · 前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选
+
+上一轮（v3.50.10）只把「设置页那几个断链开关」接回去，是抽查。这一轮按用户要求做**整体**对齐审计，分五层逐层对账：路由 → 请求体字段 → 响应 DTO → 枚举取值 → UI 入口可达性。审计脚本写了 6 轮才敢下结论（每一轮都是修掉一类提取缺陷后重跑），最后把脚本删掉、只留守护测试。
+
+## 一、审计口径与为什么前五轮结论都不可信
+
+路由层用脚本对账：前端扫 `web/src` 里所有 `/api/` 字面量，后端扫 `core/src/controllers/admin` 里所有注册点，双向差集。前五轮跑出来的「断链」全是脚本自己的锅，逐条修掉才算数：
+
+| 轮次 | 症状 | 根因 |
+| --- | --- | --- |
+| 1 | 后端少抓 30+ 条 GET | `activity-center/*.ts` 用 `mountGet(route, 'providerMethod')` 辅助注册，只扫 `app.get()` 抓不到 |
+| 2 | 前端路径被截断成 `/api/activities/autumn/:x${action` | 模板字符串嵌套反引号 `${cond ? \`/${v}\` : ''}`，按引号配对会提前闭合 |
+| 3 | 8 条假「前端断链」 | 注释里的路径（`// 老版 /api/shop/mystery/history：…`）被当成真实调用 |
+| 4 | 路径里混进中文 | `/api/activity-center/<activity>），` 这类注释文字没被当终止符 |
+| 5 | `/api/accounts/start` 反向污染 | 「剥段」式变体展开过度，改用双向通配逐段比较 |
+| 6 | activity-center 20+ 动作全报未调用 | `mutate(key, '/solar-terms/1/claim', …)` 只写相对路径，前缀在函数体里拼 |
+
+第 6 轮之后 **B 列表（前端调了后端不存在的路由）= 0 条**，这才是可信结论：不存在断链。
+
+## 二、A 列表 17 条逐条定性
+
+后端有路由、前端没调，分四类：
+
+- **旧版兼容别名（无需接）**：`/api/account/remark`（前端走 `/api/accounts`）、`/api/settings/default-plan` 全套 4 条（注释明写「老版本账号管理页的设为/应用默认方案」）、`/api/auto-friend/pool` GET（前端走 `/api/friends/pool`）。
+- **功能等价 / 运维用途**：`/api/system-update/pull`（被 `apply` 的 `pullFirst` 覆盖）、`/api/system/plant-images/{status,ensure}`（启动自检）、`/api/debug/proto`（调试工具）、`/api/dog/skill-gifts`（前端用 `/claim` 子路由）。
+- **自动化在用，不需 UI**：charity / qingmei / qixi / yishuhuanfu 的 claim 类动作，`worker.ts` + `data-provider.ts` 已调用。
+- **天气 6 个动作：不是缺口**。这条我一开始判成缺口，读完 `core/src/services/activity-center.ts:598` 推翻：
+
+```ts
+buyWeatherBottle: weatherActivityService.exchangeWeatherCollectorBottle,
+collectWeatherBottle: weatherActivityService.useWeatherCollectorBottle,
+lightWeatherResearch: weatherActivityService.advanceWeatherResearch,
+summonWeatherRain: weatherActivityService.useWeatherSummonBottle,
+exchangeWeatherCollectorBottle: weatherActivityService.exchangeWeatherCollectorBottle,
+useWeatherCollectorBottle: weatherActivityService.useWeatherCollectorBottle,
+```
+
+`/weather/bottle/buy` 与 `/weather/shop/exchange`、`/weather/bottle/collect` 与 `/weather/collect`、`/weather/research/light` 与 `/weather/research/:nodeId/advance`、`/weather/rain/summon` 与 `/weather/summon` **是同一批 provider 方法的两套路由**。前端已接旧路由，功能完全可用，不需要补 UI。
+
+## 三、真缺口 1：密友申请已读接口前端一次都没调过
+
+`core/src/controllers/admin/close-friend-routes.ts:123` 注册了 `POST /api/close-friend/applications/viewed`，`close-friend.ts` 里 `markApplicationsViewed(gids)` 也实现了（抓包 f1 = packed gid 列表）。但前端 `web/src/stores/close-friend.ts` 只有 `markInteractionsViewed`，没有申请版；`CloseFriendPanel.vue` 的「N 条未读」徽章读 `applications.unreadCount`，从不标记 → **未读数永久累积，永远清不掉**。
+
+修法照抄互动已读的既有写法（每个账号自动标一次、失败静默）：
+
+```ts
+function markApplicationsViewed(gids: Array<string | number>) {
+  const list = (Array.isArray(gids) ? gids : [])
+    .map(gid => String(gid ?? '').trim())
+    .filter(gid => /^[1-9]\d*$/.test(gid))
+  // 后端 list.length === 0 直接抛「需要至少一个 GID」，先自己挡掉。
+  if (list.length === 0)
+    return Promise.resolve()
+  return mutate('/api/close-friend/applications/viewed', { gids: list })
+}
+```
+
+面板侧按「账号 + gid 集合」签名去重，避免标记后概览刷新再触发一轮死循环；失败时把签名撤掉，下次进面板重试。
+
+## 四、真缺口 2：天气页三个道具按钮跳转后丢失预选
+
+`WeatherActivityView.vue` 的闪电变异瓶 / 霹雳引雷瓶 / 青蛙使坏瓶 / 乌云使坏瓶四个按钮都是：
+
+```ts
+function openInteractionItem(path: string, itemId: string) {
+  void router.push({ path, query: { interactionItem: itemId } })
+}
+```
+
+`FarmPanel.vue`（`/personal`）确实读 `route.query.interactionItem` 并自动进选择态。但 `Friends.vue`（`/friends`）**完全不读这个参数**，连 `useRoute` 都没引入。于是 5004 / 5005 / 5006 三个按钮点过去，落在一个空选择的页面上，用户还得自己再去「特殊互动道具」里找一遍——跳转等于没跳。
+
+修法是在 `Friends.vue` 的道具列表 watch 里优先按 URL 预选，背包里没有该道具才退回空（防止 URL 带了个已用完的 id 硬选成幽灵状态）：
+
+```ts
+watch(interactionItems, (items) => {
+  const requestedItemId = String(route.query.interactionItem || '').trim()
+  if (requestedItemId && items.some(item => String(item.itemId) === requestedItemId)) {
+    selectedInteractionItemId.value = requestedItemId
+    return
+  }
+  if (!items.some(item => String(item.itemId) === selectedInteractionItemId.value))
+    selectedInteractionItemId.value = ''
+}, { immediate: true })
+```
+
+顺带核实了后端确实支持这三类道具：`5005` / `5006` 在 `ItemInfo.json` 里是 `type=23, can_use=1`，`5005` 无 `interaction_type`（农场级放置）、`5006` 是 `additemuseItem`（按地块），分别对应 `/api/friend/:gid/interaction-items/use-farm` 与 `use-batch` 两条链路，都有 UI 入口。
+
+## 五、请求体字段层 / 枚举层：8 + 1 条报警全是噪声
+
+- `body` 报警是 `req.body` 本身被当成字段名；`friends/scan` 的 `friendGids` 是 `??` 回退链首候选；`use-farm` 的 `autoRetryAfterClean` 后端默认 `!== false` = `true`，前端不传即 `true`，行为一致。
+- `purchaseStatus` 后端 6 值（`owned/sold_out/ad_required/share_required/unavailable/available`）+ 前端注入 `svip_required`，与前端 union 7 值完全一致。
+
+## 六、响应 DTO 层：44 条报警逐条排掉，无真缺陷
+
+第一版脚本按「store → 后端 service」手工 MAP 找字段，`farm.ts` 漏配 `fertilize-all.ts` 就把 `FertilizeAllResult` 的 4 个字段全误报了。改成**扫 `core/src` 全树**做存在性检查后剩 44 条，逐条定性：
+
+- **后端 snake_case 别名**（`prerequisiteNodeIds` ← `prerequisite_node_ids`、`balanceKnown` ← 由 `balances !== null` 派生）：前端 `text(a, b)` 双写兼容，正常。
+- **前端本地派生 / 默认值**（`lightable` 由 `visualState === 'lightable'` 算出、`featured` 恒 `false`、`badge` 从 `inventory` 里按 id 1027 取）：后端本就不下发，前端兜底，正常。
+- **纯前端类型**（`PushChannelOption.docUrl`、`MilkTeaSeedPolicy.*`、`OfflineConfig.*` 的 `smtpEnabled/barkEnabled/templates`、`FriendMonitorConfig.*`）：`setting.ts` 里的本地表单类型，不对应任何接口字段，正常。
+- **后端冗余返回**（`productType`）：后端给了但前端 `MallGoodsDto` 未声明、全局无使用，属可清理的冗余，非缺陷。
+
+## 七、守护
+
+新增 `web/tests/frontend-backend-alignment.test.mjs`（4 条）：锁住「store 有 `markApplicationsViewed` 且打到正确路由 + 空 gid 不发请求」「面板 load 里真的触发」「`Friends.vue` 读 query 且背包没有时不硬选」「天气页 4 个跳转目标在路由表里真实存在」。最后一条是防回归的关键——它同时校验了 `openInteractionItem` 的 path 必须落在 `menu.ts` 里。
+
+审计脚本（`audit-routes/entries/fields/dto*.cjs` 共 5 个）用完即删，不留在仓库里。
+
+## 验证
+
+- 后端 `npx tsc` 干净，`node --test tests/*.test.js` **1355 绿**
+- 前端 `npx vue-tsc -b` 干净，`node --test tests/*.test.mjs` **445 绿**（含新增 4 条）
+- `npx eslint src tests` **0 error / 0 warning**
+
 
 ### 2026-12-09 · v3.50.15（#330） · 全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断
 

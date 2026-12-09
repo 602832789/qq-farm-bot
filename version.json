@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 15,
-  "build": 330,
-  "version": "3.50.15",
-  "updatedAt": "2026-12-09T07:03:44.847Z",
+  "patch": 16,
+  "build": 331,
+  "version": "3.50.16",
+  "updatedAt": "2026-12-09T10:10:51.172Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.16",
+      "build": 331,
+      "date": "2026-12-09",
+      "summary": "前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.15",
       "build": 330,

@@ -127,6 +127,36 @@ async function markInteractionsViewedIfNeeded() {
   }
 }
 
+/**
+ * 收到的申请已读：后端按 gid 列表标记（抓包 f1 = packed gid）。
+ * 之前前端一次都没调过，面板「N 条未读」会一直挂着不清零。这里在概览拉回来之后
+ * 把所有 unread 的申请 gid 一次性交上去，按账号 + gid 集合去重，避免刷新循环。
+ */
+const autoMarkedApplications = ref<Set<string>>(new Set())
+
+async function markApplicationsViewedIfNeeded() {
+  const acc = String(currentAccountId.value || '')
+  if (!acc)
+    return
+  const unreadGids = (overview.value?.applications?.applications ?? [])
+    .filter(app => app.unread)
+    .map(app => String(app.gid || '').trim())
+    .filter(gid => /^[1-9]\d*$/.test(gid))
+  if (unreadGids.length === 0)
+    return
+  const signature = `${acc}:${unreadGids.slice().sort().join(',')}`
+  if (autoMarkedApplications.value.has(signature))
+    return
+  autoMarkedApplications.value = new Set(autoMarkedApplications.value).add(signature)
+  try {
+    await closeFriendStore.markApplicationsViewed(unreadGids)
+  }
+  catch {
+    // 与互动已读一致：标记失败不打扰，下次进面板会重新尝试。
+    autoMarkedApplications.value = new Set([...autoMarkedApplications.value].filter(item => item !== signature))
+  }
+}
+
 async function load(force = false) {
   if (!currentAccountId.value)
     return
@@ -137,6 +167,7 @@ async function load(force = false) {
   if (error.value)
     toast.error(error.value)
   void markInteractionsViewedIfNeeded()
+  void markApplicationsViewedIfNeeded()
 }
 
 // ============ 写操作 ============
