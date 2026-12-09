@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 13,
-  "build": 329,
-  "version": "3.50.13",
-  "updatedAt": "2026-12-09T03:11:27.642Z",
+  "patch": 15,
+  "build": 330,
+  "version": "3.50.15",
+  "updatedAt": "2026-12-09T07:03:44.847Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.15",
+      "build": 330,
+      "date": "2026-12-09",
+      "summary": "全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.13",
       "build": 329,

@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.15 | #330 | 2026-12-09 | 全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断 | — |
 | v3.50.13 | #329 | 2026-12-09 | 修复土地详情页场景视图不显示蓝晶土地 | — |
 | v3.50.12 | #328 | 2026-12-09 | 全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号 | — |
 | v3.50.11 | #327 | 2026-12-09 | 清掉 web 侧 142 个历史 lint 错误 | — |
@@ -311,6 +312,113 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-09 · v3.50.15（#330） · 全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断
+
+第一轮审计（v3.50.12）盯的是「按账号存的状态会不会串号」。这一轮换了个维度：**已知故障模式逐类扫全库**，不看功能、只看写法。扫了 8 类，命中 4 处真缺陷，其余逐项核实后判定为误报或已有守卫。
+
+## 一、商城单价 varint 用 32 位按位运算拼接 → 大价格读成 0
+
+`core/src/services/mall.ts` 的 `parseMallPriceValue` 从 `corepb.Item` 的字节里解 field=2 的 varint 当单价，写法是：
+
+```ts
+val |= (b & 0x7F) << shift;
+```
+
+`corepb.Item.count` 在 proto 里是 **int64**，而这个写法是 32 位语义 —— `shift >= 32` 时 JS 的 `<<` 会把位移量取模 32 并回绕成负数，负数再被 `Math.max(0, ...)` 抹成 **0**。
+
+单价变 0 的后果不是显示错误，而是**余额守卫全部失效**：`autoBuyOrganicFertilizer` 里三处 `if (singlePrice > 0 && ticket > 0)` 会整段跳过，余额不够也照买，`perRound` 也退化成固定 `BUY_PER_ROUND`。
+
+实测对照（同一段字节，`count = 2^31`）：
+
+```
+真实值 2147483648 -> 旧实现: 0        | 新实现: 2147483648
+真实值 4294967296 -> 旧实现: 0        | 新实现: 4294967296
+```
+
+改成乘法累加（`val += (b & 0x7F) * (2 ** shift)`），并补 `shift > 63` 的脏数据熔断 —— 这跟同库 `giftcode.ts:67` / `close-friend.ts:67` 的写法一致，**全库只有 mall.ts 这一处用了位运算**。
+
+新增 `core/tests/mall-price-varint.test.js`（6 例）：常规价、`2^31` 边界、`2^32`、`2^53-1`、字段顺序、空值/负数/对象入参、畸形 varint，外加一条「源码里不许再出现位运算拼 varint」的静态断言（剥注释后再匹配，否则修复说明里的旧写法会自我命中）。
+
+## 二、`goods.rewards[0]` 空数组直接崩成 500
+
+`core/src/services/commerce.ts` 的 `purchaseProps`：
+
+```ts
+const rewardAmount = goods.rewards[0].count * count;
+```
+
+`rewards` 来自 `Array.isArray(goods?.reward_items) ? goods.reward_items : []` —— 回包里 `reward_items` 缺失时就是空数组，`[0]` 是 `undefined`，读 `.count` 抛 `TypeError`。
+
+同一个函数里其他所有失败路径都走 `businessError`（4xx + 可读文案），只有这一处是未捕获异常 → 500 + 堆栈。用户看到的是「服务端错误」，不是「请刷新重试」。
+
+补一道前置判断，走业务错误：
+
+```ts
+const rewardItem = goods.rewards[0];
+if (!rewardItem) throw businessError('GOODS_UNAVAILABLE', '该商品没有可购买的奖励内容，请刷新后重试');
+```
+
+## 三、官方资源热同步重载藏品表会留下「新旧混用」
+
+`core/src/services/collections.ts` 的 `reloadCollectionsConfigs` 原来是 11 行逐条赋值：
+
+```ts
+seriesConfig = config('CollectionSeries');
+itemConfig = config('CollectionItem');
+...
+probabilities = config('MutantPublicity');
+```
+
+两个调用方（`worker.ts:1183` 的 `reload_config`、`data-provider.ts:546` 的 `reloadAllGameConfigs`）都用 `try/catch` 吞掉了异常。于是：**第 5 张表解析失败时，前 4 张已经换成新表、后面仍是旧表，而调用方只看到「重载成功」** —— 藏品数据长期处于新旧混用状态，且没有任何报错可追。
+
+实测状态对比（第 5 张表坏掉，调用方吞掉异常）：
+
+```
+旧写法（逐条赋值） -> {"series":"new","item":"new","star":"new","score":"new","reward":"old"}
+新写法（先解析后切换） -> {"series":"old","item":"old","star":"old","score":"old","reward":"old"}
+```
+
+改成「先全部解析进 `next` 对象，全成功后再一次性切换」。任何一张表坏掉，整体保持旧配置 —— 对热同步来说「这次没换上」远好于「换了一半」。
+
+`core/tests/collections.test.js` 追加一例守护：解析函数体，要求所有 `config()` 调用都出现在 `const next = {` 之后，且 11 个模块级赋值右侧必须是 `next.xxx`。反向验证时把函数临时改回逐条赋值，该用例准确报红。
+
+## 四、登录锁定状态用裸 `writeFileSync` 写，截断即清零
+
+`core/src/models/auth-security.ts` 的 `saveLoginAttempts`：
+
+```ts
+fs.writeFileSync(LOGIN_ATTEMPTS_FILE, JSON.stringify(loginAttempts, null, 2), 'utf8');
+```
+
+这份文件是**暴力破解锁定状态的唯一载体**。裸写在中途断电 / 容器被 kill 时会留下半截 JSON，而 `loadLoginAttempts` 解析失败会 `catch` 回 `{}` —— 所有账号的 15 分钟锁定被静默清零，攻击者只要触发一次截断就能继续爆破。
+
+同库的 `admin-store.ts:5` 早就改成 `writeJsonFileAtomic` 了，`json-db.ts` 里那套实现也很完整（临时文件带随机后缀、`fsync` 后再 `rename`、`rename` 重试），**只有这份漏了**。接上同一套机制即可。
+
+## 五、逐项核实后判定为误报 / 已有守卫的
+
+审计不是只找茬，也要把「看着像」的排掉，否则下一轮还得重看一遍：
+
+- **前端 12 处 `setInterval`**：`AutumnActivityPage` / `PetDiaryPage` / `RanchOverview` / `MilkTeaActivityPanel` / `RareShopPanel` / `LandCropBubble` / `MallCatalogPanel` / `MysteryArrivalBanner` / `MysteryShopPanel` / `useActivityClock` 等，全部在 `onUnmounted` / `onBeforeUnmount` 里 `clearInterval`，无泄漏。
+- **`planting.ts:1199` 的 `candidate.price` 除法**：候选来自 `findBestSeed`，那里已有 `if (!price || price <= 0) continue`，不会除零。带 `price: null` 的候选在另一个函数里，不进这条路径。
+- **`cheat-detect.ts` / `warehouse.ts` / `CareerHarvestSteal.vue` / `CharityRedFlowerView.vue` 的除法与 `toFixed`**：都有 `length < 2`、`perItemHours > 0`、`harvest.value <= 0`、`target <= 0` 之类的分母守卫。
+- **`reservation-window.ts:94` 的 `Math.max(...clearTimes)`**：`landIds` 为空时会得到 `-Infinity`，但两个调用点传的都是 `buildPlantingLayouts` 产出的 `layout.landIds`（`size === 1` 时来自 `orderedIds.map`，`size > 1` 时 `footprint` 至少压满 `size²` 项才 `push`），且 `planting.ts:641` 的 `key.split(',')` 在空串时也会得到 `['']` 而非空数组。当前不可达。
+- **`yishuhuanfu.ts:911` 的 `shops[0].totalPrice`**：同一三元分支已判 `shops.length === 0`，且排序方向是降序，`[0]` 就是最高价。
+- **前端 `JSON.parse` 读 localStorage**：`FarmPanel` / `useFarmAutoRefresh` / `activity-center` 的 `yshfBalanceCache` / `MugePage` 四处全部包在 `try/catch` 里。
+- **`BigInt` 解析**：`ranch.ts` 的 `bigint()` 与 `StarSandExchangeDialog` 都是先 `/^-?\d+$/` 正则校验再转换，脏值不会抛。
+- **`auth-security` / `admin-store` / `json-db` 的读取**：都有 `catch` 兜底；`admin-store` 还额外做了损坏文件留档 + 告警，避免把「损坏」当成「首次安装」重置成 admin/admin。
+- **`host-server.ts:456` 的请求超时定时器**：成功路径（`pending.delete` + `clearTimeout(pending.timer)`）与失败路径都清理，无泄漏。
+- **`scheduler.ts` 的 `toDelayMs`**：已有 `MAX_TIMER_DELAY_MS = 2_147_483_647` 钳制，`秒 * 1000` 不会把 `setTimeout` 折成 1ms。
+- **`close-friend.ts` / `collections.ts` / `dog-skill-gifts.ts` / `activity-center.ts` / `activity-windows.ts` 的 in-flight Promise**：全部在 `finally` 里按「句柄仍是自己」判等清理，并发去重不会永久卡死。
+- **`v-for` 用索引当 key 的 12 处**：都是静态文本行 / 规则段落 / 固定槽位，不做重排或头部插入，用索引不会错乱。
+
+## 六、验证
+
+- 后端：`node --test tests/*.test.js` → **1354 / 1354 通过**（新增 6 例 varint + 1 例重载原子性）。
+- 前端：`node --test tests/*.test.mjs` → **441 / 441 通过**。
+- 类型：`cd core && npx tsc` 干净；`cd web && npx vue-tsc -b` 干净。
+- Lint：`cd web && npx eslint src tests` → **0 error / 0 warning**（守住 v3.50.11 基线）；`cd core && npx eslint src` 的 22 个报错全在既有文件（`giftcode.ts` / `close-friend.ts` / `yishuhuanfu*.ts` 等），本轮改动的 4 个文件单独跑 lint 无输出。
+- 反向验证：varint 修复用旧实现跑同一段字节确认读成 0；`collections` 重载把函数临时改回逐条赋值，守护用例准确报红，恢复后 19 / 19 通过。
 
 ### 2026-12-09 · v3.50.13（#329） · 修复土地详情页场景视图不显示蓝晶土地
 

@@ -19,19 +19,40 @@ let buffs = JSON.parse(fs.readFileSync(resolveGameConfigFile('BuffCfg.json'), 'u
 let mutants = JSON.parse(fs.readFileSync(resolveGameConfigFile('MutantEffect.json'), 'utf8'));
 let probabilities = config('MutantPublicity');
 
-/** 重新读取藏品相关配置表（热同步写完覆盖层后调用）。 */
+/**
+ * 重新读取藏品相关配置表（热同步写完覆盖层后调用）。
+ *
+ * 必须「先全部解析、再一次性赋值」：调用方（worker 的 reload_config、
+ * data-provider 的 reloadAllGameConfigs）都用 try/catch 吞掉了异常，
+ * 如果逐条赋值时第 5 张表解析失败，前 4 张已经换成新表、后面仍是旧表，
+ * 而调用方只看到「重载成功」—— 藏品数据会长期处于新旧混用状态，
+ * 且没有任何报错可追。局部变量全成功后再切换，失败时整体保持旧配置。
+ */
 function reloadCollectionsConfigs(): void {
-    seriesConfig = config('CollectionSeries');
-    itemConfig = config('CollectionItem');
-    starConfig = config('CollectionStarLevelNeed');
-    scoreConfig = config('CollectionScore');
-    rewardConfig = config('CollectionScoreReward');
-    conditionConfig = config('CollectionCondition');
-    pedestalConfig = config('CollectionPedestal');
-    groupConfig = config('CollectionGroup');
-    buffs = JSON.parse(fs.readFileSync(resolveGameConfigFile('BuffCfg.json'), 'utf8'));
-    mutants = JSON.parse(fs.readFileSync(resolveGameConfigFile('MutantEffect.json'), 'utf8'));
-    probabilities = config('MutantPublicity');
+    const next = {
+        seriesConfig: config('CollectionSeries'),
+        itemConfig: config('CollectionItem'),
+        starConfig: config('CollectionStarLevelNeed'),
+        scoreConfig: config('CollectionScore'),
+        rewardConfig: config('CollectionScoreReward'),
+        conditionConfig: config('CollectionCondition'),
+        pedestalConfig: config('CollectionPedestal'),
+        groupConfig: config('CollectionGroup'),
+        buffs: JSON.parse(fs.readFileSync(resolveGameConfigFile('BuffCfg.json'), 'utf8')),
+        mutants: JSON.parse(fs.readFileSync(resolveGameConfigFile('MutantEffect.json'), 'utf8')),
+        probabilities: config('MutantPublicity'),
+    };
+    seriesConfig = next.seriesConfig;
+    itemConfig = next.itemConfig;
+    starConfig = next.starConfig;
+    scoreConfig = next.scoreConfig;
+    rewardConfig = next.rewardConfig;
+    conditionConfig = next.conditionConfig;
+    pedestalConfig = next.pedestalConfig;
+    groupConfig = next.groupConfig;
+    buffs = next.buffs;
+    mutants = next.mutants;
+    probabilities = next.probabilities;
 }
 
 const CATEGORY = 1;

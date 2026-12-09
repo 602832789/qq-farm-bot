@@ -329,3 +329,36 @@ test('变异图鉴分成普通、装扮、藏品三组，且每条都有概率�
         assert.ok(Array.isArray(series.mutationRules));
     }
 });
+
+
+// ============ 热同步重载的原子性 ============
+
+test('reloadCollectionsConfigs 先全部解析再切换：某张表坏了不能留下新旧混用', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'collections.ts'), 'utf8');
+    const body = source.slice(source.indexOf('function reloadCollectionsConfigs'), source.indexOf('const CATEGORY'));
+
+    // 旧写法是 11 行 "seriesConfig = config('CollectionSeries')" 这样的直接赋值：
+    // 第 N 张表解析失败时前 N-1 张已经换成新表，而调用方 try/catch 只看到「无异常」，
+    // 藏品数据就会长期处于新旧混用状态且没有任何报错可追。
+    const nextIndex = body.indexOf('const next = {');
+    assert.ok(nextIndex > 0, '重载必须先构造完整的 next 对象');
+
+    const firstConfigCall = body.indexOf('config(');
+    assert.ok(firstConfigCall > nextIndex, '所有 config() 读取都必须在 next 对象里完成');
+
+    const fields = [
+        'seriesConfig', 'itemConfig', 'starConfig', 'scoreConfig', 'rewardConfig',
+        'conditionConfig', 'pedestalConfig', 'groupConfig', 'buffs', 'mutants', 'probabilities',
+    ];
+    let switched = 0;
+    for (const line of body.split('\n')) {
+        const m = line.match(/^\s{4}([A-Za-z]+) = (.+);\s*$/);
+        if (!m || !fields.includes(m[1]))
+            continue;
+        switched += 1;
+        assert.match(m[2], /^next\./, m[1] + ' 必须从 next 整体切换，不能边解析边赋值');
+    }
+    assert.equal(switched, fields.length, '11 张表都要从 next 切换');
+});

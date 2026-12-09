@@ -282,8 +282,12 @@ async function purchaseProps(goodsIdInput: unknown, countInput: unknown, expecte
             throw businessError('SHOP_OFFER_CHANGED', '道具价格或内容已变化，请刷新后重新确认');
         }
         if (goods.limit && goods.limit.remaining < count) throw businessError('PURCHASE_LIMIT_EXCEEDED', '购买数量超过剩余限购数量');
+        // reward_items 缺失时 rewards 是空数组，裸取 [0] 会抛 TypeError（500）。
+        // 这种情况应该按「商品不可购买」走业务错误，让前端提示刷新，而不是崩在服务端。
+        const rewardItem = goods.rewards[0];
+        if (!rewardItem) throw businessError('GOODS_UNAVAILABLE', '该商品没有可购买的奖励内容，请刷新后重试');
         const amount = goods.price.count * count;
-        const rewardAmount = goods.rewards[0].count * count;
+        const rewardAmount = rewardItem.count * count;
         if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(rewardAmount)) throw businessError('INVALID_PURCHASE_COUNT', '购买数量无效');
         if (amount > 0) {
             let available: number;

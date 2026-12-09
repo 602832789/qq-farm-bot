@@ -67,7 +67,11 @@ function parseMallPriceValue(priceField: any): number {
     }
     const bytes: Buffer = Buffer.isBuffer(priceField) ? priceField : Buffer.from(priceField || []);
     if (!bytes.length) return 0;
-    // 从 bytes 中读取 field=2 的 varint 作为价格
+    // 从 bytes 中读取 field=2 的 varint 作为价格。
+    // corepb.Item.count 在 proto 里是 int64，必须按「乘法累加」解码：
+    // 位运算写法（val |= (b & 0x7F) << shift）在 shift >= 32 时会回绕成负数，
+    // 负数再被 Math.max(0, ...) 抹成 0 —— 单价变 0 会让下面所有 singlePrice > 0
+    // 的余额守卫失效（余额不够也照买）。giftcode.ts / close-friend.ts 用的是同一手法。
     let idx: number = 0;
     let parsed: number = 0;
     while (idx < bytes.length) {
@@ -79,12 +83,15 @@ function parseMallPriceValue(priceField: any): number {
         let shift: number = 0;
         while (idx < bytes.length) {
             const b: number = bytes[idx++];
-            val |= (b & 0x7F) << shift;
+            // 2 ** shift 超过 2^53 后精度会丢，但价格量级远达不到，超长 varint 直接判脏数据。
+            if (shift > 63) return 0;
+            val += (b & 0x7F) * (2 ** shift);
             if ((b & 0x80) === 0) break;
             shift += 7;
         }
         if (field === 2) parsed = val;
     }
+    if (!Number.isFinite(parsed)) return 0;
     return Math.max(0, Math.floor(parsed || 0));
 }
 
