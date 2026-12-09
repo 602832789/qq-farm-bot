@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.13 | #329 | 2026-12-09 | 修复土地详情页场景视图不显示蓝晶土地 | — |
 | v3.50.12 | #328 | 2026-12-09 | 全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号 | — |
 | v3.50.11 | #327 | 2026-12-09 | 清掉 web 侧 142 个历史 lint 错误 | — |
 | v3.50.10 | #326 | 2026-12-09 | 前后端对齐审计：设置页断链开关全部接回 | — |
@@ -310,6 +311,90 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-09 · v3.50.13（#329） · 修复土地详情页场景视图不显示蓝晶土地
+
+场景视图里 6 级蓝晶土地显示成 5 级紫晶的样子 —— 两种土地的贴图颜色完全不同（蓝 vs 紫），用户一眼就看出来不对。
+
+## 一、根因：等级上限被写死成 5
+
+`web/src/components/FarmScene.vue` 的贴图地址函数：
+
+```js
+function textureUrl(land: any) {
+  const level = Math.min(5, Math.max(1, Number(land?.level) || 1))   // ← 上限 5
+  ...
+  return `/game-config/land_images/${land?.needWater ? `land_dry${level}` : `land_valid${level}`}.png`
+}
+```
+
+`Math.min(5, ...)` 把 6 级压成 5 级，于是蓝晶土地取的是 `land_valid5.png`（紫晶贴图）。而官方 `core/src/gameConfig/LandLevel.json` 里已经有 6 级：
+
+| 等级 | 名称 | 产量加成 | 变异概率 | 共鸣加成 |
+| --- | --- | --- | --- | --- |
+| 5 | 紫晶土地 | 30000 | 1.2 倍 | 25% |
+| 6 | 蓝晶土地 | 40000 | 1.25 倍 | 30% |
+
+## 二、素材本来就缺
+
+`web/public/game-config/land_images/` 只有 1~5 级（20 个文件），6 级四张图从来没入库。即使把上限改成 6，也会 404。
+
+在仓库历史目录里找到了完整的一批，其哈希与官方抓包记录 `blue-crystal-sources.json` 完全一致（`land_valid6.png` = `6c23aaa4…`、`land_dry6.png` = `4aedee79…`、`land_valid6_2x2.png` = `5b0416bc…`、`land_dry6_2x2.png` = `4bac3db9…`），确认是官方素材后入库。
+
+## 三、改动
+
+**`FarmScene.vue`**：等级上限提为具名常量，贴图地址改为候选列表（6 级素材是后补的，部署包漏图时回退到 5 级，比留一块空白好）：
+
+```js
+const MAX_LAND_LEVEL = 6
+/** 官方 LandTypes.json 里只有紫晶土地（5 级）的 rotateTexture 为 true。 */
+const ROTATED_LAND_LEVELS = new Set([5])
+
+function textureUrls(land: any): string[] {
+  const level = Math.min(MAX_LAND_LEVEL, Math.max(1, Number(land?.level) || 1))
+  if (locked) return ['/game-config/land_images/land_locked.png']
+  const large = Number(land?.plantSize) > 1
+  // 合种贴图只有普通地面版；6 级是唯一同时提供 valid / dry 两种合种素材的等级。
+  const dry = Boolean(land?.needWater) && (!large || level === MAX_LAND_LEVEL)
+  const prefix = dry ? 'land_dry' : 'land_valid'
+  const suffix = large ? '_2x2' : ''
+  const primary = `/game-config/land_images/${prefix}${level}${suffix}.png`
+  if (level !== MAX_LAND_LEVEL) return [primary]
+  return [primary, `/game-config/land_images/${prefix}${level - 1}${suffix}.png`]
+}
+```
+
+旋转判定同步改成查集合：原来是裸 `Number(land?.level) === 5 && !large`，6 级会漏（蓝晶素材本身是正向的，不该旋转）。
+
+**`LandCard.vue`**：6 级样式原本只有 1 处，5 级有 4 处（主渐变 / 边框 / 紧凑视图 / 暗色）。补齐后两边数量一致；等级徽章配色也补了 `6: 'bg-sky-100 ...'`，否则回落到 0 级的灰色。
+
+**同根因的第二处**：后端 `land-analysis.ts` 的紫晶共鸣加成只判了 `level === 5`：
+
+```js
+const purpleCrystalResonanceExpBonus = level >= 5 && mutantConfigIds.length > 0   // 原 level === 5
+    ? Math.max(0, landBuff.plantExpBonus)
+    : 0;
+```
+
+6 级蓝晶的 `plant_mutant_exp_bonus` 是 3000（30%），比 5 级的 2500（25%）更高，只判 5 级会让蓝晶上的变异作物拿不到共鸣加成。同时徽章文案按等级切换：6 级显示「蓝晶共鸣」，不再一律写「紫晶共鸣」。
+
+## 四、验证
+
+| 项 | 结果 |
+| --- | --- |
+| 6 级四张贴图 HTTP 下发 | 全部 200（`land_valid6` 30389B / `land_dry6` 28492B / `land_valid6_2x2` 83782B / `land_dry6_2x2` 82636B） |
+| 贴图选择逻辑逐等级复现 | 9 个场景 + 4 个旋转判定，13 项全通过 |
+| 5 级 vs 6 级色相差异 | 5 级 90% 紫色主导，6 级 96% 蓝色主导 |
+| `npx eslint src tests` | 0 error / 0 warning |
+| 前端测试 | **441 全绿**（基线 434 + 新增 7 例） |
+| 后端测试 | **1348 全绿** |
+| `npx vue-tsc -b` / `cd core && npx tsc` | 均通过 |
+
+新增 `web/tests/land-level-6.test.mjs`（7 例）钉死：等级上限必须等于 `LandLevel.json` 的最高等级、四张贴图必须在仓库里、贴图地址里的等级不能是常量、旋转只对 `ROTATED_LAND_LEVELS` 生效、6 级样式数量必须与 5 级一致、共鸣文案按等级切换、后端共鸣必须 `level >= 5`。
+
+做了反向验证：临时把 `Math.min(MAX_LAND_LEVEL, ...)` 改回 `Math.min(5, ...)`，测试准确报出 `Math.min(5, ...) 会把 6 级蓝晶土地降级成 5 级贴图`。
+
+> 构建踩坑：本机 `vite build` 清空 `web/dist` 时被沙箱的回收站机制卡住（`safe-delete ... ETIMEDOUT`），导致 dist 镜像少 1 张图、`plant-images.test.js` 报 1743 ≠ 1744。手动补齐后恢复；这是环境问题，不是代码回归。
 
 ### 2026-12-09 · v3.50.12（#328） · 全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号
 

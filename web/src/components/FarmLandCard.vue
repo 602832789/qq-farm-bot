@@ -118,7 +118,7 @@ const traits = computed(() => {
   const list: Array<{ key: string, kind: string, icon?: string, image?: string, title: string }> = []
   const resonance = Math.max(0, Number(land.value.purpleCrystalResonanceExpBonus) || 0) / 100
   if (resonance > 0)
-    list.push({ key: 'resonance', kind: 'resonance', icon: 'i-carbon-flash-filled', title: `紫晶共鸣：变异作物经验 +${resonance}%` })
+    list.push({ key: 'resonance', kind: 'resonance', icon: 'i-carbon-flash-filled', title: `${Number(land.value.level) >= 6 ? '蓝晶' : '紫晶'}共鸣：变异作物经验 +${resonance}%` })
   const effects = Array.isArray(land.value.mutantEffects) && land.value.mutantEffects.length
     ? land.value.mutantEffects
     : (Array.isArray(land.value.mutantConfigIds) ? land.value.mutantConfigIds.map((id: any) => ({ id, name: `变异 #${id}` })) : [])

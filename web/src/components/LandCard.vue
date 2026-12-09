@@ -75,6 +75,9 @@ const purpleCrystalResonancePercent = computed(() => (
   Math.max(0, Number(land.value?.purpleCrystalResonanceExpBonus) || 0) / 100
 ))
 
+/** 共鸣按土地等级命名：5 级紫晶、6 级蓝晶，后端字段名沿用 purpleCrystal 未改。 */
+const resonanceLabel = computed(() => (Number(land.value?.level) >= 6 ? '蓝晶共鸣' : '紫晶共鸣'))
+
 const growProgress = computed(() => {
   const matureInSec = land.value.matureInSec || 0
   const totalGrowTime = land.value.totalGrowTime || 0
@@ -179,6 +182,7 @@ function landTypeBadgeClass(level: number) {
     3: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
     4: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
     5: 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300',
+    6: 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300',
   }
   return map[lv] || map[0]
 }
@@ -390,9 +394,9 @@ function markMutantIconFailed(effect: any) {
       <span
         v-if="purpleCrystalResonancePercent > 0"
         class="badge-purple-crystal inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
-        :title="`紫金土地上的任意变异作物经验 +${purpleCrystalResonancePercent}%`"
+        :title="`${resonanceLabel}：任意变异作物经验 +${purpleCrystalResonancePercent}%`"
       >
-        <span class="i-carbon-flash-filled" /> 紫晶共鸣
+        <span class="i-carbon-flash-filled" /> {{ resonanceLabel }}
       </span>
       <span
         v-for="effect in mutantEffects"
@@ -648,7 +652,11 @@ function markMutantIconFailed(effect: any) {
 }
 
 .soil-level-6 {
-  background: linear-gradient(180deg, #e8f8ff 0%, #b5d9eb 60%, #82bddf 100%);
+  /* 蓝晶土地 — blue crystal shimmer，与 5 级紫晶的多层径向渐变保持同一手法 */
+  background:
+    radial-gradient(ellipse at 25% 65%, rgba(96, 165, 250, 0.32) 0%, transparent 50%),
+    radial-gradient(ellipse at 70% 30%, rgba(186, 230, 253, 0.35) 0%, transparent 45%),
+    linear-gradient(180deg, #f0faff 0%, #bfe4f7 30%, #7cc3e8 60%, #4a9fd4 100%);
   border-color: #367caa;
 }
 
@@ -674,6 +682,9 @@ function markMutantIconFailed(effect: any) {
 }
 .soil-level-5 {
   border-color: #9333ea;
+}
+.soil-level-6 {
+  border-color: #367caa;
 }
 
 /* ===== Harvestable / Stealable highlights — 增强发光效果 ===== */
@@ -944,6 +955,11 @@ function markMutantIconFailed(effect: any) {
   color: var(--ui-ink);
   background: #f4effc;
 }
+.soil-level-6 {
+  border-color: #a8d5ef;
+  color: var(--ui-ink);
+  background: #eef9ff;
+}
 .land-locked {
   border-color: #d6dbd5;
   background: #f0f2ef;
@@ -1148,6 +1164,9 @@ function markMutantIconFailed(effect: any) {
 }
 .dark .land-card.soil-level-5 {
   --land-tint: #b892f0;
+}
+.dark .land-card.soil-level-6 {
+  --land-tint: #7cc3e8;
 }
 .dark .land-card.land-locked {
   --land-tint: #6b737d;

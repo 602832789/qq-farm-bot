@@ -79,13 +79,35 @@ function position(land: any) {
   }
 }
 
-function textureUrl(land: any) {
-  const level = Math.min(5, Math.max(1, Number(land?.level) || 1))
-  if (Number(land?.plantSize) > 1)
-    return `/game-config/land_images/land_valid${level}_2x2.png`
+/**
+ * 土地等级上限。官方 LandLevel.json 目前到 6 级（蓝晶土地），
+ * 写死 5 会让 6 级土地被降级成 5 级贴图 —— 蓝晶看起来和紫晶一模一样。
+ */
+const MAX_LAND_LEVEL = 6
+
+/**
+ * 需要 180° 旋转贴图的等级。官方 LandTypes.json 里只有紫晶土地（5 级）
+ * 的 rotateTexture 为 true，其余等级（含 6 级蓝晶）都是正向素材。
+ */
+const ROTATED_LAND_LEVELS = new Set([5])
+
+/**
+ * 按优先级返回候选贴图：主图在前，回退图在后。
+ * 6 级素材是后补的，部署包若漏了这一批图，回退到 5 级比留一块空地好。
+ */
+function textureUrls(land: any): string[] {
+  const level = Math.min(MAX_LAND_LEVEL, Math.max(1, Number(land?.level) || 1))
   if (String(land?.status || '') === 'locked' || land?.unlocked === false)
-    return '/game-config/land_images/land_locked.png'
-  return `/game-config/land_images/${land?.needWater ? `land_dry${level}` : `land_valid${level}`}.png`
+    return ['/game-config/land_images/land_locked.png']
+  const large = Number(land?.plantSize) > 1
+  // 合种贴图只有普通地面版；6 级是唯一同时提供 valid / dry 两种合种素材的等级。
+  const dry = Boolean(land?.needWater) && (!large || level === MAX_LAND_LEVEL)
+  const prefix = dry ? 'land_dry' : 'land_valid'
+  const suffix = large ? '_2x2' : ''
+  const primary = `/game-config/land_images/${prefix}${level}${suffix}.png`
+  if (level !== MAX_LAND_LEVEL)
+    return [primary]
+  return [primary, `/game-config/land_images/${prefix}${level - 1}${suffix}.png`]
 }
 
 function loadImage(src: string) {
@@ -103,6 +125,16 @@ function loadImage(src: string) {
   })
 }
 
+/** 依次尝试候选地址，全失败返回 null（该地块跳过不画，不留空洞噪点）。 */
+async function loadFirstImage(sources: string[]) {
+  for (const src of sources) {
+    const image = await loadImage(src).catch(() => null)
+    if (image)
+      return image
+  }
+  return null
+}
+
 async function draw() {
   if (!visible.value)
     return
@@ -117,7 +149,7 @@ async function draw() {
     context.drawImage(field, (CANVAS_W - CANVAS_W * scale) / 2 + 10, (CANVAS_H - CANVAS_H * scale) / 2 + 8, CANVAS_W * scale, CANVAS_H * scale)
   }
   const lands = [...displayLands.value].sort((a, b) => position(a).y - position(b).y)
-  const textures = await Promise.all(lands.map(land => loadImage(textureUrl(land)).catch(() => null)))
+  const textures = await Promise.all(lands.map(land => loadFirstImage(textureUrls(land))))
   lands.forEach((land, index) => {
     const texture = textures[index]
     if (!texture)
@@ -126,7 +158,8 @@ async function draw() {
     const large = Number(land?.plantSize) > 1
     const drawWidth = large ? MERGED_W : LAND_W
     const drawHeight = large ? MERGED_H : LAND_H
-    if (Number(land?.level) === 5 && !large) {
+    // 旋转只作用于单块地：合种素材本身就是正向铺满 2×2 的。
+    if (ROTATED_LAND_LEVELS.has(Number(land?.level)) && !large) {
       context.save()
       context.translate(x, y)
       context.rotate(Math.PI)

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 12,
-  "build": 328,
-  "version": "3.50.12",
-  "updatedAt": "2026-12-08T18:18:26.209Z",
+  "patch": 13,
+  "build": 329,
+  "version": "3.50.13",
+  "updatedAt": "2026-12-09T03:11:27.642Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.13",
+      "build": 329,
+      "date": "2026-12-09",
+      "summary": "修复土地详情页场景视图不显示蓝晶土地",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.12",
       "build": 328,

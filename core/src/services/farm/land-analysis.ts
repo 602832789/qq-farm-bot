@@ -433,9 +433,11 @@ function buildLandDetail(land: any, options: { friendMode?: boolean; landsMap?: 
     const mutantEffects = getMutantEffectsByIds(mutantConfigIds).map((effect: any) => effect.id === 18
         ? { ...effect, collections: getPlantCollectionMutations(plant, currentPhase) }
         : effect);
-    // 协议没有独立的“紫晶共鸣”布尔值：紫金土地由 level 标识，
+    // 协议没有独立的“紫晶共鸣”布尔值：紫金 / 蓝晶土地由 level 标识，
     // 是否存在加成及具体比例必须以服务端 LandInfo.buff.plant_exp_bonus 为准。
-    const purpleCrystalResonanceExpBonus = level === 5 && mutantConfigIds.length > 0
+    // 6 级蓝晶土地的 plant_mutant_exp_bonus（12500）比 5 级紫金（12000）更高，
+    // 只判 level === 5 会让蓝晶上的变异作物拿不到共鸣加成。
+    const purpleCrystalResonanceExpBonus = level >= 5 && mutantConfigIds.length > 0
         ? Math.max(0, landBuff.plantExpBonus)
         : 0;
     const displayPlantId = getMutantDisplayPlantId(plantId, mutantConfigIds);
