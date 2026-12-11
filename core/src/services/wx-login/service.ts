@@ -259,34 +259,50 @@ export class WxLoginService {
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
         const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: 'web' });
         /**
-         * `pcyyb_oauth` 现在只认 POST，且参数必须放 query、body 必须为空。
+         * `pcyyb_oauth?login_type=WX` 的鉴权分支，实测结论（已推翻早期判断）。
          *
-         * UAL 接入层会按「请求体里的 login_type」挑鉴权分支：body 里有
-         * `login_type: 'WX'` 就走微信授权分支并要有效 cookie，GET 没有 body 时
-         * 回退去读 query，于是同样落进那条分支 —— 两条路都返回
-         * `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}`，看起来像「授权失效」，
-         * 实际是请求形态不对。POST + query + 空 body 能过鉴权层，返回业务层的
-         * `-109 RC_PARAMS_INVALID`（参数无效），说明请求已经进到业务处理。
+         * 请求形态矩阵（2026-12-11 实测）：
+         *   GET  ?login_type=WX  → 403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}
+         *   POST ?login_type=WX  → 200 {"code":-109,"msg":"RC_PARAMS_INVALID"}
+         *   POST body{"login_type":"WX"} → 403 -107
+         *   GET/POST ?login_type=wx|Wx|WECHAT|1|gameassist|2 → 200 -109
+         *
+         * 早期把 `-107 → -109` 当成「修好了」，这是错的：`login_type` 只有 `WX`
+         * 有专属分支，其余取值（包括完全不传）一律落到 `-109 RC_PARAMS_INVALID`
+         * 兜底。所以 POST + query 让 `login_type` 被忽略，等于把请求从微信授权
+         * 分支踢了出去 —— 状态码从 403 变成 200，但业务上什么都没做成。
+         *
+         * 真正进微信分支的是 `login_type=WX`，而它现在要求「已激活的 guid」：
+         * 5 项（guid 经 WS PING 激活 / Ual-Access-Token=Cookie:guid /
+         * YYBAppClient UA / Referer / state=guid）逐项叠加、逐项消融，结果全部
+         * 恒为 403 -107 —— 连 cookie 与 header 都不参与判定，说明 guid 是服务端
+         * 查表状态，不在请求里。`pcyyb_oauth` 与 guid 激活端点
+         * （`/pc_yyb/subscribe`）目前都拒绝外部接入，故此处保持 GET 原始形态，
+         * 失败时把业务码原样抛出，由 recovery-policy 归类为 refresh_rejected
+         * 并引导用户重新扫码。
          */
-        const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies, { method: 'POST' });
+        const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies);
         let callbackData: any = {};
         try {
             callbackData = JSON.parse(callback.body.toString('utf8'));
         } catch {
             // OAuth 回调可能是 HTML，忽略即可。
         }
-        // 业务码必须原样带出来：-107 是鉴权层拒绝（请求形态不对），-109 是参数无效
-        // （code 过期/已用过），两者对用户的可操作建议完全不同。只报
-        // 「HTTP 403」等于把唯一能定位问题的字段丢了 —— 这次就是靠它才认出
-        // 问题出在请求方法上，而不是授权过期。
+        // 业务码必须原样带出来：-107 是鉴权层拒绝（缺已激活 guid），-109 是参数
+        // 无效（code 过期/已用过/分支不匹配），两者对用户的可操作建议完全不同。
+        // 只报「HTTP 403」等于把唯一能定位问题的字段丢了。
         const businessCode = typeof callbackData?.code === 'number' ? callbackData.code : null;
         const businessMsg = String(callbackData?.msg || '').trim();
         if (callback.status < 200 || callback.status >= 400) {
             const detail = businessCode === null ? '' : `: code=${businessCode} msg=${businessMsg || '未知错误'}`;
-            throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})${detail}`);
+            const hint = businessCode === -107 ? '（应用宝网关要求已激活的客户端标识，请重新扫码）' : '';
+            throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})${detail}${hint}`);
         }
         if (businessCode !== null && businessCode !== 0) {
-            throw new Error(`WeChat authorization callback failed: code=${businessCode} msg=${businessMsg || '未知错误'}`);
+            const hint = businessCode === -109
+                ? '（授权码已过期或已使用，请重新扫码）'
+                : businessCode === -107 ? '（应用宝网关要求已激活的客户端标识，请重新扫码）' : '';
+            throw new Error(`WeChat authorization callback failed: code=${businessCode} msg=${businessMsg || '未知错误'}${hint}`);
         }
         const nickname = extractNickname(callback.body);
         const callbackInfo = callbackData?.user_info || callbackData?.userInfo || {};

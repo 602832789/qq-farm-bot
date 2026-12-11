@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 19,
-  "build": 335,
-  "version": "3.50.19",
-  "updatedAt": "2026-12-11T15:40:55.370Z",
+  "patch": 20,
+  "build": 336,
+  "version": "3.50.20",
+  "updatedAt": "2026-12-11T16:35:59.710Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.20",
+      "build": 336,
+      "date": "2026-12-12",
+      "summary": "常规更新",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.19",
       "build": 335,

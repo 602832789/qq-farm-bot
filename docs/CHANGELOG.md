@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.20 | #336 | 2026-12-12 | 常规更新 | — |
 | v3.50.19 | #335 | 2026-12-11 | 修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读 | — |
 | v3.50.18 | #333 | 2026-12-11 | 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页 | — |
 | v3.50.17 | #332 | 2026-12-11 | 同步上游 li/main：川蜀纪行（宠物旅行）、日志降噪与批处理、密友领奖等级修复、客户端 1.18.1.14 | — |
@@ -373,6 +374,86 @@ flowchart TB
 #### 待用户操作
 
 账号 `1`（神拽°）的 `refreshtoken` 已被服务端作废（`-109`，`expires_at` 停在 2026-12-08），只能重新扫码。扫码链路现已修通：新建任务 → 出二维码 → 扫码 → 回调换 loginBuffer → 换 Code 全链路可走。
+
+### 2026-12-11 · v3.50.20（#336） · 推翻 v3.50.19 结论：guid 激活机制落地 + `-109` 诊断文案
+
+**核心纠正**：v3.50.19 把「`GET 403` 变 `POST 200`」当成修好了 403，这是误判。本轮实测证明那次改动只是让 `login_type` 被忽略、请求从微信授权分支被踢了出去 —— 状态码好看了，业务上什么都没做成。已回退为 GET + query，并把真实边界写进注释与测试。
+
+#### 一、`pcyyb_oauth` 请求形态全矩阵（2026-12-11 实测）
+
+| 请求形态 | 结果 |
+| --- | --- |
+| `GET ?login_type=WX` | `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}` |
+| `POST ?login_type=WX`（body 空） | `200 {"code":-109,"msg":"RC_PARAMS_INVALID"}` |
+| `POST` + JSON body `login_type:"WX"` | `403 -107` |
+| `GET/POST ?login_type=wx/Wx/wX/WECHAT/1/2/gameassist/qq` | `200 -109` |
+| `POST` + query **不传** `login_type` | `200 -109` |
+| `POST` + form-urlencoded | `500`，`Trpc-Error-Msg: unmarshal json err` |
+
+**关键推论**：`login_type` 只有 `WX` 有专属分支，其余取值（含完全不传）一律落到 `-109 RC_PARAMS_INVALID` 兜底。所以 `POST + query` 等于把 `login_type` 整个忽略 —— 那条路径根本没进微信授权分支。
+
+#### 二、截图所述「5 项校验」逐项验证：全部不参与
+
+按截图逐项叠加、再逐项消融，每一轮结果恒为 `403 -107`：
+
+| 项 | 叠加后 | 单独缺失后 |
+| --- | --- | --- |
+| ① guid 经 WS PING 激活 | `403` | `403` |
+| ② `Ual-Access-Token` = `Cookie: guid` | `403` | `403` |
+| ③ `YYBAppClient/5.10.8200.6949` UA | `403` | `403` |
+| ④ `Referer: https://open.weixin.qq.com/` | `403` | `403` |
+| ⑤ `state` = guid（cookie 去引号） | `403` | `403` |
+
+连「cookie 里根本没有 guid」也是 `403`，与「5 项全齐」无法区分。**结论：guid 是服务端查表状态，不在 HTTP 头里** —— 请求侧再怎么补都改变不了判定结果。
+
+另测：`Ual-Access-Guid`（上一轮用的头名）与 `Ual-Access-Token`（截图写的头名）**结果完全一致**，头名不是差异点。
+
+#### 三、guid 激活端点探测：16 条路径无一接受 WS 升级
+
+| 路径 | WS 升级结果 |
+| --- | --- |
+| `/pc_yyb/subscribe` | `400 -5 not allow request this interface` |
+| `/pc_yyb_auth/subscribe` | `400 -5` |
+| `/subscribe`（根） | `400 Bad Request`（唯一不给理由的） |
+| `/pc_yyb/ws`、`/pc_yyb/websocket`、`/pcyyb_ws` 等 11 条 | `404 code:12 no handle for path` |
+| `/pc_yyb/subscribe/`（带斜杠） | `404 code:12` |
+
+补 UAL 头（`Ual-Access-Businessid`/`Timestamp`/`Nonce`/`Requestid`/`Signature` 全套）、YYB UA、`Origin`、`Sec-WebSocket-Protocol`、TRPC 流式 content-type（`application/trpc`/`trpc-stream`/`grpc`/`octet-stream`/`text/event-stream`）、SSE `Accept` —— **全部同样拒绝**。
+
+对照实验：`pcyyb_get_user_info` 在补 UAL 全套后从 `400 -5` 变成 `200`，证明 UAL 头确实是 TRPC 网关准入条件，但 `subscribe` 即使带对 UAL 也拒绝 —— 说明拒绝理由不是「头不对」。
+
+#### 四、`-109` 的真实语义（用户报的那条）
+
+用 `data/accounts.json` 里账号 1 的真实凭据直打 `pcyyb_refresh_token_auth`：
+
+| 输入 | 返回 |
+| --- | --- |
+| 真实 openid + 真实 refreshToken + `loginType:"WX"` | `-109 RC_PARAMS_INVALID` |
+| 同上但 `loginType:"wx"` | `-109 RefreshToken invalid login type wx` |
+| 同上但去掉 `loginType` | `-109 RefreshToken invalid login type ` |
+| 空 body `{}` / 扁平结构 | `-109 RefreshToken empty token` |
+| 真实 refreshToken + 假 openid | `-109 RC_PARAMS_INVALID` |
+| 假 refreshToken + 真实 openid | `-109 RC_PARAMS_INVALID` |
+
+该账号 `expires_at` 停在 **2026-12-08**，探测时已是 **2026-12-11** —— token 已过期 3 天。`-109` 就是「refresh token 已被吊销」的正确表达，不是请求形状问题。`recovery-policy` 早已把它归类为 `refresh_rejected` + `needsRescan`，这条是对的。
+
+#### 五、代码改动
+
+- **新增 `core/src/services/wx-login/guid-registration.ts`**：`createGuid()` / `isValidGuid()` / `registerAppStoreGuid()`。WS 地址由调用方传入、不硬编码；失败错误前缀固定为 `WeChat client GUID registration ...` 供路由层归类。**默认不在主链路启用**（端点拒绝外部接入），等地址可用再接。
+- **`service.ts`**：OAuth 回调回退为 GET + query；重写那段被证伪的注释为完整请求形态矩阵；`-107`/`-109` 错误串追加可操作提示（`（授权码已过期或已使用，请重新扫码）` / `（应用宝网关要求已激活的客户端标识，请重新扫码）`）。
+- **新增 `core/tests/wx-guid-registration.test.js`**（8 条）：本地起同协议 WS 服务端，断言 guid 格式、PING 负载严格形状、PONG 判定、超时/拒绝/连接失败三类错误归类、非法 guid 提前拒绝。
+- **`wx-login.test.js`**：原「必须走 POST」一条改为断言 GET + query + 空 body，并注明 POST 会让 `login_type` 被忽略。
+
+#### 六、验证
+
+- 后端 `node --test tests/*.test.js`：**1444 全绿**（原 1436 + 新增 8）。
+- 前端 `node --test tests/*.test.mjs`：**458 全绿**。
+- `core` eslint：新增文件 **0 错**（全库历史遗留 66 条不变）。
+- `npx tsc`：干净。
+
+#### 待用户操作
+
+账号 `1`（神拽°）只能重新扫码 —— 这不是代码能修的，是 refresh token 已被服务端吊销。重新扫码后若仍报 `-107`，则确认为应用宝侧新增的 guid 强制要求，需要真实客户端才能过。
 
 ### 2026-12-11 · v3.50.18（#333） · 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页
 

@@ -58,12 +58,15 @@ test('WeChat confirm fetches user info and uses nick_name for the session nickna
     }
 });
 
-test('OAuth 回调必须走 POST 且参数放 query：GET 会被 UAL 拦成 403 RC_NO_AUTH_ERR', async () => {
-    // 线上实测（2026-12）：pcyyb_oauth 的 UAL 接入层按「请求体里的 login_type」
-    // 挑鉴权分支 —— body 里有 login_type:WX 就走微信授权分支并要有效 cookie；
-    // GET 没有 body 时回退去读 query，于是同样落进那条分支，两条路都返回
-    // 403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}。POST + query + 空 body 才能过鉴权层。
-    // 这个契约只能靠 mock 断言「方法 + 参数位置」来钉住，真实 code 拿不到。
+test('OAuth 回调保持 GET + login_type 在 query：POST 会让 login_type 被忽略', async () => {
+    // 实测矩阵（2026-12-11）：
+    //   GET  ?login_type=WX             → 403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}
+    //   POST ?login_type=WX             → 200 {"code":-109,"msg":"RC_PARAMS_INVALID"}
+    //   GET/POST ?login_type=<非WX>     → 200 -109（兜底码，连不传都一样）
+    //   POST body{"login_type":"WX"}    → 403 -107
+    // 也就是说：POST + query 会把 login_type 整个忽略掉，请求根本没进微信授权分支。
+    // 早期把「403 变 200」当成修好了是误判，这里钉住正确的形态：GET + query。
+    // 真实 code 拿不到，只能靠 mock 断言「方法 + 参数位置」。
     const originalFetch = globalThis.fetch;
     const calls = [];
     const responses = [
@@ -94,12 +97,16 @@ test('OAuth 回调必须走 POST 且参数放 query：GET 会被 UAL 拦成 403 
         await new WxLoginService().confirm(session);
 
         const callbackCall = calls[0];
-        assert.equal(new URL(callbackCall.url).pathname, '/pc_yyb/pcyyb_oauth');
-        assert.equal(callbackCall.init.method, 'POST', 'OAuth 回调必须用 POST，GET 会被 UAL 拦成 403');
         const callbackUrl = new URL(callbackCall.url);
+        assert.equal(callbackUrl.pathname, '/pc_yyb/pcyyb_oauth');
+        // 不显式传 method 时 request() 默认 GET。
+        assert.ok(
+            callbackCall.init.method === undefined || callbackCall.init.method === 'GET',
+            `OAuth 回调必须用 GET，实际 ${String(callbackCall.init.method)}：POST + query 会让 login_type 被忽略`,
+        );
         assert.equal(callbackUrl.searchParams.get('login_type'), 'WX', 'login_type 必须放 query');
         assert.equal(callbackUrl.searchParams.get('code'), 'oauth-code');
-        assert.equal(callbackCall.init.body, undefined, 'body 必须为空，带 body 会落进微信授权分支');
+        assert.equal(callbackCall.init.body, undefined, 'body 必须为空，带 body 会落进需要已激活 guid 的分支');
 
         // cookie 为空时从响应体回落取凭据。
         assert.equal(session.openid, 'openid-from-body');
