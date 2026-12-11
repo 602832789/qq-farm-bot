@@ -2,7 +2,7 @@
 import type { FertilizerTimeUnit } from '@/utils/fertilizer-time'
 import { NCheckbox, NCheckboxGroup } from 'naive-ui/es/checkbox'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import MilkTeaActivityPanel from '@/components/settings/MilkTeaActivityPanel.vue'
 import StrategySettingsPanel from '@/components/settings/StrategySettingsPanel.vue'
 import StrategyTimingPanel from '@/components/settings/StrategyTimingPanel.vue'
@@ -69,7 +69,7 @@ const accountStore = useAccountStore()
 const activityCenterStore = useActivityCenterStore()
 const friendStore = useFriendStore()
 const { currentAccountId } = storeToRefs(accountStore)
-const { activities: activityDirectory, serverNow: activityServerNow } = storeToRefs(activityCenterStore)
+const { activities: activityDirectory, serverClockOffset: activityServerClockOffset, loadedAccountId: activityLoadedAccountId, loading: activityDirectoryLoading } = storeToRefs(activityCenterStore)
 const effectiveAccountId = computed(() => String(currentAccountId.value || props.currentAccountId || ''))
 const friendsLoading = ref(false)
 const friendsError = ref('')
@@ -161,22 +161,51 @@ const editSnapshot = ref<{ strategy: any, automation: any } | null>(null)
 // 判定来源：优先读活动目录里该玩法的真实 endTime（`/api/activity-center/activities`），
 // 目录没加载到才退回硬编码窗口常量。之前是纯硬编码，新活动结束后必须手动补常量，
 // 牧歌初启与以薯换福就是因为没补而一直显示 —— 改成动态判定后不需要再维护。
+const activityClockNow = ref(Date.now())
+const activityClockTimer = window.setInterval(() => {
+  activityClockNow.value = Date.now()
+}, 1000)
+onUnmounted(() => window.clearInterval(activityClockTimer))
 const activityDirectorySource = computed(() => ({
   activities: activityDirectory.value as any[],
-  nowMs: Number(activityServerNow.value) || Date.now(),
+  nowMs: activityClockNow.value + (Number(activityServerClockOffset.value) || 0),
 }))
 /** 目录查不到时的兜底：这两个活动的窗口常量仍然保留，但只在目录不可用时生效。 */
 const ACTIVITY_FALLBACK_WINDOWS: Record<string, { startMs: number, endMs: number }> = {
   happy: SHARE_REWARD_ACTIVITY_WINDOW,
   milk: MILK_TEA_ACTIVITY_WINDOW,
 }
-function activityEnded(gameplayKey: string) {
-  return isActivityGameplayEnded(gameplayKey, activityDirectorySource.value, ACTIVITY_FALLBACK_WINDOWS[gameplayKey] || null)
+const activityDirectoryReady = computed(() => {
+  const accountId = effectiveAccountId.value
+  return !!accountId
+    && String(activityLoadedAccountId.value || '') === accountId
+    && !activityDirectoryLoading.value
+})
+function activityEnded(
+  gameplayKey: string,
+  identity?: { activityIds?: readonly string[], names?: readonly string[], unknownIsEnded?: boolean },
+) {
+  return isActivityGameplayEnded(
+    gameplayKey,
+    activityDirectorySource.value,
+    ACTIVITY_FALLBACK_WINDOWS[gameplayKey] || null,
+    identity,
+  )
 }
 const shareRewardEnded = computed(() => activityEnded('happy'))
 const milkTeaEnded = computed(() => activityEnded('milk'))
-const mugeEnded = computed(() => activityEnded('muge'))
-const yishuEnded = computed(() => activityEnded('yishuhuanfu'))
+// 牧歌 / 以薯换福：目录状态是权威。目录加载期间先隐藏，加载后按 gameplayKey、活动 ID、名称匹配；
+// 目录已加载但找不到匹配条目（往期/下架）或条目缺结束时间时，都不再冒险显示开关。
+const mugeEnded = computed(() => !activityDirectoryReady.value || activityEnded('muge', {
+  activityIds: ['2026111700', '2026111702', '2026111703', '2026111704', '2026111705'],
+  names: ['牧歌初启'],
+  unknownIsEnded: true,
+}))
+const yishuEnded = computed(() => !activityDirectoryReady.value || activityEnded('yishuhuanfu', {
+  activityIds: ['2026111707', '2026111708', '2026111709'],
+  names: ['以薯换福'],
+  unknownIsEnded: true,
+}))
 const showMilkTeaActivity = computed(() => !milkTeaEnded.value)
 const milkTeaSettings = computed(() => MILK_TEA_AUTOMATION_OPTIONS)
 // 牧歌初启自动化开关（BUGDey 版五个 UI 开关；muge_personality_settle 由自动答题流程内部驱动，不单独展示）。

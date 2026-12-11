@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 25,
-  "build": 350,
-  "version": "3.50.25",
-  "updatedAt": "2026-12-11T19:51:23.162Z",
+  "patch": 26,
+  "build": 351,
+  "version": "3.50.26",
+  "updatedAt": "2026-12-11T20:20:23.051Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.26",
+      "build": 351,
+      "date": "2026-12-12",
+      "summary": "活动开关严格跟随目录往期状态并补齐牧歌以薯换福匹配",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.25",
       "build": 350,

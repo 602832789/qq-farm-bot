@@ -27,7 +27,7 @@ test('判定统一走 activity-visibility 工具，组件里不再直接比 endM
 test('工具函数优先读目录 endTime，目录缺失才退回兜底窗口', () => {
   // 目录命中分支
   assert.match(visibility, /activity\.gameplayKey === gameplayKey/)
-  assert.match(visibility, /ends\.every/)
+  assert.match(visibility, /validEnds\.length === matched\.length/)
   // 兜底分支
   assert.match(visibility, /fallback\.endMs/)
   // 两者都没有时视为未结束（宁可多显示，不误藏）
@@ -39,6 +39,11 @@ test('四个活动都挂上了隐藏条件', () => {
   assert.match(settings, /<MilkTeaActivityPanel v-if="!milkTeaEnded"/)
   assert.match(settings, /<section v-if="!mugeEnded"/)
   assert.match(settings, /<YishuHuanfuActivityPanel v-if="!yishuEnded"/)
+  // 目录旧版/缺 gameplayKey 时，按活动 ID 与活动名识别；目录加载完成仍找不到就隐藏。
+  assert.match(settings, /activityIds: \['2026111700', '2026111702', '2026111703', '2026111704', '2026111705'\]/)
+  assert.match(settings, /activityIds: \['2026111707', '2026111708', '2026111709'\]/)
+  assert.match(settings, /unknownIsEnded: true/)
+  assert.match(settings, /!activityDirectoryReady\.value \|\| activityEnded/)
 })
 
 test('兜底窗口常量仍然保留，只用于目录不可用', () => {

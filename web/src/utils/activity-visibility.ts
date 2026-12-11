@@ -42,28 +42,57 @@ export interface FallbackWindow {
   endMs: number
 }
 
+export interface ActivityIdentity {
+  /** 目录版本未标 gameplayKey 时，用活动组/子活动 ID 识别。 */
+  activityIds?: readonly string[]
+  /** 目录既无玩法键也无 ID 关联时，用标准目录名称兜底匹配。 */
+  names?: readonly string[]
+  /**
+   * 目录已加载但找不到该活动，或条目没有 endTime 时，按结束处理。
+   * 仅用于目录是唯一权威来源的限时活动，避免目录列为往期/已下架时仍露出开关。
+   */
+  unknownIsEnded?: boolean
+}
+
 /**
  * 判断某个玩法的活动是否已经结束。
  *
  * @param gameplayKey 活动目录里的 `gameplayKey`（`muge` / `yishuhuanfu` / `milk` / `happy` ...）
  * @param source      目录快照与服务器时间
- * @param fallback    目录查不到时用的兜底窗口；不传则视为未结束
+ * @param fallback    目录查不到时用的兜底窗口
+ * @param identity    目录兼容匹配条件；给出时同时按活动 ID / 名称识别
  */
 export function isActivityGameplayEnded(
   gameplayKey: string,
   source: ActivityWindowSource,
   fallback?: FallbackWindow | null,
+  identity?: ActivityIdentity,
 ): boolean {
-  const matched = source.activities.filter(activity => activity.gameplayKey === gameplayKey)
+  const ids = new Set((identity?.activityIds || []).map(String))
+  const names = new Set((identity?.names || []).map(normalizeName))
+  const matched = source.activities.filter((activity) => {
+    if (activity.gameplayKey === gameplayKey)
+      return true
+    if (activity.activityIds?.some(id => ids.has(String(id))))
+      return true
+    return !!activity.name && names.has(normalizeName(activity.name))
+  })
 
   // 目录里有该玩法：以条目 endTime 为准。同一玩法可能有多期，只要还有一期没结束就算未结束。
   if (matched.length > 0) {
-    const ends = matched
-      .map(activity => toMs(activity.endTime))
-      .filter((value): value is number => value !== null)
-    // 全部条目都没有 endTime（服务端没下发）时不能据此判结束，退回兜底。
-    if (ends.length > 0)
-      return ends.every(endMs => source.nowMs > endMs)
+    const ends = matched.map(activity => toMs(activity.endTime))
+    const validEnds = ends.filter((value): value is number => value !== null)
+    if (validEnds.some(endMs => source.nowMs < endMs))
+      return false
+    if (validEnds.length === matched.length && validEnds.length > 0)
+      // 与 ActivityDirectoryPage.activityStatus 保持一致：endTime 到达当秒即算已结束。
+      return true
+    if (identity?.unknownIsEnded)
+      return true
+  }
+  else if (identity?.unknownIsEnded) {
+    // 目录已加载后仍无匹配：此活动当前不在活动目录中，按已结束/已下架处理。
+    return true
   }
 
   if (fallback && Number.isFinite(fallback.endMs))
@@ -76,6 +105,10 @@ export function isActivityGameplayEnded(
 export function activityGameplayName(gameplayKey: string, activities: readonly ActivityWindowLike[]): string {
   const matched = activities.find(activity => activity.gameplayKey === gameplayKey && activity.name)
   return String(matched?.name || '')
+}
+
+function normalizeName(value: string): string {
+  return value.trim().replace(/[\s·・]/g, '').toLowerCase()
 }
 
 function toMs(value: unknown): number | null {
