@@ -28,6 +28,8 @@ const mocks = {
     fullImpl: null,
     qqConfigured: true,
     qqRefreshImpl: null,
+    /** 打开后 isRescanOnlyAccount 恒真，用于验证一次性票据渠道不参与自动连回。 */
+    rescanOnly: false,
 };
 
 const storeMock = {
@@ -40,6 +42,10 @@ const wxCredentialMock = {
         && String(account.platform || '') === 'wx'
         && !!String(account.wxid || '').trim()
         && !!String(account.refreshtoken || '').trim(),
+    // 一次性票据渠道（雷电）只有 10 分钟量级的 loginBuffer，没有刷新端点，
+    // 不能免扫码恢复。默认测试账号都是长效凭据，这里返回 false；
+    // 需要覆盖时用 mocks.rescanOnly 打开。
+    isRescanOnlyAccount: account => !!mocks.rescanOnly && !!account,
     renewOAuthToken: async id => { mocks.tokenCalls.push(String(id)); return mocks.tokenImpl(String(id)); },
     ensureFreshGameCode: async id => { mocks.codeCalls.push(String(id)); return mocks.codeImpl(String(id)); },
     refreshAccountCredential: async id => { mocks.fullCalls.push(String(id)); return mocks.fullImpl(String(id)); },

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 20,
-  "build": 336,
-  "version": "3.50.20",
-  "updatedAt": "2026-12-11T16:35:59.710Z",
+  "patch": 21,
+  "build": 337,
+  "version": "3.50.21",
+  "updatedAt": "2026-12-11T17:59:04.624Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.21",
+      "build": 337,
+      "date": "2026-12-12",
+      "summary": "同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.20",
       "build": 336,

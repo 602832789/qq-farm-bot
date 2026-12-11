@@ -176,6 +176,9 @@ const INPUT_SURFACE = [
     ['system-update-routes.ts', 'tail', 'query', 'int', 'route'],
 
     ['wx-login-routes.ts', 'app_id', 'body', 'text', 'route'],
+    // 扫码渠道 id（gameassist / ldplayer / appstore）。不是数值：路由层先按
+    // registry 的渠道表做白名单校验，未登记或已停用一律 400，不会进入下游。
+    ['wx-login-routes.ts', 'channel', 'body', 'text', 'route'],
     ['wx-login-routes.ts', 'taskId', 'params', 'text', 'route'],
 
     // 活动中心：统一走 positiveDecimal / scanFriendGids / 动作白名单。

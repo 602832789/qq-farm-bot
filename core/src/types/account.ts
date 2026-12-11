@@ -17,6 +17,11 @@ export interface Account {
   accesstoken?: string;
   /** 换取游戏登录 Code 的原始凭证。 */
   loginBuffer?: string;
+  /**
+   * 扫码登录渠道 id（gameassist / ldplayer / appstore）。
+   * 决定续期时走哪个刷新端点；历史账号字段缺省，按应用宝凭据兼容处理。
+   */
+  wxLoginProvider?: string;
   expires_in?: number;
   expires_at?: number;
   wxCredentialRefreshedAt?: number;
@@ -29,6 +34,10 @@ export interface Account {
    * 时由 `addOrUpdateAccount` 清掉。缺失等价于 `false`。
    */
   wxCredentialNeedsRescan?: boolean;
+  /** 账号运行时状态（由 data-provider 投影，不落盘）。 */
+  runtimeState?: string;
+  /** 等待掉线重登的时间戳（仅 relogin_waiting 时有效）。 */
+  reloginAt?: number;
 }
 
 export interface AccountsData {

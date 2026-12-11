@@ -18,6 +18,9 @@ function loadAccounts(): AccountsData {
         const raw = readJsonFileStrict(ACCOUNTS_FILE, () => ({ accounts: [], nextId: 1 }));
         if (!raw || !Array.isArray(raw.accounts)) throw new Error('Invalid accounts data');
         const data = normalizeAccountsData(raw);
+        // 早期数据可能缺 createdAt（账号排序与「使用天数」都依赖它），
+        // 读到时顺手补齐并落盘一次，避免每次启动都重新归一化。
+        if (raw.accounts.some((account: any) => !Number(account?.createdAt))) saveAccounts(data);
         accountsCache = data;
         return cloneAccounts(data);
     } catch (error: any) {
@@ -75,6 +78,8 @@ function normalizeAccount(raw: any): Account {
     if (accessToken) account.accesstoken = accessToken;
     const loginBuffer = String(source.loginBuffer || '').trim();
     if (loginBuffer) account.loginBuffer = loginBuffer;
+    const provider = String(source.wxLoginProvider || '').trim();
+    if (provider) account.wxLoginProvider = provider;
     for (const key of ['expires_in', 'expires_at', 'wxCredentialRefreshedAt', 'wxCredentialLastAttemptAt'] as const) {
         const value = Number(source[key]);
         if (Number.isFinite(value) && value > 0) account[key] = value;
@@ -98,7 +103,7 @@ function addOrUpdateAccount(acc: Partial<Account> & { avatarUrl?: string; openid
     const cleanAccount: any = {};
     for (const key of [
         'id', 'name', 'code', 'platform', 'uin', 'qq', 'avatar', 'avatarUrl', 'nick',
-        'wxid', 'openid', 'refreshtoken', 'accesstoken', 'loginBuffer',
+        'wxid', 'openid', 'refreshtoken', 'accesstoken', 'loginBuffer', 'wxLoginProvider',
         'expires_in', 'expires_at', 'wxCredentialRefreshedAt', 'wxCredentialLastAttemptAt', 'wxCredentialRefreshError',
         'wxCredentialNeedsRescan',
     ]) {
@@ -164,6 +169,7 @@ function addOrUpdateAccount(acc: Partial<Account> & { avatarUrl?: string; openid
             ...(acc.refreshtoken ? { refreshtoken: String(acc.refreshtoken) } : {}),
             ...(acc.accesstoken ? { accesstoken: String(acc.accesstoken) } : {}),
             ...(acc.loginBuffer ? { loginBuffer: String(acc.loginBuffer) } : {}),
+            ...(acc.wxLoginProvider ? { wxLoginProvider: String(acc.wxLoginProvider) } : {}),
             ...(acc.expires_in ? { expires_in: Number(acc.expires_in) } : {}),
             ...(acc.expires_at ? { expires_at: Number(acc.expires_at) } : {}),
             ...(acc.wxCredentialRefreshedAt ? { wxCredentialRefreshedAt: Number(acc.wxCredentialRefreshedAt) } : {}),

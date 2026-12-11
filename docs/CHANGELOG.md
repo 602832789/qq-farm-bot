@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.21 | #337 | 2026-12-12 | 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用） | — |
 | v3.50.20 | #336 | 2026-12-11 | 推翻 v3.50.19 结论：pcyyb_oauth 回退 GET + query，guid 激活机制落地 | — |
 | v3.50.19 | #335 | 2026-12-11 | 修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读 | — |
 | v3.50.18 | #333 | 2026-12-11 | 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页 | — |
@@ -318,62 +319,128 @@ flowchart TB
 
 ## 详细记录
 
-### 2026-12-11 · v3.50.19（#335） · 修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读
+### 2026-12-11 · v3.50.21（#337） · 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用）
 
-**症状**：微信扫码登录报 `WeChat authorization callback failed (HTTP 403)`，重试无效；同时账号 `1`（神拽°）点「启动」返回 `404 Account not found`，但账号明明存在。
+同步点 `befd3c8e` → 上游 `8a272a93`（2 个提交 / 157 个文件改动 / 源码 17 个）。策略不变：后端与协议全量采纳；前端保留本地版式，只做增量移植。
 
-#### 根因一：`pcyyb_oauth` 的请求形态变了（403 的真因）
+本轮带来一个**重要认知更新**：上一版（v3.50.20）我实测出的「`pcyyb_oauth` 的 guid 是服务端查表状态、请求侧补不回来」，与上游的独立判断完全吻合 —— 上游在 `registry.ts` 里写的注释是「`appstore`：`pcyyb_oauth` 对任何 code 都返回 `403 / -107`」。上游因此没有继续在请求头上找原因，而是换了一条入口：改用 `/syzslogin/syzs_oauth`（appid `wxef99873dbfab493c`），实测带 code 返回 `200 -107`（业务层报错，不是网关 403），证明这条路能进到业务逻辑里。**结论：账号 `1`（神拽°）重新扫码时要选「腾讯手游助手」，不要选「应用宝」—— 应用宝入口已失效。**
 
-线上逐项探测（`curl` 打 `https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth`）得到确定的边界：
+#### 一、新架构：扫码渠道抽象层
 
-| 请求形态 | 结果 |
-| --- | --- |
-| `GET ?login_type=WX&code=…` | `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}` |
-| `POST ?login_type=WX&code=…`（body 空） | `200 {"code":-109,"msg":"RC_PARAMS_INVALID"}` ← 已进业务层 |
-| `POST` + body `{"login_type":"WX",…}` | `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}` |
-| `POST ?login_type=wx`（小写） | `200 {"code":-109,…}` |
+上游把「写死应用宝」拆成三个可插拔渠道，`core/src/services/wx-login/channels/` 是全新目录（7 个文件 / 1033 行）：
 
-结论：UAL 接入层按**请求体里的 `login_type`** 挑鉴权分支 —— body 里有 `login_type:'WX'` 就走微信授权分支并要有效 cookie；`GET` 没有 body 时回退去读 query，于是同样落进那条分支。两条路都回 `-107 RC_NO_AUTH_ERR`，看起来像「授权失效」，实际是**请求形态不对**。旧实现用 `GET`，因此 100% 失败。
+| 文件 | 行数 | 职责 |
+| --- | --- | --- |
+| `types.ts` | 123 | `ChannelId`、`ChannelCredential`、`ScanChannel` 契约、`ChannelExchangeError`、`loginBufferHostAppId()` |
+| `registry.ts` | 81 | `CHANNELS` / `DEFAULT_CHANNEL` / `CHANNEL_ORDER` / `UNAVAILABLE` 与 4 个查询函数 |
+| `http.ts` | 179 | `CookieJar`（按 Domain 分组 + 父域匹配）、`httpRequest`、`parseJson`、`numericCode` |
+| `credentials.ts` | 110 | `YYB_LOGIN_BUFFER_URL`、`SYZS_REFRESH_URL`、`SYZS_CHECK_LOGIN_URL`、`AUTH_ACCESS_KEY`、`requestTokenRefresh` |
+| `appstore.ts` | 234 | 应用宝渠道（**已停用**），含被手游助手复用的 `requestLoginBuffer()` |
+| `gameassist.ts` | 209 | 腾讯手游助手（**新默认**） |
+| `ldplayer.ts` | 87 | 雷电模拟器（一次性票据） |
 
-顺带排掉的三个误判（都实测过，别再重复踩）：
+**`ScanChannel` 契约**（三个方法，扩展新渠道只改 `channels/` + `registry.ts` 两处）：
 
-- **不是 cookie 问题**：整条链路（`qrconnect` → `l/qrconnect` 轮询 → 回调）`Set-Cookie` 一个都没有，cookie jar 全程为空；`SKFrmwRespCookie` 是反爬指纹，每次请求都变、回传也换不来标准 cookie。
-- **不是签名问题**：`pcyyb_refresh_token_auth` 与 `pcyyb_get_wx_login_buffer_auth` 用现有 `md5(payload+ts+key+nonce)` 签名均返回 `200`，乱写签名返回 `403` —— 签名算法仍然有效。
-- **不是 appid 缺失**：`GET` 补 `appid` / `scope` 仍 `403`。
+```ts
+interface ScanChannel {
+    id: ChannelId;
+    label: string;
+    description: string;
+    hostAppId: string;
+    /** 没有刷新能力时，掉线只能重扫；自动连回排程必须跳过。 */
+    canRefresh: boolean;
+    buildOAuth: () => OAuthSpec;
+    exchange: (code: string, ctx: ExchangeContext) => Promise<ChannelCredential>;
+    refresh?: (credential: ChannelCredential, ctx: RefreshContext) => Promise<ChannelCredential>;
+}
+```
 
-**修复**（`core/src/services/wx-login/service.ts`）：`confirm()` 的 OAuth 回调改为 `POST` + 参数留 query + body 空。验证：`confirm()` 对假 code 从 `403` 变为 `-109 RC_PARAMS_INVALID`，即请求已穿过鉴权层。
+#### 二、三个渠道的差异
 
-#### 根因二：凭据只从 cookie 读，响应体里的 `user_info` 被丢掉
+| 渠道 | id | appid | 回调地址 | `login_type` | 可刷新 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 腾讯手游助手 | `gameassist` | `wxef99873dbfab493c` | `https://yybadaccess.3g.qq.com/syzslogin/syzs_oauth` | 小写 `wx` | 是 | **默认** |
+| 雷电模拟器 | `ldplayer` | — | 同上 | 小写 `wx` | 否（一次性票据） | 可用 |
+| 应用宝 | `appstore` | `wxef99873dbfab493c` | `https://yybadaccess.3g.qq.com/pcyyb_oauth` | 大写 `WX` | 是 | **停用** |
 
-旧实现 `requiredCookie(session.cookies, 'openid')` / `'accesstoken'` 只认 cookie。而 `pcyyb_oauth` 的响应体里带 `user_info`（含 `openid` / `access_token` / `refresh_token` / `expires_in`），cookie 反而是空的 —— 只认 cookie 会在回调成功时抛 `did not provide openid`，把成功误报成失败。
+- **手游助手**：`state` 强制要求纯数字形态；`scope` 必须含 `snsapi_runtime_pcsdk`，否则 `exchange` 直接抛 `missing snsapi_runtime_pcsdk scope`（上游 `assertScope`）。这是它和应用宝最实质的区别 —— 那个 scope 才是拿到长效凭据的前提。
+- **雷电**：`canRefresh = false`。只有一张 10 分钟量级的 `loginBuffer`，没有刷新端点。掉线必须重扫，不能让面板给出「能自愈」的错觉。
+- **应用宝**：`canRefresh = true` 但已进 `UNAVAILABLE`。保留实现与下拉展示（便于解释历史账号为什么连不上），恢复时只需从 `UNAVAILABLE` 移除。
 
-**修复**：新增 `pickCredential()`，先读 cookie（保持旧行为），读不到回落到响应体；`openid` / `accesstoken` / `refreshtoken` 三处统一走它。删除已无调用点的 `requiredCookie`。
+#### 三、`loginBuffer` 的结构
 
-#### 根因三：错误信息把唯一定位字段丢了
+base64 编码的 protobuf，三个字段：`1 = ticket`、`2 = device`、`3 = hostAppId`。第三个字段用于**防渠道串用** —— 拿到 buffer 后要核对其声明的宿主 appid 是否与当前渠道一致。`types.ts` 里的 `loginBufferHostAppId()` 是手写解析（只读顶层 3 号字段，长度用 `BigInt` 移位累加，避开 `shift >= 32` 回绕），不引 protobuf 运行时。
 
-原实现只报 `HTTP 403`，响应体里的 `code=-107 RC_NO_AUTH_ERR` 被丢弃 —— 这次正是靠这个业务码才认出问题出在请求方法上。现在 `HTTP` 失败与业务码失败都会把 `code` / `msg` 原样带进错误串。
+#### 四、后端改动
 
-#### 根因四：`startAccount` 的 `false` 一码两用，把「该重新扫码」藏成 404
+- **`services/wx-login/service.ts`（整体替换，554 行改动 → 375 行）**：改为渠道驱动。新增 `STAGE_LABELS`（阶段中文名）、`describeChannelError()`（渠道错误转中文，含应用宝停用提示与 `-107` 专用文案）、`positiveSeconds()`、`resolveProvider()`（历史账号没有 `wxLoginProvider` 字段时按 `appstore` 兼容）、`toOAuthTokenSet()`。`createQrSession(channelId?)` 先查 `isChannelAvailable`；`confirm()` 返回值新增 `credential` 快照。
+- **`types/account.ts`**：新增 `wxLoginProvider?: string`（记录扫码用的渠道，掉线恢复时按渠道判断能不能自动连回）。
+- **`models/store/accounts.ts`（手工三方合并）**：采纳上游 4 处 —— `loadAccounts()` 补 `createdAt` 兜底落盘、`normalizeAccount` 读取并归一化 `wxLoginProvider`、字段白名单加 `'wxLoginProvider'`、账号投影带上该字段。**保留本地独有** `purgeAccountArtifacts(id)` 与它的注释（账号 id 复用需清缓存）。
+- **`services/wx-credential.ts`（`git merge-file` 零冲突）**：新增 `isRescanOnlyAccount()` / `rescanOnlyResult()` —— 一次性票据渠道直接返回 `needsRescan`，不再走注定失败的刷新。3 处入口都插了 `const rescan = rescanOnlyResult(account); if (rescan) return rescan;`，两处 `provider: account.wxLoginProvider`。
+- **`services/wx-keepalive.ts`（手工合并）**：`canRecoverAccount` 里 wx 分支先判 `isRescanOnlyAccount` 返回 `false`：
 
-`startAccount` 返回布尔：`false` 同时被「账号不存在」和「凭证已吊销、已跳过启动」两种情况用过，路由层只能统一回 `404 Account not found`。用户看到「账号找不到」，真实原因是「微信授权过期要重新扫码」，等于把唯一可操作的信息藏了。
+  ```ts
+  if (platformOf(account) === 'wx') {
+      // 雷电等一次性票据渠道只有一张 10 分钟量级的 loginBuffer，且没有刷新端点：
+      // 虽然字段上看「有长效凭证」，实际不能免扫码恢复，别让面板给出能自愈的错觉。
+      if (isRescanOnlyAccount(account)) return false;
+      return hasWxCredential(account) || !!String(account.loginBuffer || '').trim();
+  }
+  ```
 
-**修复**：改为三态 `{ ok, error?, message?, accountName? }`：
+  **保留本地独有** `wxCredentialRemainingMs`（替代上游的 `inspectAccountCodeHealth`）。
+- **`controllers/admin/wx-login-routes.ts`（本地零改动，直接采纳）**：新增 `GET /api/wx-login/channels`；`POST /tasks` 接受 `channel` 并做白名单 + 可用性双重校验；`publicTask` 增加 `channel` / `channel_label` / `can_refresh`；落库写 `wxLoginProvider` / `canRefresh` / `hostAppId`。
 
-- `ACCOUNT_NOT_FOUND` → `404`
-- `WX_RESCAN_REQUIRED` → `409`，`error` 首句给动作、技术原因放括号里：`微信授权已失效，请重新扫码登录（微信授权续期失败：code=-109 msg=RC_PARAMS_INVALID）`，并带 `accountName` / `needsRescan`
+#### 五、前端改动
 
-`account-routes.ts` 两处调用只 `.catch(() => {})` 不读返回值，无需改（`{ ok: false }` 不是 rejected promise）。
+- **`components/AccountModal.vue`（`git merge-file` 1 处冲突，已手工解决）**：新增 `BaseSelect` import、`WxScanChannel` 接口、`wxChannels` / `wxChannel` / `wxActiveChannelCanRefresh` 三个 ref、`wxChannelOptions` / `wxChannelDescription` 两个 computed、`loadWxChannels()` / `onWxChannelChange()`，扫码弹窗里加渠道下拉，创建任务时传 `channel: wxChannel.value`。**保留本地** `createRequestGuard` 体系（`wxFlowGuard` / `qqFlowGuard` / `loginSettingsGuard`）—— 冲突点正是这两套逻辑交汇处，解决结果是两者并存：
 
-#### 回归
+  ```ts
+  wxActiveChannelCanRefresh.value = task?.can_refresh !== false
+  if (wxFlowGuard.isStale(flowVersion)) {
+  ```
 
-- 后端 `1434 → 1436` 全绿（新增 2 条守护测试）
-- 前端 458 全绿，`web` eslint 0 error / 0 warning，两端 `tsc` 干净
-- `core/tests/auto-login-on-boot.test.js`：6 处布尔断言改三态；「凭证已失效」一条补断言 `error === 'WX_RESCAN_REQUIRED'` 与 `message` 含 `RC_PARAMS_INVALID`，防止有人把三态改回布尔
-- `core/tests/wx-login.test.js` 新增 2 条：① 断言 OAuth 回调 `method === 'POST'`、`login_type` 在 query、`body === undefined`，且 **cookies 为空时**仍能从响应体取到 `openid`/`accesstoken`/`refreshtoken`；② `-107` 与 `-109` 两个业务码都必须原样出现在错误里
+#### 六、删除与跳过
+
+- **删除 `core/src/services/wx-login/guid-registration.ts`（117 行）与 `core/tests/wx-guid-registration.test.js`（153 行）**。上一版新增它时是「等端点可用再接」，本轮采纳渠道抽象后 `grep -rn "guid-registration\|registerAppStoreGuid\|createGuid"` 只剩自身引用，零生产调用。它的探索结论（16 条 WS 路径全拒、5 项校验不参与判定）已完整记在 v3.50.20 记录与 `ARCHIVE-rules.md` 里，不会丢。
+- **跳过 `core/src/services/qq-bot-push.ts`**。上游在这个文件里修了 `wxLoginBuffer` → `loginBuffer` 的白名单 bug 并加了 `wxLoginProvider: session.channel`，但 `git log --all` 确认本地历史从未有过这个文件、`grep -rn "qq-bot-push"` 零引用 —— 属于既有固定偏差，不引入。
+
+#### 七、测试
+
+- **新增 `core/tests/wx-login-channels.test.js`（213 行，取上游）**：`makeLoginBuffer()` 构造器 + `reply()` mock 响应 + `CookieJar` 断言。覆盖渠道注册表完整性、`UNAVAILABLE` 拒绝创建任务、手游助手 `state` 数字校验、`scope` 缺失抛错、`loginBufferHostAppId` 解析、雷电 `canRefresh=false`。
+- **`core/tests/wx-login.test.js` 替换为上游版**：全面改写为渠道层测试。顺手修了两处 lint（`0x1a` → `0x1A`、`global.fetch` → `globalThis.fetch`）。
+- **`core/tests/code-preflight.test.js` 补 mock**：`wxCredentialMock` 加 `isRescanOnlyAccount`，并加 `mocks.rescanOnly` 开关：
+
+  ```js
+  // 一次性票据渠道（雷电）只有 10 分钟量级的 loginBuffer，没有刷新端点，
+  // 不能免扫码恢复。默认测试账号都是长效凭据，这里返回 false；
+  // 需要覆盖时用 mocks.rescanOnly 打开。
+  isRescanOnlyAccount: account => !!mocks.rescanOnly && !!account,
+  ```
+- **`core/tests/input-surface.test.js` 补登记**：新增 admin 路由字段 `channel` 必须登记，否则 `INPUT_SURFACE` 守卫红：
+
+  ```js
+  // 扫码渠道 id（gameassist / ldplayer / appstore）。不是数值：路由层先按
+  // registry 的渠道表做白名单校验，未登记或已停用一律 400，不会进入下游。
+  ['wx-login-routes.ts', 'channel', 'body', 'text', 'route'],
+  ```
+
+#### 八、文档
+
+`docs/wechat-connection.md` 插入上游 `## 2026-12-11 微信扫码渠道抽象层` 整节（17 行），位置在文件主标题后、原 `## 2026-12-01` 章节前。
+
+#### 九、回归
+
+- 后端 `node --test tests/*.test.js`：**1446 全绿**（原 1444 + 新增 213 行渠道测试的净增量，删掉的 8 条 guid 测试已抵扣）。
+- 前端 `node --test tests/*.test.mjs`：**458 全绿**。
+- `web` eslint：**0 error / 0 warning**。
+- `core` eslint：**64**（原基线 66 —— 上游 `service.ts` 整体替换掉了本地两处违规，净减 2）。上游新文件带入的 `import/first`、`ts/method-signature-style`、`unicorn/number-literal-case` 已用 `--fix` 修掉；`gameassist.ts` 的 `no-cond-assign` 手工改为 `for (let match = pattern.exec(html); match !== null; match = pattern.exec(html))`。
+- 两端 `tsc`：干净。
 
 #### 待用户操作
 
-账号 `1`（神拽°）的 `refreshtoken` 已被服务端作废（`-109`，`expires_at` 停在 2026-12-08），只能重新扫码。扫码链路现已修通：新建任务 → 出二维码 → 扫码 → 回调换 loginBuffer → 换 Code 全链路可走。
+账号 `1`（神拽°）重新扫码时，**渠道选「腾讯手游助手」**。应用宝入口已停用（`pcyyb_oauth` 对任何 code 都返回 `403 / -107`，这是网关层拦截，请求侧补不回来）。手游助手的 `syzs_oauth` 实测能进业务层（`200 -107`），是当前唯一可走的入口。
+
 
 ### 2026-12-11 · v3.50.20（#336） · 推翻 v3.50.19 结论：guid 激活机制落地 + `-109` 诊断文案
 
@@ -454,6 +521,63 @@ flowchart TB
 #### 待用户操作
 
 账号 `1`（神拽°）只能重新扫码 —— 这不是代码能修的，是 refresh token 已被服务端吊销。重新扫码后若仍报 `-107`，则确认为应用宝侧新增的 guid 强制要求，需要真实客户端才能过。
+
+### 2026-12-11 · v3.50.19（#335） · 修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读
+
+**症状**：微信扫码登录报 `WeChat authorization callback failed (HTTP 403)`，重试无效；同时账号 `1`（神拽°）点「启动」返回 `404 Account not found`，但账号明明存在。
+
+#### 根因一：`pcyyb_oauth` 的请求形态变了（403 的真因）
+
+线上逐项探测（`curl` 打 `https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth`）得到确定的边界：
+
+| 请求形态 | 结果 |
+| --- | --- |
+| `GET ?login_type=WX&code=…` | `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}` |
+| `POST ?login_type=WX&code=…`（body 空） | `200 {"code":-109,"msg":"RC_PARAMS_INVALID"}` ← 已进业务层 |
+| `POST` + body `{"login_type":"WX",…}` | `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}` |
+| `POST ?login_type=wx`（小写） | `200 {"code":-109,…}` |
+
+结论：UAL 接入层按**请求体里的 `login_type`** 挑鉴权分支 —— body 里有 `login_type:'WX'` 就走微信授权分支并要有效 cookie；`GET` 没有 body 时回退去读 query，于是同样落进那条分支。两条路都回 `-107 RC_NO_AUTH_ERR`，看起来像「授权失效」，实际是**请求形态不对**。旧实现用 `GET`，因此 100% 失败。
+
+顺带排掉的三个误判（都实测过，别再重复踩）：
+
+- **不是 cookie 问题**：整条链路（`qrconnect` → `l/qrconnect` 轮询 → 回调）`Set-Cookie` 一个都没有，cookie jar 全程为空；`SKFrmwRespCookie` 是反爬指纹，每次请求都变、回传也换不来标准 cookie。
+- **不是签名问题**：`pcyyb_refresh_token_auth` 与 `pcyyb_get_wx_login_buffer_auth` 用现有 `md5(payload+ts+key+nonce)` 签名均返回 `200`，乱写签名返回 `403` —— 签名算法仍然有效。
+- **不是 appid 缺失**：`GET` 补 `appid` / `scope` 仍 `403`。
+
+**修复**（`core/src/services/wx-login/service.ts`）：`confirm()` 的 OAuth 回调改为 `POST` + 参数留 query + body 空。验证：`confirm()` 对假 code 从 `403` 变为 `-109 RC_PARAMS_INVALID`，即请求已穿过鉴权层。
+
+#### 根因二：凭据只从 cookie 读，响应体里的 `user_info` 被丢掉
+
+旧实现 `requiredCookie(session.cookies, 'openid')` / `'accesstoken'` 只认 cookie。而 `pcyyb_oauth` 的响应体里带 `user_info`（含 `openid` / `access_token` / `refresh_token` / `expires_in`），cookie 反而是空的 —— 只认 cookie 会在回调成功时抛 `did not provide openid`，把成功误报成失败。
+
+**修复**：新增 `pickCredential()`，先读 cookie（保持旧行为），读不到回落到响应体；`openid` / `accesstoken` / `refreshtoken` 三处统一走它。删除已无调用点的 `requiredCookie`。
+
+#### 根因三：错误信息把唯一定位字段丢了
+
+原实现只报 `HTTP 403`，响应体里的 `code=-107 RC_NO_AUTH_ERR` 被丢弃 —— 这次正是靠这个业务码才认出问题出在请求方法上。现在 `HTTP` 失败与业务码失败都会把 `code` / `msg` 原样带进错误串。
+
+#### 根因四：`startAccount` 的 `false` 一码两用，把「该重新扫码」藏成 404
+
+`startAccount` 返回布尔：`false` 同时被「账号不存在」和「凭证已吊销、已跳过启动」两种情况用过，路由层只能统一回 `404 Account not found`。用户看到「账号找不到」，真实原因是「微信授权过期要重新扫码」，等于把唯一可操作的信息藏了。
+
+**修复**：改为三态 `{ ok, error?, message?, accountName? }`：
+
+- `ACCOUNT_NOT_FOUND` → `404`
+- `WX_RESCAN_REQUIRED` → `409`，`error` 首句给动作、技术原因放括号里：`微信授权已失效，请重新扫码登录（微信授权续期失败：code=-109 msg=RC_PARAMS_INVALID）`，并带 `accountName` / `needsRescan`
+
+`account-routes.ts` 两处调用只 `.catch(() => {})` 不读返回值，无需改（`{ ok: false }` 不是 rejected promise）。
+
+#### 回归
+
+- 后端 `1434 → 1436` 全绿（新增 2 条守护测试）
+- 前端 458 全绿，`web` eslint 0 error / 0 warning，两端 `tsc` 干净
+- `core/tests/auto-login-on-boot.test.js`：6 处布尔断言改三态；「凭证已失效」一条补断言 `error === 'WX_RESCAN_REQUIRED'` 与 `message` 含 `RC_PARAMS_INVALID`，防止有人把三态改回布尔
+- `core/tests/wx-login.test.js` 新增 2 条：① 断言 OAuth 回调 `method === 'POST'`、`login_type` 在 query、`body === undefined`，且 **cookies 为空时**仍能从响应体取到 `openid`/`accesstoken`/`refreshtoken`；② `-107` 与 `-109` 两个业务码都必须原样出现在错误里
+
+#### 待用户操作
+
+账号 `1`（神拽°）的 `refreshtoken` 已被服务端作废（`-109`，`expires_at` 停在 2026-12-08），只能重新扫码。扫码链路现已修通：新建任务 → 出二维码 → 扫码 → 回调换 loginBuffer → 换 Code 全链路可走。
 
 ### 2026-12-11 · v3.50.18（#333） · 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页
 
