@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.22 | #338 | 2026-12-12 | 宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留 | — |
 | v3.50.21 | #337 | 2026-12-12 | 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用） | — |
 | v3.50.20 | #336 | 2026-12-11 | 推翻 v3.50.19 结论：pcyyb_oauth 回退 GET + query，guid 激活机制落地 | — |
 | v3.50.19 | #335 | 2026-12-11 | 修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读 | — |
@@ -318,6 +319,61 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-12 · v3.50.22（#338） · 宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留
+
+三条前端调整，都是从实际使用里反馈出来的「找不到 / 关不掉」问题。核心判断是：**功能都在，入口位置和统计语义错了。**
+
+#### 一、宠物旅行入口从「个人」搬到「宠物」
+
+原本「宠物旅行」挂在「我的农场 → 个人」页的第二个页签里。宠物相关的玩法（喂食、守护、资本模式）全在「宠物小屋」，只有旅行单独放在个人页，用户要找一个宠物功能得先想到去个人页，违反直觉。
+
+- `web/src/views/Personal.vue`：删掉 `import PetTravelPanel`，`PersonalTab` 从 `'farm' | 'pet' | 'bag' | 'task'` 收窄为 `'farm' | 'bag' | 'task'`，`TABS` 与 `tabPanels` 同步删掉 `pet` 项。
+- `web/src/views/Pet.vue`：`PetTab` 从 `'pets' | 'logs' | 'capital'` 扩为 `'pets' | 'travel' | 'logs' | 'capital'`，页签顺序是「宠物管理 → 宠物旅行 → 守护记录 → 资本模式」，模板里 `<PetTravelPanel v-else-if="tab === 'travel'" />` 插在 pets 之后。
+
+现在宠物相关的四个页签集中在一处，不再跨页面找。产物侧已验证：`Personal-*.js` 里 `pet-travel` 字样为 0，`Pet-*.js` 里四个页签文案齐全。
+
+#### 二、宠物旅行自动化开关摆到旅行页顶部
+
+原本这套开关的入口是四级：**设置 → 活动设置 → 活动卡片 → 弹窗**。用户开了功能却找不到总开关，反馈「宠物旅行自动化开关没有」——开关是有的，是埋得太深。
+
+- `web/src/components/pet/PetTravelPanel.vue` 顶部新增一条常驻条：标题「宠物旅行自动化」+ 一句说明（自动选狗出游、缺货自动买食物、自动领信件 / 游历结算 / 川蜀纪行奖励、10 分钟一轮）+ 右侧 `BaseSwitch`。
+- 开关直接读写 `settings.automation.travel_auto_enabled`：`computed` 的 setter 先本地赋值让开关立刻响应，再 `settingStore.saveSettings(id, { automation })` 整份提交。后端 `/api/settings/save` 按 key 合并，只传 `automation` 不会动其它设置。
+- `loadAutomation()` 在首次进入与 `watch(currentAccountId)` 时各拉一次，切账号不会显示上一个账号的开关状态。
+- 这里只镜像**总开关**，7 个细项（自动出发 / 领信件 / 领结算 / 领川蜀纪行 / 守卫换狗 / 买食物）仍在设置页配，避免同一份状态在两处各写一遍。
+
+顺带修掉三处会让卡片显示错误的统计逻辑（`AccountFeatureSettings.vue`）：
+
+| 位置 | 原行为 | 修正后 |
+| --- | --- | --- |
+| `activityKeys` | 不含 `travel_auto_*` | 追加 7 个键，开了旅行自动化后卡片不再显示「未开启」 |
+| `summaryTags` | events 分支不认旅行 | 开启时补一个「宠物旅行」标签 |
+| `moduleEnabled` | 只看 `activityEnabledCount > 0` | 或上 `travel_auto_enabled`，卡片状态灯与实际一致 |
+| `setModuleEnabled` | 遍历 `activityKeys` 全量赋值 | `.filter(k => !k.startsWith('travel_auto_'))`，「一键关闭活动」不会连带关掉常驻的宠物旅行 |
+
+#### 三、过期活动的「开关和运行」：核实后后端本已正确
+
+用户要求「去除已经过期的活动开关和运行」。逐层查下来，**运行层与目录层本来就对，不需要改**，实际做的是补文案与删死代码：
+
+- **运行层**：`isActivityOpen(state)` 拿 `endTime` 与 `getServerTimeSec()` 比对；`activity-scheduler-registry.ts` 的 `evaluateDefinition` 按 `activityIds` 查 `activityWindowCache`，判定 `ended` 后直接销毁调度器。过期活动不会跑。
+- **目录层**：`ActivityDirectoryPage.vue` 早已把 `currentActivities`（非 ended）显示为大卡片，`pastActivities` / `pastGroups` 折叠进「往期活动」。
+- **分区层**：`ChuanShuActivityPage` 等处已有 `v-if="!shareRewardEnded"` / `v-if="!milkTeaEnded"`，过期分区不渲染。
+
+当前（2026-12-12）时间窗全部过期的活动：`RAIN_POEM`（09-08）、`CHARITY_FLOWER`（09-09）、`PET_DIARY`（10-12）、`WISH_SIGN`（10-07）、`SHARE_REWARD`（10-12）、`MILK_TEA`（11-16）、`MILK_TEA_BUSINESS`（11-14）。仍在跑的是 `牧歌初启`（`MUGE_ACTIVITY_IDS`，2026-11-17 起）、`以薯换福`、`节令小札`（常驻节气循环）。
+
+真正改掉的是两处：`AutomationSettingsForm.vue` 删掉 67 行「常驻玩法：宠物旅行自动化」区块（该组件自 v3.30.0 起已不被 `Settings.vue` 引用，唯一调用方 `RanchStrategy.vue` 恒传 `in-ranch`，`v-if="!inRanch"` 恒假，是纯死代码）；以及把两处「个人 → 宠物 → 旅行」的旧路径文案改成「宠物 → 宠物旅行」。
+
+#### 验证
+
+```text
+web npx tsc --noEmit        → 干净
+web npx eslint src          → 0 error / 0 warning
+node --test tests/*.test.mjs → pass 458 / fail 0
+vite build --outDir dist-verify → ✓ built in 35.53s
+```
+
+产物已同步到 `web/dist`（`index-Crx6bt4F.js`、`Personal-UxVHWHtQ.js`、`Pet-BqdEgcmB.js`）。构建走 `dist-verify` 再逐文件覆盖，是因为 `--emptyOutDir` 直接指向 `web/dist` 会触发沙箱的批量删除确认（`dist/activity` 有 526 个文件），而 `dist/game-config/plant_images` 是热同步写入的资源覆盖层，不能被清掉。
+
 
 ### 2026-12-11 · v3.50.21（#337） · 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用）
 

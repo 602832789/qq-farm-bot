@@ -6,7 +6,7 @@ import { ChuanshuPassTab } from '@/components/activity/gameplays/chuanshu'
 import { useAccountStore } from '@/stores/account'
 import { useTravelStore } from '@/stores/travel'
 
-/** 活动「川蜀纪行」只保留战令 pass；宠物旅行是长期玩法，已移到「个人 → 宠物 → 旅行」。 */
+/** 活动「川蜀纪行」只保留战令 pass；宠物旅行是长期玩法，已移到「宠物 → 宠物旅行」。 */
 const emit = defineEmits<{ back: [] }>()
 
 const accountStore = useAccountStore()

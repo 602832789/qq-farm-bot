@@ -3,18 +3,15 @@ import { ref, watch } from 'vue'
 import BagPanel from '@/components/BagPanel.vue'
 import FarmPanel from '@/components/FarmPanel.vue'
 import PersonalResourceStrip from '@/components/PersonalResourceStrip.vue'
-import PetTravelPanel from '@/components/pet/PetTravelPanel.vue'
 import TaskPanel from '@/components/TaskPanel.vue'
 import FarmPageHeader from '@/components/ui/FarmPageHeader.vue'
 
-type PersonalTab = 'farm' | 'pet' | 'bag' | 'task'
+type PersonalTab = 'farm' | 'bag' | 'task'
 
+// 「宠物旅行」已移到「宠物」页（宠物小屋 → 宠物旅行页签），不再挂在这里。
+// 宠物相关玩法统一收在宠物页，避免同一功能在两处入口。
 const TABS: Array<{ key: PersonalTab, label: string, icon: string }> = [
   { key: 'farm', label: '我的农场', icon: 'i-carbon-sprout' },
-  // 「宠物旅行」是常驻长期玩法。上游把它包在 PetPanelHost 里当「看护 + 旅行」双页，
-  // 但本地在 v3.30.0 的 4dacc149「我的农场去除我的宠物」里已删除 PetPanel.vue（本地固定偏差），
-  // 所以这里直接挂 PetTravelPanel，不再引入 PetPanelHost。
-  { key: 'pet', label: '宠物旅行', icon: 'i-carbon-dog-walker' },
   { key: 'bag', label: '我的背包', icon: 'i-carbon-box' },
   { key: 'task', label: '我的任务', icon: 'i-carbon-task' },
 ]
@@ -23,7 +20,6 @@ const currentTab = ref<PersonalTab>('farm')
 
 const tabPanels: Record<PersonalTab, any> = {
   farm: FarmPanel,
-  pet: PetTravelPanel,
   bag: BagPanel,
   task: TaskPanel,
 }

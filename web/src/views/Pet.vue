@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import PetTravelPanel from '@/components/pet/PetTravelPanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import FarmPageHeader from '@/components/ui/FarmPageHeader.vue'
@@ -8,7 +9,7 @@ import { useAccountStore } from '@/stores/account'
 import { usePetStore } from '@/stores/pet'
 import { useToastStore } from '@/stores/toast'
 
-type PetTab = 'pets' | 'logs' | 'capital'
+type PetTab = 'pets' | 'travel' | 'logs' | 'capital'
 
 const accountStore = useAccountStore()
 const petStore = usePetStore()
@@ -22,6 +23,8 @@ const savingCapital = ref(false)
 
 const tabs: { key: PetTab, label: string, icon: string }[] = [
   { key: 'pets', label: '宠物管理', icon: 'i-fas-paw' },
+  // 「宠物旅行」原挂在「个人」页，现统一收进宠物页：宠物相关玩法集中在一处。
+  { key: 'travel', label: '宠物旅行', icon: 'i-carbon-dog-walker' },
   { key: 'logs', label: '守护记录', icon: 'i-carbon-security' },
   { key: 'capital', label: '资本模式', icon: 'i-carbon-time' },
 ]
@@ -381,6 +384,8 @@ onMounted(load)
         </section>
       </div>
     </template>
+
+    <PetTravelPanel v-else-if="tab === 'travel'" />
 
     <section v-else-if="tab === 'logs'" class="flex flex-col farm-card rounded-lg lg:min-h-0 lg:flex-1 lg:overflow-hidden">
       <div class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 px-4 py-3 dark:border-gray-700">

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 21,
-  "build": 337,
-  "version": "3.50.21",
-  "updatedAt": "2026-12-11T17:59:04.624Z",
+  "patch": 22,
+  "build": 338,
+  "version": "3.50.22",
+  "updatedAt": "2026-12-11T19:20:41.287Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.22",
+      "build": 338,
+      "date": "2026-12-12",
+      "summary": "宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.21",
       "build": 337,

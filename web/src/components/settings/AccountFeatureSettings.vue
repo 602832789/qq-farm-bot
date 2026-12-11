@@ -242,6 +242,15 @@ const activityKeys = computed(() => [
   'yishu_share',
   'yishu_claim_commission',
   'yishu_auto_sell',
+  // 宠物旅行是常驻长期玩法（不是限时活动），但配置入口归在活动卡片里，
+  // 所以要算进「已开 N 项」，否则用户开了旅行自动化后卡片仍显示「未开启」。
+  'travel_auto_enabled',
+  'travel_auto_start_trip',
+  'travel_auto_claim_letter',
+  'travel_auto_claim_settle',
+  'travel_auto_claim_pass',
+  'travel_auto_guard_swap',
+  'travel_auto_buy_food',
 ])
 /** 已结束活动的开关不再出现在界面上，也不能算进「已开 N 项」。 */
 function activityKeyVisible(key: string) {
@@ -350,6 +359,7 @@ function summaryTags(key: ModuleKey) {
       // 对齐上游后没有总开关：四个子开关任一开启即算「已配置」。
       ['yishu_claim_seed', 'yishu_share', 'yishu_claim_commission', 'yishu_auto_sell']
         .some(key => automation.value.automation[key] === true) && '以薯换福',
+      automation.value.automation.travel_auto_enabled && '宠物旅行',
       activityEnabledCount.value === 0 && '未开启活动',
     ].filter(Boolean)
   }
@@ -371,7 +381,8 @@ function moduleEnabled(key: ModuleKey) {
     return !!automation.value.automation.task || !!automation.value.automation.pet_feed_dog_food
   if (key in RANCH_MODULE_SWITCHES)
     return RANCH_MODULE_SWITCHES[key]!.some(item => !!automation.value.automation[item])
-  return activityEnabledCount.value > 0
+  // events 卡片：限时活动 + 宠物旅行（常驻玩法，配置也归在这张卡里）任一开启即算「已配置」。
+  return activityEnabledCount.value > 0 || !!automation.value.automation.travel_auto_enabled
 }
 
 function setModuleEnabled(key: ModuleKey, enabled: boolean) {
@@ -415,9 +426,14 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
       automation.value.automation[switchKey] = enabled
   }
   else {
-    activityKeys.value.forEach((activityKey) => {
-      automation.value.automation[activityKey] = enabled
-    })
+    // 活动卡片的总开关只批量控制「限时活动」开关。
+    // 宠物旅行虽然也挂在 events 卡片里、也算进「已开 N 项」，但它是常驻长期玩法，
+    // 不该被「一键关闭活动」连带关掉 —— 所以这里显式排除 travel_auto_*。
+    activityKeys.value
+      .filter(activityKey => !activityKey.startsWith('travel_auto_'))
+      .forEach((activityKey) => {
+        automation.value.automation[activityKey] = enabled
+      })
     if (!enabled)
       automation.value.automation.mall_coupon_gift_buy = false
   }
@@ -1084,7 +1100,7 @@ function cancel() {
                   </p>
                 </div>
                 <p v-else class="text-xs text-gray-500 dark:text-gray-400">
-                  关闭后可在「个人 → 宠物 → 旅行」里手动出发与领取游历结算。
+                  关闭后可在「宠物 → 宠物旅行」里手动出发与领取游历结算。
                 </p>
               </section>
 
