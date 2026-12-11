@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { existsSync, readFileSync } from 'node:fs'
 
 import test from 'node:test'
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8')
 const pet = read('../src/views/Pet.vue')
+const travelPanel = read('../src/components/pet/PetTravelPanel.vue')
+const travelAssets = read('../src/components/activity/gameplays/chuanshu/assets.ts')
 const baseButton = read('../src/components/ui/BaseButton.vue')
 const legacyPanel = new URL('../src/components/PetPanel.vue', import.meta.url)
 
@@ -76,4 +79,60 @@ test('稀有度徽章不被手机端「隐藏 Lv」规则误伤', () => {
   const levelAt = card.indexOf('Lv.')
   assert.ok(innerDivAt > 0 && rarityAt > innerDivAt, '徽章放在内层容器里，手机端不会当成外层直接子 span 隐藏')
   assert.ok(levelAt > rarityAt, '等级仍是名字行的直接子 span，继续按原有规则在手机端隐藏')
+})
+
+test('宠物旅行页只展示旅行数据，自动化设置统一归农场日常', () => {
+  assert.doesNotMatch(travelPanel, /useSettingStore|BaseSwitch|travel_auto_/)
+  assert.match(travelPanel, /农场设置 → 日常/)
+  assert.match(pet, /<PetTravelPanel v-else-if="tab === 'travel'" \/>/)
+})
+
+test('宠物旅行根容器在桌面裁剪布局内自行纵向滚动，页签不被压缩', () => {
+  const rootStyle = travelPanel.match(/\.pet-travel \{[^}]*\}/)?.[0]
+  const tabsStyle = travelPanel.match(/\.pet-travel__tabs \{[^}]*\}/)?.[0]
+  assert.ok(rootStyle, '缺少旅行根容器样式')
+  assert.ok(tabsStyle, '缺少旅行页签样式')
+  assert.match(rootStyle, /min-height: 0;/)
+  assert.match(rootStyle, /flex: 1 1 auto;/)
+  assert.match(rootStyle, /overflow-y: auto;/)
+  assert.match(rootStyle, /overscroll-behavior: contain;/)
+  assert.match(tabsStyle, /flex-shrink: 0;/)
+  assert.match(tabsStyle, /overflow-x: auto;/)
+})
+
+test('川蜀纪行官方素材清单完整，110 张图片均为非空 PNG', () => {
+  const manifestUrl = new URL('../public/activity-assets/chuanshu/manifest.json', import.meta.url)
+  const manifest = JSON.parse(readFileSync(manifestUrl, 'utf8'))
+  assert.equal(manifest.length, 110)
+  assert.equal(new Set(manifest.map(item => item.file)).size, 110, '素材路径不能重复')
+  assert.match(travelAssets, /activity-assets\/chuanshu\/\$\{dir\}\/\$\{key\}\.png/)
+
+  const expectedDirectories = new Set([
+    'collectIcon',
+    'icon',
+    'petTravelCards',
+    'petTravelCityDetail',
+    'petTravelDogIcon',
+    'petTravelIcon',
+    'petTravelLetter',
+    'petTravelMap',
+    'petTravelRecord',
+  ])
+  assert.deepEqual(new Set(manifest.map(item => item.dir)), expectedDirectories)
+  for (const staticImage of [
+    'petTravelRecord/img_petTravelRecord_topBg.png',
+    'petTravelMap/img_petTravelMap_map0.png',
+    'petTravelMap/img_petTravelMap_locking1.png',
+  ])
+    assert.ok(manifest.some(item => item.file === staticImage), `静态引用缺少 ${staticImage}`)
+
+  const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  for (const item of manifest) {
+    assert.match(item.file, /^[\w/-]+\.png$/, `非法素材路径：${item.file}`)
+    const fileUrl = new URL(`../public/activity-assets/chuanshu/${item.file}`, import.meta.url)
+    assert.ok(existsSync(fileUrl), `素材不存在：${item.file}`)
+    const content = readFileSync(fileUrl)
+    assert.ok(content.length > 8, `空素材：${item.file}`)
+    assert.ok(content.subarray(0, 8).equals(pngSignature), `不是有效 PNG：${item.file}`)
+  }
 })

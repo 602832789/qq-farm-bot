@@ -8,7 +8,10 @@ const assert = require('node:assert/strict');
 const auto = require('../dist/services/travel-auto');
 const {
     runTravelAutomation,
+    runChuanshuPassAutomation,
     isTravelAutomationEnabled,
+    isChuanshuAutomationEnabled,
+    CHUANSHU_ACTIVITY_IDS,
     rankTravelDogs,
     canTravel,
     canGuard,
@@ -185,11 +188,13 @@ test('总开关与功能开关', () => {
     assert.equal(isTravelAutomationEnabled({ ...DEFAULT_FLAGS, travel_auto_enabled: false }), false);
     assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true }), false);
     assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true, travel_auto_start_trip: true }), true);
+    assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true, travel_auto_claim_pass: true }), false,
+        '旧战令键不再让常驻旅行调度空转');
 });
 
 // ===== 一轮自动化 =====
 
-test('默认全开：领结算 → 领信 → 领战令 → 收回守护高加点狗 → 买食物 → 出发 → 换另一只狗看护', async () => {
+test('默认全开：领信与结算 → 收回守护高加点狗 → 买食物 → 出发 → 换另一只狗看护；战令走独立活动调度', async () => {
     const state = baseState({
         settlePending: true,
         trip: { status: 1, endTime: 0, remainingSec: 0, settlePending: true },
@@ -218,11 +223,11 @@ test('默认全开：领结算 → 领信 → 领战令 → 收回守护高加�
     });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
     assert.deepEqual(h.names(), [
-        'claim-letter', 'claim-settle', 'claim-pass', 'withdraw-guard', 'buy-food', 'place-item', 'deploy-guard',
+        'claim-letter', 'claim-settle', 'withdraw-guard', 'buy-food', 'place-item', 'deploy-guard',
     ]);
     assert.equal(result.letters, 1);
     assert.equal(result.settle, 1);
-    assert.equal(result.pass, 1);
+    assert.equal(result.pass, undefined, '常驻旅行循环不再重复领取川蜀纪行战令');
     assert.equal(result.bought, 1);
     assert.equal(result.trip, 1);
     assert.equal(result.guard, 1);
@@ -245,7 +250,7 @@ test('已有旅行中的狗：跳过整个出发流程，领取照常执行', as
     });
     const h = harness(state, { 'claim-letter': cur => ({ ...cur, letters: [] }) });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.deepEqual(h.names(), ['claim-letter', 'claim-pass']);
+    assert.deepEqual(h.names(), ['claim-letter']);
     assert.equal(result.trip, 0);
     assert.equal(result.settle, 0, '旅行途中不能误领结算');
     assert.ok(h.logs.some(row => /已有宠物犬在旅行中/.test(row.message)));
@@ -334,4 +339,89 @@ test('关闭总开关或自动出游开关：不发任何写请求', async () =>
     const h2 = harness(baseState(), { passState: () => ({ claimable: [] }) });
     await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_start_trip: false }, h2.deps);
     assert.deepEqual(h2.names(), []);
+});
+
+// ===== 川蜀纪行独立战令自动化 =====
+
+function passHarness(options = {}) {
+    const calls = [];
+    const logs = [];
+    return {
+        calls,
+        logs,
+        deps: {
+            getTravelPass: async () => {
+                calls.push('read-pass');
+                if (options.failRead) throw new Error('活动目录读取失败');
+                return { claimable: options.claimable || [], endTime: 1799510399 };
+            },
+            claimTravelPass: async () => {
+                calls.push('claim-pass');
+                if (options.failClaim) throw new Error('领取被拒绝');
+                return { claimed: options.claimable || [], rewards: [] };
+            },
+            log: (_module, message, meta) => logs.push({ message, meta }),
+        },
+    };
+}
+
+test('川蜀纪行开关独立：关闭后不读活动；开启后即使常驻旅行全关也照常领取', async () => {
+    assert.equal(isChuanshuAutomationEnabled({ chuanshu_auto_claim_pass: true }), true);
+    assert.equal(isChuanshuAutomationEnabled({ travel_auto_enabled: true, travel_auto_claim_pass: true }), false);
+    assert.deepEqual(CHUANSHU_ACTIVITY_IDS, ['2026122500', '2026122501']);
+
+    const off = passHarness({ claimable: [1, 2] });
+    const offResult = await runChuanshuPassAutomation({
+        chuanshu_auto_claim_pass: false,
+        travel_auto_enabled: true,
+        travel_auto_claim_pass: true,
+    }, off.deps);
+    assert.equal(offResult.reason, 'disabled');
+    assert.deepEqual(off.calls, []);
+
+    const on = passHarness({ claimable: [3, 5, 8] });
+    const onResult = await runChuanshuPassAutomation({
+        chuanshu_auto_claim_pass: true,
+        travel_auto_enabled: false,
+        travel_auto_claim_pass: false,
+    }, on.deps);
+    assert.deepEqual(on.calls, ['read-pass', 'claim-pass']);
+    assert.equal(onResult.claimed, 1);
+    assert.equal(onResult.tiers, 3);
+    assert.ok(on.logs.some(row => /3 个已达成档位/.test(row.message)));
+});
+
+test('川蜀纪行没有可领档位时只读不写', async () => {
+    const h = passHarness({ claimable: [] });
+    const result = await runChuanshuPassAutomation({ chuanshu_auto_claim_pass: true }, h.deps);
+    assert.equal(result.reason, 'no-claimable');
+    assert.deepEqual(h.calls, ['read-pass']);
+});
+
+test('川蜀纪行读取或领取失败会返回错误并保留可读日志', async () => {
+    const readFailure = passHarness({ claimable: [1], failRead: true });
+    const readResult = await runChuanshuPassAutomation({ chuanshu_auto_claim_pass: true }, readFailure.deps);
+    assert.equal(readResult.reason, 'read-failed');
+    assert.equal(readResult.errors, 1);
+    assert.deepEqual(readFailure.calls, ['read-pass']);
+    assert.ok(readFailure.logs.some(row => /战令读取失败/.test(row.message)));
+
+    const claimFailure = passHarness({ claimable: [1], failClaim: true });
+    const claimResult = await runChuanshuPassAutomation({ chuanshu_auto_claim_pass: true }, claimFailure.deps);
+    assert.equal(claimResult.reason, 'claim-failed');
+    assert.equal(claimResult.errors, 1);
+    assert.deepEqual(claimFailure.calls, ['read-pass', 'claim-pass']);
+    assert.ok(claimFailure.logs.some(row => /战令领取失败/.test(row.message)));
+});
+
+test('worker 在登录预热与保存配置后都盘查川蜀纪行专属调度', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const worker = fs.readFileSync(path.resolve(__dirname, '../src/core/worker.ts'), 'utf8');
+    const service = fs.readFileSync(path.resolve(__dirname, '../src/services/travel-auto.ts'), 'utf8');
+    assert.equal((worker.match(/startChuanshuAutomationTimer\(workerScheduler/g) || []).length, 2);
+    assert.match(service, /key: 'chuanshu'/);
+    assert.match(service, /kind: 'dedicated'/);
+    assert.match(service, /activityIds: CHUANSHU_ACTIVITY_IDS/);
+    assert.match(service, /reconcileActivitySchedulers\(scheduler, 'chuanshu_register'\)/);
 });

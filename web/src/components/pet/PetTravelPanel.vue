@@ -3,52 +3,20 @@ import type { ActivityTabKey } from '@/stores/activity-center'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { ChuanshuMapTab, ChuanshuMemoryTab, ChuanshuTripTab } from '@/components/activity/gameplays/chuanshu'
-import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import { useAccountStore } from '@/stores/account'
-import { useSettingStore } from '@/stores/setting'
 import { useTravelStore } from '@/stores/travel'
 
 /**
  * 「宠物小屋 → 宠物旅行」面板：宠物旅行是长期玩法，故从活动页独立出来常驻，入口统一收在宠物页。
- * 只保留 trip / map / memory 三个 tab，川蜀纪行(pass) 仍留在活动中心。
+ * 自动化总开关与细项统一放在「农场设置 → 日常」，这里只显示旅行数据和操作。
  */
 
 type TravelTab = Extract<ActivityTabKey, 'trip' | 'map' | 'memory'> | 'coop' | 'diary'
 
 const accountStore = useAccountStore()
 const travelStore = useTravelStore()
-const settingStore = useSettingStore()
 const { currentAccountId } = storeToRefs(accountStore)
 const { activity, loading, error, pending } = storeToRefs(travelStore)
-const { settings } = storeToRefs(settingStore)
-
-/**
- * 宠物旅行自动化开关：设置页「活动设置 → 活动 → 宠物旅行自动化」里有完整一套，
- * 但那是两级入口（先选设置页、再点开活动卡片），用户反馈在旅行页找不到。
- * 这里把最常用的总开关直接摆在旅行页签上方，和功能放在一起。
- * 只镜像总开关 travel_auto_enabled，其余细项仍在设置页配置，避免两处各写一份。
- */
-const travelAutomationOn = computed({
-  get: () => !!settings.value.automation?.travel_auto_enabled,
-  set: (value: boolean) => {
-    const id = String(currentAccountId.value || '')
-    if (!id)
-      return
-    // 先本地改（开关立即响应），再整份 automation 提交；
-    // 后端 /api/settings/save 按 key 合并，只传 automation 不会动其它设置。
-    const automation = { ...settings.value.automation, travel_auto_enabled: value }
-    settings.value.automation = automation
-    void settingStore.saveSettings(id, { automation })
-  },
-})
-
-/** 设置只在进入旅行页时拉一次；账号切换后重新拉，避免显示上一个账号的开关状态。 */
-async function loadAutomation() {
-  const id = String(currentAccountId.value || '')
-  if (!id)
-    return
-  await settingStore.fetchSettings(id).catch(() => null)
-}
 
 /** 接受邀请后待出发的同游伙伴：服务端没有独立的「接受」接口，出发时把 uid + 邀请码一起带上即可。 */
 const companion = ref<{ uid: string, inviteCode: string, nickname: string } | null>(null)
@@ -81,13 +49,11 @@ async function refresh() {
 }
 
 refresh()
-void loadAutomation()
 
 watch(currentAccountId, () => {
   companion.value = null
   activeTab.value = 'trip'
   void refresh()
-  void loadAutomation()
 })
 
 function place(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }) {
@@ -192,15 +158,6 @@ function claimInitial() {
       </button>
     </div>
 
-    <!-- 自动化总开关：放在页签上方，进旅行页就能看到，不用再去设置页翻两级。 -->
-    <div v-if="currentAccountId" class="pet-travel__automation">
-      <div class="pet-travel__automation-text">
-        <strong>宠物旅行自动化</strong>
-        <small>按加点自动选狗出游、缺货自动买食物，并自动领信件 / 游历结算 / 川蜀纪行奖励。10 分钟一轮，首跑在连接就绪后约 3 分钟。</small>
-      </div>
-      <BaseSwitch v-model="travelAutomationOn" label="开启宠物旅行自动化" />
-    </div>
-
     <div v-if="currentAccountId && !loading && !(error && !activity)" class="pet-travel__body">
       <ChuanshuTripTab
         v-if="activeTab === 'trip' || activeTab === 'coop'"
@@ -243,39 +200,19 @@ function claimInitial() {
 .pet-travel {
   display: flex;
   min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 3px;
+  scrollbar-gutter: stable;
   color: var(--ui-ink);
-}
-/* 自动化总开关条：和页签同宽，左边说明右边开关，窄屏自动换行。 */
-.pet-travel__automation {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  padding: 10px 14px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface-soft);
-}
-.pet-travel__automation-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-.pet-travel__automation-text strong {
-  font-size: 13px;
-  font-weight: 650;
-}
-.pet-travel__automation-text small {
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--muted-text);
 }
 .pet-travel__tabs {
   display: flex;
+  flex-shrink: 0;
   gap: 4px;
   padding: 0 2px;
   border-bottom: 1px solid var(--ui-border);

@@ -127,7 +127,9 @@ export interface AutomationConfig {
   travel_auto_enabled?: boolean
   travel_auto_claim_letter?: boolean
   travel_auto_claim_settle?: boolean
+  /** 历史存档兼容；战令实际由下方川蜀纪行独立开关控制。 */
   travel_auto_claim_pass?: boolean
+  chuanshu_auto_claim_pass?: boolean
   travel_auto_start_trip?: boolean
   travel_auto_buy_food?: boolean
   travel_auto_buy_allow_gold?: boolean

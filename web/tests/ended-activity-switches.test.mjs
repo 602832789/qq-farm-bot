@@ -8,8 +8,8 @@ import test from 'node:test'
 // 判定来源在 v3.50.24 从「纯硬编码时间窗常量」改成「读活动目录的真实 endTime」，
 // 硬编码常量降级为目录不可用时的兜底。这里锁住三件事：
 //   1. 判定走统一工具函数，不再在组件里逐个写 Date.now() > XXX_WINDOW.endMs；
-//   2. 四个活动（快乐不独享 / 奶茶 / 牧歌 / 以薯换福）都挂上了隐藏条件；
-//   3. 兜底常量仍然存在，目录拉不到时不至于把正在跑的活动误藏。
+//   2. 五个活动（快乐不独享 / 奶茶 / 牧歌 / 以薯换福 / 川蜀纪行）都挂上了隐藏条件；
+//   3. 快乐不独享与奶茶保留硬编码兜底；牧歌、以薯换福、川蜀纪行按目录严格隐藏。
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8')
 const settings = read('../src/components/settings/AccountFeatureSettings.vue')
@@ -34,14 +34,17 @@ test('工具函数优先读目录 endTime，目录缺失才退回兜底窗口', 
   assert.match(visibility, /return false/)
 })
 
-test('四个活动都挂上了隐藏条件', () => {
+test('五个活动都挂上了隐藏条件', () => {
   assert.match(settings, /v-if="!shareRewardEnded"/)
   assert.match(settings, /<MilkTeaActivityPanel v-if="!milkTeaEnded"/)
   assert.match(settings, /<section v-if="!mugeEnded"/)
   assert.match(settings, /<YishuHuanfuActivityPanel v-if="!yishuEnded"/)
+  assert.match(settings, /<section v-if="!chuanshuEnded"/)
   // 目录旧版/缺 gameplayKey 时，按活动 ID 与活动名识别；目录加载完成仍找不到就隐藏。
   assert.match(settings, /activityIds: \['2026111700', '2026111702', '2026111703', '2026111704', '2026111705'\]/)
   assert.match(settings, /activityIds: \['2026111707', '2026111708', '2026111709'\]/)
+  assert.match(settings, /activityIds: \['2026122500', '2026122501'\]/)
+  assert.match(settings, /names: \['川蜀纪行'\]/)
   assert.match(settings, /unknownIsEnded: true/)
   assert.match(settings, /!activityDirectoryReady\.value \|\| activityEnded/)
 })
@@ -63,10 +66,18 @@ test('设置页会懒加载活动目录，否则动态判定永远拿不到数�
 test('「已开 N 项」只统计仍然可见的开关', () => {
   assert.match(settings, /const visibleActivityKeys = computed\(\(\) => activityKeys\.value\.filter\(activityKeyVisible\)\)/)
   assert.match(settings, /activityEnabledCount = computed\(\(\) => visibleActivityKeys\.value\.filter/)
-  // 四个活动的键都要能被过滤掉
+  // 五个活动的键都要能被过滤掉
   assert.match(settings, /shareRewardEnded\.value && key\.startsWith\('share_reward_'\)/)
   assert.match(settings, /mugeEnded\.value && mugeSettings\.some/)
   assert.match(settings, /yishuEnded\.value && key\.startsWith\('yishu_'\)/)
+  assert.match(settings, /chuanshuEnded\.value && key\.startsWith\('chuanshu_'\)/)
+})
+
+test('往期活动的介绍标签与面板共用可见性，不读取隐藏开关残留值', () => {
+  assert.match(settings, /!mugeEnded\.value && mugeSettings\.some[^}]*&& '牧歌初启'/)
+  assert.match(settings, /!yishuEnded\.value && \[[^\]]+\][\s\S]*?&& '以薯换福'/)
+  assert.match(settings, /!chuanshuEnded\.value && automation\.value\.automation\.chuanshu_auto_claim_pass && '川蜀纪行'/)
+  assert.doesNotMatch(settings, /automation\.value\.automation\.travel_auto_enabled && '宠物旅行'/)
 })
 
 test('永久活动（节令小札、收藏图鉴、日常任务）不会被隐藏', () => {

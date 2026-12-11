@@ -119,10 +119,9 @@ watch(effectiveAccountId, () => {
 /**
  * 拉一次活动目录，供「活动结束就隐藏开关」的动态判定用。
  *
- * 设置页本身不展示活动列表，之前也不加载这份快照，所以这里补一次懒加载。
- * `lazyLoad` 自带按账号去重（同一账号已加载过就直接返回 true），不会重复请求；
- * 失败时保持目录为空，`isActivityGameplayEnded` 会自动退回硬编码窗口常量，
- * 最坏情况退化成改动前的行为，不会误藏正在跑的活动。
+ * 设置页本身不展示活动列表，需要按账号取目录后再判断开关与摘要是否展示。
+ * 牧歌、以薯换福和川蜀纪行使用严格目录策略，目录未就绪时先隐藏；
+ * 快乐不独享和奶茶仍保留各自的硬编码窗口兜底。
  */
 async function ensureActivityDirectory(): Promise<void> {
   const accountId = effectiveAccountId.value
@@ -132,7 +131,7 @@ async function ensureActivityDirectory(): Promise<void> {
     await activityCenterStore.lazyLoad(accountId)
   }
   catch {
-    // 目录拿不到不影响设置页主流程：判定会走兜底窗口。
+    // 目录拿不到不影响设置页主流程；严格目录策略的活动暂时隐藏。
   }
 }
 onMounted(() => {
@@ -206,6 +205,11 @@ const yishuEnded = computed(() => !activityDirectoryReady.value || activityEnded
   names: ['以薯换福'],
   unknownIsEnded: true,
 }))
+const chuanshuEnded = computed(() => !activityDirectoryReady.value || activityEnded('chuanshu', {
+  activityIds: ['2026122500', '2026122501'],
+  names: ['川蜀纪行'],
+  unknownIsEnded: true,
+}))
 const showMilkTeaActivity = computed(() => !milkTeaEnded.value)
 const milkTeaSettings = computed(() => MILK_TEA_AUTOMATION_OPTIONS)
 // 牧歌初启自动化开关（BUGDey 版五个 UI 开关；muge_personality_settle 由自动答题流程内部驱动，不单独展示）。
@@ -228,7 +232,7 @@ const moduleInfo: Record<ModuleKey, { title: string, description: string, icon: 
   friends: { title: '好友', description: '帮助、捣乱和好友申请', icon: 'i-carbon-user-multiple', image: '/game-config/module_icons/friends-friendship.png', tone: 'sky' },
   steal: { title: '偷菜', description: '巡查频率和操作延迟', icon: 'i-carbon-crop-health', image: '/game-config/module_icons/steal.png', tone: 'lime' },
   merchant: { title: '神秘商人', description: '商品购买和货币范围', icon: 'i-carbon-store', image: '/game-config/module_icons/merchant.png', tone: 'orange' },
-  daily: { title: '日常', description: '农场任务、邮件奖励、宠物喂食与图鉴', icon: 'i-carbon-task', image: '/game-config/module_icons/activity-task.png', tone: 'violet' },
+  daily: { title: '日常', description: '农场任务、邮件、宠物喂食、旅行与图鉴', icon: 'i-carbon-task', image: '/game-config/module_icons/activity-task.png', tone: 'violet' },
   ranch_husbandry: { title: '养殖与收获', description: '入栏、催产、收获、清理与出售', icon: 'i-carbon-sprout', image: '/game-config/module_icons/planting.png', tone: 'emerald' },
   ranch_feed: { title: '饲料与设施', description: '牧草、罐头桶与设施升级', icon: 'i-carbon-wheat', image: '/game-config/module_icons/fertilizer.png', tone: 'amber' },
   ranch_friends: { title: '牧场好友', description: '照料、清理好友栏舍与放蚊子', icon: 'i-carbon-user-multiple', image: '/game-config/module_icons/friends-friendship.png', tone: 'sky' },
@@ -311,6 +315,7 @@ const activityKeys = computed(() => [
   'star_solar_quiz_claim',
   ...mugeSettings.map(setting => setting.key),
   ...(showMilkTeaActivity.value ? milkTeaSettings.value.filter(milkTeaOptionEffective).map(setting => setting.key) : []),
+  'chuanshu_auto_claim_pass',
   'share_reward_share',
   'share_reward_daily',
   'share_reward_milestones',
@@ -319,15 +324,7 @@ const activityKeys = computed(() => [
   'yishu_share',
   'yishu_claim_commission',
   'yishu_auto_sell',
-  // 宠物旅行是常驻长期玩法（不是限时活动），但配置入口归在活动卡片里，
-  // 所以要算进「已开 N 项」，否则用户开了旅行自动化后卡片仍显示「未开启」。
-  'travel_auto_enabled',
-  'travel_auto_start_trip',
-  'travel_auto_claim_letter',
-  'travel_auto_claim_settle',
-  'travel_auto_claim_pass',
-  'travel_auto_guard_swap',
-  'travel_auto_buy_food',
+  // 宠物旅行是常驻长期玩法，总开关与细项均归在农场「日常」，不计入限时活动。
 ])
 /** 已结束活动的开关不再出现在界面上，也不能算进「已开 N 项」。 */
 function activityKeyVisible(key: string) {
@@ -338,6 +335,8 @@ function activityKeyVisible(key: string) {
   if (mugeEnded.value && mugeSettings.some(setting => setting.key === key))
     return false
   if (yishuEnded.value && key.startsWith('yishu_'))
+    return false
+  if (chuanshuEnded.value && key.startsWith('chuanshu_'))
     return false
   return true
 }
@@ -429,18 +428,19 @@ function summaryTags(key: ModuleKey) {
       `邮件 ${automation.value.automation.emailClaimHour ?? 10} 时`,
       automation.value.automation.pet_feed_dog_food ? '自动喂狗粮' : '不喂狗粮',
       automation.value.automation.illustrated_auto_claim_rewards ? '图鉴自动领奖' : '图鉴不领奖',
+      automation.value.automation.travel_auto_enabled ? '宠物旅行自动化已开' : '宠物旅行未开启',
     ]
   }
   if (key === 'events') {
     return [
       (automation.value.automation.star_solar_claim || automation.value.automation.star_solar_quiz_claim) && '节令小札',
-      mugeSettings.some(setting => automation.value.automation[setting.key]) && '牧歌初启',
+      !mugeEnded.value && mugeSettings.some(setting => automation.value.automation[setting.key]) && '牧歌初启',
       showMilkTeaActivity.value && milkTeaSettings.value.some(setting => milkTeaOptionEffective(setting) && automation.value.automation[setting.key]) && '奶茶热销中',
       shareRewardActivityEnabled.value && '快乐不独享',
-      // 对齐上游后没有总开关：四个子开关任一开启即算「已配置」。
-      ['yishu_claim_seed', 'yishu_share', 'yishu_claim_commission', 'yishu_auto_sell']
+      // 卡片介绍与对应设置面板共用同一个目录可见性判定，已往期活动不再残留标签。
+      !yishuEnded.value && ['yishu_claim_seed', 'yishu_share', 'yishu_claim_commission', 'yishu_auto_sell']
         .some(key => automation.value.automation[key] === true) && '以薯换福',
-      automation.value.automation.travel_auto_enabled && '宠物旅行',
+      !chuanshuEnded.value && automation.value.automation.chuanshu_auto_claim_pass && '川蜀纪行',
       activityEnabledCount.value === 0 && '未开启活动',
     ].filter(Boolean)
   }
@@ -459,11 +459,11 @@ function moduleEnabled(key: ModuleKey) {
   if (key === 'merchant')
     return automation.value.automation.mystery_shop_auto_buy || automation.value.automation.mystery_shop_arrival_notify
   if (key === 'daily')
-    return !!automation.value.automation.task || !!automation.value.automation.pet_feed_dog_food
+    return !!automation.value.automation.task || !!automation.value.automation.pet_feed_dog_food || !!automation.value.automation.travel_auto_enabled
   if (key in RANCH_MODULE_SWITCHES)
     return RANCH_MODULE_SWITCHES[key]!.some(item => !!automation.value.automation[item])
-  // events 卡片：限时活动 + 宠物旅行（常驻玩法，配置也归在这张卡里）任一开启即算「已配置」。
-  return activityEnabledCount.value > 0 || !!automation.value.automation.travel_auto_enabled
+  // 活动卡片只统计仍可见的限时活动；常驻宠物旅行归在农场日常卡片。
+  return activityEnabledCount.value > 0
 }
 
 function setModuleEnabled(key: ModuleKey, enabled: boolean) {
@@ -496,6 +496,7 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
   }
   else if (key === 'daily') {
     automation.value.automation.task = enabled
+    automation.value.automation.travel_auto_enabled = enabled
     if (!enabled) {
       automation.value.automation.task_after_farm = false
       automation.value.automation.pet_feed_dog_food = false
@@ -510,13 +511,10 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
     // 活动卡片的总开关只批量控制「限时活动」开关，两条排除：
     // 1) 已结束的活动（活动卡片里根本不渲染这些开关）不能写 —— 否则「一键开启活动」
     //    会往 share_reward_* 之类的键里塞 true，等活动复办时会莫名其妙自动跑起来。
-    // 2) 宠物旅行虽然也挂在 events 卡片里、也算进「已开 N 项」，但它是常驻长期玩法，
-    //    不该被「一键关闭活动」连带关掉。
-    visibleActivityKeys.value
-      .filter(activityKey => !activityKey.startsWith('travel_auto_'))
-      .forEach((activityKey) => {
-        automation.value.automation[activityKey] = enabled
-      })
+    // 2) 宠物旅行已归入农场日常，活动总开关绝不会改动常驻旅行配置。
+    visibleActivityKeys.value.forEach((activityKey) => {
+      automation.value.automation[activityKey] = enabled
+    })
     if (!enabled)
       automation.value.automation.mall_coupon_gift_buy = false
   }
@@ -1020,7 +1018,7 @@ function cancel() {
               </section>
             </div>
 
-            <!-- 农场日常：农场任务、邮件奖励、宠物喂食、图鉴 -->
+            <!-- 农场日常：任务、邮件、喂食、常驻宠物旅行与图鉴。 -->
             <div v-else-if="activeModule === 'daily'" class="space-y-4">
               <section class="border border-gray-100 rounded-lg bg-gray-50/70 p-4 space-y-3 dark:border-gray-700 dark:bg-gray-900/25">
                 <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
@@ -1032,6 +1030,48 @@ function cancel() {
                 </div>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
                   每轮自动种植收获结束后巡查一次日常任务，任务奖励领取遵循日常任务开关。
+                </p>
+              </section>
+
+              <section class="border border-sky-100 rounded-lg p-4 space-y-3 dark:border-sky-900/40">
+                <div>
+                  <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
+                    宠物旅行自动化
+                  </div>
+                  <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    按加点自动选狗出游、缺货买食物，并自动领信件与游历结算。10 分钟检查一轮，首跑在连接就绪后约 3 分钟；川蜀纪行战令请在「活动设置 → 活动 → 川蜀纪行」单独配置。
+                  </div>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <BaseSwitch v-model="automation.automation.travel_auto_enabled" label="开启宠物旅行自动化" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_start_trip" label="自动出游（已有旅行中的会跳过）" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_letter" label="自动领取信件奖励" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_settle" label="自动领取游历结算 / 日记奖励" />
+                </div>
+                <div
+                  v-if="automation.automation.travel_auto_enabled && automation.automation.travel_auto_start_trip"
+                  class="border-t border-gray-100 pt-3 space-y-3 dark:border-gray-700"
+                >
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseSwitch v-model="automation.automation.travel_auto_guard_swap" label="高加点狗在看护时自动收回并换岗" />
+                    <BaseSwitch v-model="automation.automation.travel_auto_buy_food" label="食物库存为 0 时自动购买" />
+                  </div>
+                  <div v-if="automation.automation.travel_auto_buy_food">
+                    <div class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
+                      允许用来买食物的货币（默认只开金币）
+                    </div>
+                    <div class="grid gap-3 sm:grid-cols-3">
+                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_gold" label="金币" />
+                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_coupon" label="点券" />
+                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_diamond" label="钻石" />
+                    </div>
+                  </div>
+                  <p class="text-xs text-gray-500 dark:text-gray-400">
+                    先按「旅行加快 +X%」从高到低选狗：旅行中、休息中、疲劳中、未解锁、守护中的都不出游；加点最高的狗正在看护时先收回它，出发成功后让另一条空闲狗接替看护。食物优先选已解锁的高等级，库存为 0 时按上面允许的货币买 1 份并重读状态确认；玩具只从有库存的里挑。领取 / 出发 / 购买串行执行，笔间隔 800ms，和其它自动任务共用同一把锁。
+                  </p>
+                </div>
+                <p v-else class="text-xs text-gray-500 dark:text-gray-400">
+                  关闭后可在「宠物 → 宠物旅行」里手动出发与领取游历结算。
                 </p>
               </section>
 
@@ -1136,55 +1176,18 @@ function cancel() {
               </section>
             </div>
 
-            <!-- 活动：只放活动开关 -->
+            <!-- 活动：只放限时活动开关；常驻宠物旅行归在农场日常。 -->
             <div v-else-if="activeModule === 'events'" class="space-y-4">
-              <!--
-                宠物旅行自动化。上游把它挂在 AutomationSettingsForm.vue 的 v-if="!inRanch" 分区里，
-                而那个组件自 v3.30.0 起不再被 Settings.vue 引用、唯一调用方 RanchStrategy 又恒传
-                in-ranch（7 处 v-if="!inRanch" 恒假），所以照搬上游等于没人能配。
-                这里挂在真在渲染的活动模块，用户才能真正开关。
-              -->
-              <section class="border border-sky-100 rounded-lg p-4 space-y-3 dark:border-sky-900/40">
+              <section v-if="!chuanshuEnded" class="border border-orange-100 rounded-lg p-4 space-y-3 dark:border-orange-900/40">
                 <div>
                   <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
-                    宠物旅行自动化
+                    川蜀纪行
                   </div>
                   <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    按加点自动选狗出游、缺货买食物，并自动领信件 / 游历结算 / 川蜀纪行奖励。10 分钟检查一轮，首跑在连接就绪后约 3 分钟。
+                    每 10 分钟检查战令，一次领取所有已达成档位。未开始或已结束不执行，不自动解锁进阶；出游与信件在「农场设置 → 日常 → 宠物旅行自动化」配置。
                   </div>
                 </div>
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <BaseSwitch v-model="automation.automation.travel_auto_enabled" label="开启宠物旅行自动化" />
-                  <BaseSwitch v-model="automation.automation.travel_auto_start_trip" label="自动出游（已有旅行中的会跳过）" />
-                  <BaseSwitch v-model="automation.automation.travel_auto_claim_letter" label="自动领取信件奖励" />
-                  <BaseSwitch v-model="automation.automation.travel_auto_claim_settle" label="自动领取游历结算 / 日记奖励" />
-                  <BaseSwitch v-model="automation.automation.travel_auto_claim_pass" label="自动领取川蜀纪行战令" />
-                </div>
-                <div
-                  v-if="automation.automation.travel_auto_enabled && automation.automation.travel_auto_start_trip"
-                  class="border-t border-gray-100 pt-3 space-y-3 dark:border-gray-700"
-                >
-                  <div class="grid gap-3 sm:grid-cols-2">
-                    <BaseSwitch v-model="automation.automation.travel_auto_guard_swap" label="高加点狗在看护时自动收回并换岗" />
-                    <BaseSwitch v-model="automation.automation.travel_auto_buy_food" label="食物库存为 0 时自动购买" />
-                  </div>
-                  <div v-if="automation.automation.travel_auto_buy_food">
-                    <div class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
-                      允许用来买食物的货币（默认只开金币）
-                    </div>
-                    <div class="grid gap-3 sm:grid-cols-3">
-                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_gold" label="金币" />
-                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_coupon" label="点券" />
-                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_diamond" label="钻石" />
-                    </div>
-                  </div>
-                  <p class="text-xs text-gray-500 dark:text-gray-400">
-                    先按「旅行加快 +X%」从高到低选狗：旅行中、休息中、疲劳中、未解锁、守护中的都不出游；加点最高的狗正在看护时先收回它，出发成功后让另一条空闲狗接替看护。食物优先选已解锁的高等级，库存为 0 时按上面允许的货币买 1 份并重读状态确认；玩具只从有库存的里挑。领取 / 出发 / 购买串行执行，笔间隔 800ms，和其它自动任务共用同一把锁。
-                  </p>
-                </div>
-                <p v-else class="text-xs text-gray-500 dark:text-gray-400">
-                  关闭后可在「宠物 → 宠物旅行」里手动出发与领取游历结算。
-                </p>
+                <BaseSwitch v-model="automation.automation.chuanshu_auto_claim_pass" label="自动领取川蜀纪行战令奖励" />
               </section>
 
               <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">

@@ -87,8 +87,8 @@ test('结构不变量：Settings.vue 只引用真渲染组件，AutomationSettin
   // 死代码区规模：7 处 v-if="!inRanch"。数量变化说明有人动了这块结构，需要重新审视。
   // 7 → 8 是 v3.50.18 同步上游「宠物旅行自动化」时加的：上游把该分区挂在
   // AutomationSettingsForm 的 !inRanch 里（恒假），已同步迁到 AccountFeatureSettings。
-  // 8 → 7 是 v3.50.22 把「常驻玩法：宠物旅行自动化」整块删掉：入口已改到
-  // 宠物页 → 宠物旅行页签顶部的总开关，这里的分区纯死代码，留着只会误导后续加设置项的人。
+  // 8 → 7 是 v3.50.22 把「常驻玩法：宠物旅行自动化」整块删掉；后续入口最终收敛到
+  // AccountFeatureSettings 的农场「日常」模块，宠物页只展示数据与手动操作。
   const deadBranches = [...deadCode.matchAll(/v-if="!inRanch"/g)].length
   assert.equal(deadBranches, 7, 'AutomationSettingsForm 里 v-if="!inRanch" 的分区数量变化了，请重新评估死代码范围')
 })
@@ -124,13 +124,13 @@ const MIGRATED = [
   ['friend_help_protect_dog_ignore_exp_limit', '护主犬经验满仍帮忙', BIND('friend_help_protect_dog_ignore_exp_limit')],
   ['mystery_shop_auto_buy', '神秘商人自动购买总开关', BIND('mystery_shop_auto_buy')],
   ['skip_auto_social_cleanup', '巡田时保留农场放置道具', BIND('skip_auto_social_cleanup')],
-  // v3.50.18 同步上游「宠物旅行自动化」：上游同样只挂在 AutomationSettingsForm 的
-  // !inRanch 分区（恒假），这里一并迁到 AccountFeatureSettings 的活动模块并纳入守护。
+  // 宠物旅行自动化统一位于 AccountFeatureSettings 的农场「日常」模块；
+  // 川蜀纪行是限时活动，战令领取使用独立活动开关，不再复用 travel_auto_claim_pass。
   ['travel_auto_enabled', '宠物旅行自动化总开关', BIND('travel_auto_enabled')],
   ['travel_auto_start_trip', '自动出游', BIND('travel_auto_start_trip')],
   ['travel_auto_claim_letter', '自动领取信件奖励', BIND('travel_auto_claim_letter')],
   ['travel_auto_claim_settle', '自动领取游历结算 / 日记奖励', BIND('travel_auto_claim_settle')],
-  ['travel_auto_claim_pass', '自动领取川蜀纪行战令', BIND('travel_auto_claim_pass')],
+  ['chuanshu_auto_claim_pass', '川蜀纪行独立战令领取', BIND('chuanshu_auto_claim_pass')],
   ['travel_auto_guard_swap', '高加点狗看护时自动收回换岗', BIND('travel_auto_guard_swap')],
   ['travel_auto_buy_food', '食物库存为 0 自动购买', BIND('travel_auto_buy_food')],
   ['travel_auto_buy_allow_gold', '买食物允许金币', BIND('travel_auto_buy_allow_gold')],

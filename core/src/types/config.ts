@@ -111,7 +111,10 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_enabled: boolean;
   travel_auto_claim_letter: boolean;
   travel_auto_claim_settle: boolean;
+  /** 旧版旅行战令开关，仅为兼容历史存档保留；实际领取由 chuanshu_auto_claim_pass 独立控制。 */
   travel_auto_claim_pass: boolean;
+  /** 川蜀纪行限时活动：独立领取已达成战令档位，不随常驻宠物旅行总开关启停。 */
+  chuanshu_auto_claim_pass: boolean;
   travel_auto_start_trip: boolean;
   travel_auto_buy_food: boolean;
   /** 库存为 0 时允许用来买食物的货币：默认只开金币 */

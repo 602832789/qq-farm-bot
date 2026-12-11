@@ -112,7 +112,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_enabled: true,
         travel_auto_claim_letter: true,
         travel_auto_claim_settle: true,
+        // 旧键只保留存档兼容，不再驱动领取；战令归入限时活动独立调度。
         travel_auto_claim_pass: true,
+        chuanshu_auto_claim_pass: true,
         travel_auto_start_trip: true,
         travel_auto_buy_food: true,
         travel_auto_buy_allow_gold: true,

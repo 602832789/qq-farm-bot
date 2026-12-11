@@ -34,13 +34,42 @@ test('日常与活动拆成两个面板：日常放邮箱/任务/宠物/图鉴�
     'automation.automation.task_after_farm',
     'pet_feed_dog_food',
     'illustrated_auto_claim_rewards',
+    'automation.automation.travel_auto_enabled',
+    'automation.automation.travel_auto_start_trip',
+    'automation.automation.travel_auto_claim_letter',
+    'automation.automation.travel_auto_claim_settle',
+    'automation.automation.travel_auto_guard_swap',
+    'automation.automation.travel_auto_buy_food',
+    'automation.automation.travel_auto_buy_allow_gold',
+    'automation.automation.travel_auto_buy_allow_coupon',
+    'automation.automation.travel_auto_buy_allow_diamond',
   ])
     assert.ok(daily.includes(marker), `daily 分支缺少 ${marker}`)
 
-  for (const marker of ['star_solar_claim', 'share_reward_share', 'MilkTeaActivityPanel'])
+  for (const marker of [
+    'star_solar_claim',
+    'share_reward_share',
+    'MilkTeaActivityPanel',
+    'automation.automation.chuanshu_auto_claim_pass',
+  ])
     assert.ok(events.includes(marker), `events 分支缺少 ${marker}`)
-  for (const marker of ['emailClaimHour', 'pet_feed_dog_food', 'illustrated_auto_claim_rewards'])
+  for (const marker of [
+    'emailClaimHour',
+    'pet_feed_dog_food',
+    'illustrated_auto_claim_rewards',
+    'travel_auto_enabled',
+    'travel_auto_start_trip',
+    'travel_auto_claim_letter',
+    'travel_auto_claim_settle',
+    'travel_auto_guard_swap',
+    'travel_auto_buy_food',
+  ])
     assert.ok(!events.includes(marker), `活动面板里不应再有 ${marker}`)
+  assert.ok(!daily.includes('travel_auto_claim_pass'), '旧旅行战令键不能继续留在日常面板')
+  assert.ok(!events.includes('travel_auto_claim_pass'), '旧旅行战令键不能继续留在活动面板')
+  assert.ok(sharedState.includes('chuanshu_auto_claim_pass: true'), '新活动开关必须进入默认配置与白名单')
+  assert.ok(configTypes.includes('chuanshu_auto_claim_pass: boolean'), '后端配置类型缺少川蜀纪行开关')
+  assert.ok(settingStore.includes('chuanshu_auto_claim_pass?: boolean'), '前端配置类型缺少川蜀纪行开关')
 })
 
 // 回归：黄金虫「保留数量 / 单轮上限」两个输入框此前只在 UI 上存在，
