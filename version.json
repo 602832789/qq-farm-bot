@@ -10,8 +10,8 @@
     {
       "version": "3.50.20",
       "build": 336,
-      "date": "2026-12-12",
-      "summary": "常规更新",
+      "date": "2026-12-11",
+      "summary": "推翻 v3.50.19 结论：pcyyb_oauth 回退 GET + query，guid 激活机制落地",
       "commit": "—",
       "type": "patch"
     },
