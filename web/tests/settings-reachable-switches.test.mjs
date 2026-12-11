@@ -84,9 +84,11 @@ test('结构不变量：Settings.vue 只引用真渲染组件，AutomationSettin
   assert.ok(calls.length > 0, 'RanchStrategy 仍在调用 AutomationSettingsForm')
   for (const call of calls) assert.match(call, /in-ranch/, 'RanchStrategy 的每次调用都必须传 in-ranch')
 
-  // 死代码区规模：7 处 v-if="!inRanch"。数量变化说明有人动了这块结构，需要重新审视。
+  // 死代码区规模：8 处 v-if="!inRanch"。数量变化说明有人动了这块结构，需要重新审视。
+  // 7 → 8 是 v3.50.18 同步上游「宠物旅行自动化」时加的：上游把该分区挂在
+  // AutomationSettingsForm 的 !inRanch 里（恒假），已同步迁到 AccountFeatureSettings。
   const deadBranches = [...deadCode.matchAll(/v-if="!inRanch"/g)].length
-  assert.equal(deadBranches, 7, 'AutomationSettingsForm 里 v-if="!inRanch" 的分区数量变化了，请重新评估死代码范围')
+  assert.equal(deadBranches, 8, 'AutomationSettingsForm 里 v-if="!inRanch" 的分区数量变化了，请重新评估死代码范围')
 })
 
 test('可达组件树本身是通的：入口能遍历到多个子组件', () => {
@@ -120,6 +122,18 @@ const MIGRATED = [
   ['friend_help_protect_dog_ignore_exp_limit', '护主犬经验满仍帮忙', BIND('friend_help_protect_dog_ignore_exp_limit')],
   ['mystery_shop_auto_buy', '神秘商人自动购买总开关', BIND('mystery_shop_auto_buy')],
   ['skip_auto_social_cleanup', '巡田时保留农场放置道具', BIND('skip_auto_social_cleanup')],
+  // v3.50.18 同步上游「宠物旅行自动化」：上游同样只挂在 AutomationSettingsForm 的
+  // !inRanch 分区（恒假），这里一并迁到 AccountFeatureSettings 的活动模块并纳入守护。
+  ['travel_auto_enabled', '宠物旅行自动化总开关', BIND('travel_auto_enabled')],
+  ['travel_auto_start_trip', '自动出游', BIND('travel_auto_start_trip')],
+  ['travel_auto_claim_letter', '自动领取信件奖励', BIND('travel_auto_claim_letter')],
+  ['travel_auto_claim_settle', '自动领取游历结算 / 日记奖励', BIND('travel_auto_claim_settle')],
+  ['travel_auto_claim_pass', '自动领取川蜀纪行战令', BIND('travel_auto_claim_pass')],
+  ['travel_auto_guard_swap', '高加点狗看护时自动收回换岗', BIND('travel_auto_guard_swap')],
+  ['travel_auto_buy_food', '食物库存为 0 自动购买', BIND('travel_auto_buy_food')],
+  ['travel_auto_buy_allow_gold', '买食物允许金币', BIND('travel_auto_buy_allow_gold')],
+  ['travel_auto_buy_allow_coupon', '买食物允许点券', BIND('travel_auto_buy_allow_coupon')],
+  ['travel_auto_buy_allow_diamond', '买食物允许钻石', BIND('travel_auto_buy_allow_diamond')],
 ]
 
 // 注释剥离：断言前先去掉 HTML 注释与 // 行注释、/* */ 块注释，

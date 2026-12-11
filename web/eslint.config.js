@@ -42,6 +42,23 @@ export default antfu(
     },
   },
   {
+    // 上游同步的「川蜀纪行 / 宠物旅行」组件目录。两类规则在这里必须关掉，理由都不是「懒得改」：
+    //
+    // 1. vue/custom-event-name-casing：上游的 emits 契约就是 kebab（withdraw-dog / claim-settle /
+    //    buy-food / unlock-card…），父组件 PetTravelPanel.vue 按 kebab 监听。改成 camelCase 要同时
+    //    改 emits、模板 @ 监听、父组件三处，且下次同步上游会整体回到 kebab —— 纯属反复制造冲突。
+    //
+    // 2. ts/no-use-before-define：报的是 computed 之间的前向引用（factsDogName → guardDog、
+    //    heroSubtitle → remaining）。computed 的 getter 惰性求值，只在渲染时执行，那时两者都已
+    //    初始化，运行时安全；调整定义顺序只会让下次同步上游时整段位移。
+    //    注意：这条覆盖只针对本目录，其余文件的同类问题仍然是 error。
+    files: ['src/components/activity/gameplays/chuanshu/**'],
+    rules: {
+      'vue/custom-event-name-casing': 'off',
+      'ts/no-use-before-define': 'off',
+    },
+  },
+  {
     // 两个上游同步文件：排版风格与本地规范不同（catch 与花括号同行、TS 类型用 `;` 分隔、
     // HTML 单行内容、CSS 单行规则）。这些全是纯排版，改它们只会让下次 `git merge-file`
     // 在这两个文件上产生上百行无意义冲突，而同步是本仓库的常态操作。

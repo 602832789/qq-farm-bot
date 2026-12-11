@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.18 | #333 | 2026-12-11 | 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页 | — |
 | v3.50.17 | #332 | 2026-12-11 | 同步上游 li/main：川蜀纪行（宠物旅行）、日志降噪与批处理、密友领奖等级修复、客户端 1.18.1.14 | — |
 | v3.50.16 | #331 | 2026-12-09 | 前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选 | — |
 | v3.50.15 | #330 | 2026-12-09 | 全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断 | — |
@@ -314,6 +315,54 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-11 · v3.50.18（#333） · 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页
+
+同步点 `ea26e66d` → 上游 `befd3c8e`（19 个提交 / 192 个文件改动 / 源码 31 个：6 新增 + 25 修改）。策略不变：后端、协议、游戏数据全量采纳；前端保留本地版式，上游新功能只做增量移植。
+
+#### 后端：宠物旅行自动化（新增）
+
+- **`services/travel-auto.ts`（新增 474 行）**：10 分钟一轮，首跑在连接就绪后约 3 分钟。按「旅行加快 +X%」加点从高到低选狗 —— 旅行中 / 休息中 / 疲劳中 / 未解锁 / 守护中的全部排除；加点最高的狗正在看护时先收回它，出发成功后让另一条空闲狗接替看护；已有狗在旅行中则跳过本次出发。食物优先选已解锁的高等级，库存为 0 时按允许的货币买 1 份并**重读状态确认库存才出发**（买完直接出发会在服务端报库存不足）；货币不在允许列表就往下找下一份食物；玩具只从有库存的挑。领取 / 出发 / 购买串行执行，笔间隔 800ms，整轮与其它自动任务共用同一把锁。
+- **10 个开关**：`travel_auto_enabled` / `claim_letter` / `claim_settle` / `claim_pass` / `start_trip` / `buy_food` / `buy_allow_gold` / `buy_allow_coupon` / `buy_allow_diamond` / `guard_swap`。`DEFAULT_SYSTEM_CONFIG.automation` 与 `core/src/types/config.ts` 同步；默认全 `true`，但 `buy_allow_coupon` / `buy_allow_diamond` 为 `false`（点券与钻石是付费货币，默认不让自动化花）。
+- **`worker.ts`**：两处 `startCloseFriendTimer` 后各接一个 `startTravelTimer(workerScheduler, () => loginReady)`。上游第三处接在 `startSolarCalendarTimer` 后，本地没有那个定时器，不适用。
+- **7 个 worker case + provider 透传**：`claimTravelLetter`、`claimTravelSettle`、`buyTravelFood(accountRef, goodsId, count)`、`deployTravelDog(accountRef, dogId)`、`unlockTravelCard(accountRef, cardId)`、`getTravelCardHolders(accountRef, cardId)`，以及 `activity-center.ts` 对应导出。
+
+#### 后端：明信片卡册（新增协议）
+
+- **`proto/cardbookpb.proto`（新增）**：`CardBookService` 四个方法 —— `GetCardBook`（卡册全量）、`GetDailyQuota`（每日索要/赠送额度）、`GetFriendCardCounts`（好友持卡数量）、`UnlockCardByFragment`（用碎片解锁）。`proto.ts` 注册 8 个 `CardBook*` 类型；`travelpb.proto` 补 `ClaimLetterRequest/Reply`、`ClaimSettleRequest/Reply`。
+- **`services/activity-center/travel.ts`**：`unlockCardByFragment` 与 `readFriendCardCounts` 都先过 `cardById` 白名单（`card_id` 无效 / 为 0 / 不在册一律 `TRAVEL_INPUT_INVALID`），再按 `Number(cardId)` 发协议；错误码非 0 时把服务端 `error_message` 原文抛给界面（碎片不足的提示只有服务端知道）。
+- **`buyTravelFood`**：`goodsId` 必须命中某条食物配置的 `shop.goods_id`，否则直接拒；`count` 走 `Math.floor` 后校验 `1 ~ one_buy_count`（实测上限 99）。
+
+#### 后端：错误原因透传
+
+`activity-center/error-handler.ts` 补一条：业务错误（`TRAVEL_REJECTED` / `TRAVEL_INPUT_INVALID` 等）自带可读中文原因时原样返回，例如「启用看护被拒绝（code=1000019 卡牌碎片不足）」「宠物犬不存在」。此前一律被压成「活动操作失败」，用户看不出该干什么。前端 `api/index.ts` 的 `getApiErrorMessage` 同步加 `errorDetail` 兜底：兜底文案没信息量时改用服务端原始原因。
+
+#### 前端：旅行看板从活动页独立出来
+
+- **`views/Personal.vue`**：新增「宠物旅行」tab（`i-carbon-dog-walker`），挂 `PetTravelPanel`。上游是把它包在 `PetPanelHost` 里当「看护 + 旅行」双页，但本地在 `4dacc149`「我的农场去除我的宠物」时已删除 `PetPanel.vue`（本地固定偏差），所以**不引入 `PetPanelHost`**（它会 import 不存在的文件），直接挂旅行面板。
+- **`views/activity-center/ChuanShuActivityPage.vue`**：瘦身为只留战令 `ChuanshuPassTab`。宠物旅行是长期玩法，不该只在活动窗口里可见。
+- **`components/pet/PetTravelPanel.vue`（新增）**：5 个 tab —— 宠物旅行 / 同游 / 游历地图 / 旅行纪念 / 游历日记，把 `ChuanshuTripTab`（`section="main"` / `"coop"`）与 `ChuanshuMemoryTab`（`section="memory"` / `"diary"`）按分册复用，不复制样式。
+- **`stores/travel.ts`**：补 `TravelDiaryDto`（服务端已把 `<b>` / `<color=#rrggbb>` 拆成 segments，前端不碰 `v-html`）、`TravelCardHolderDto`、`TravelShopDto` 等类型，以及 `claimLetter` / `claimSettle` / `buyFood` / `deployGuardDog` / `withdrawGuardDog` / `unlockCard` / `loadCardHolders` 等 action。**本地独有的 `TravelFoodDto.rarityColor` 保留**（上游代码在用但没声明，上一轮为修 `vue-tsc` 补的）。
+- **信件领奖本地留档**：服务端领完就把信从 `TravelData.field 9` 删掉，之后再也读不到信纸与狗名。`claimLetter` 在发请求前先快照待领信件，领完把 `letterId + createdAt + 奖励` 写进本地记录（上限 `LETTER_LOG_LIMIT`），界面「来信记录」靠它才有历史。
+
+#### 前端：设置入口落在真渲染的组件里
+
+上游把「宠物旅行自动化」整块挂在 `AutomationSettingsForm.vue` 的 `v-if="!inRanch"` 分区里 —— 而那个组件自 `v3.30.0` 起不再被 `Settings.vue` 引用，唯一调用方 `RanchStrategy.vue` 又恒传 `in-ranch`，7 处 `v-if="!inRanch"` 恒假。**照搬等于没人能配**（`v3.50.7` / `v3.50.10` 踩过两次同样的坑）。
+
+处理：`AccountFeatureSettings.vue` 的「活动」模块新增「宠物旅行自动化」分区（10 个开关，买食物货币三选在 `travel_auto_buy_food` 打开后才出现），`AutomationSettingsForm.vue` 同步加一份保持两处结构一致。`settings-reachable-switches.test.mjs` 的守护表补 10 个 `travel_auto_*`，死代码分区计数 7 → 8 并注明原因。
+
+#### 验证
+
+- 后端 `npx tsc` 干净；`node --test tests/*.test.js` **1434 全绿**（基线 1407，新增 27 条来自 `cardbook-protocol.test.js` 与 `travel-auto.test.js`）。
+- 前端 `npx vue-tsc -b` 干净；`node --test tests/*.test.mjs` **458 全绿**；`npx eslint src tests` **0 error / 0 warning**。
+- `input-surface.test.js` 补登记 `travel-routes.ts` 的 `cardId`（body/query）、`goodsId`、`count` 四个字段。
+
+#### 本轮不采纳 / 本地改写
+
+- **`PetPanelHost.vue` 不引入**：依赖本地已删除的 `PetPanel.vue`，改为直接挂 `PetTravelPanel`。
+- **`Personal.vue` 不换版式**：上游用 `PageTabs` + `NTab`，本地是 `TABS` 数组 + 手写 tab 条，保留本地版式只加 tab。
+- **`ChuanshuMapTab` 的空数组守卫保留**：上游写 `(list.find(...) || list[0])!.id`，本地改成显式判空（`!` 断言在列表为空时仍是运行期崩溃）。
+- **eslint 覆盖块新增 `chuanshu/**`**：`vue/custom-event-name-casing`（上游 emits 契约就是 kebab，父组件按 kebab 监听）与 `ts/no-use-before-define`（computed 前向引用，getter 惰性求值、运行期安全）两条在此目录关闭，其余文件仍然报错。
 
 ### 2026-12-11 · v3.50.17（#332） · 同步上游 li/main：川蜀纪行（宠物旅行）、日志降噪与批处理、密友领奖等级修复、客户端 1.18.1.14
 

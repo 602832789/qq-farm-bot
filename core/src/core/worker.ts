@@ -27,6 +27,7 @@ const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats 
 const { startPetFeedCheckTimer, stopPetFeedCheckTimer } = require('../services/pet-feed');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
 const { startCloseFriendTimer } = require('../services/close-friend-auto');
+const { startTravelTimer } = require('../services/travel-auto');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
 const { cleanupTaskSystem, checkAndClaimTasks, getTaskClaimDailyState, getTaskDailyStateLikeApp, getGrowthTaskStateLikeApp } = require('../services/task');
@@ -908,6 +909,7 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
             startMugeAutomationTimer();
             startYishuTimer(workerScheduler, () => loginReady);
             startCloseFriendTimer(workerScheduler, () => loginReady);
+            startTravelTimer(workerScheduler, () => loginReady);
             startPetFeedCheckTimer();
         });
     } catch (e: any) {
@@ -1093,6 +1095,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             startMugeAutomationTimer();
             startYishuTimer(workerScheduler, () => loginReady);
             startCloseFriendTimer(workerScheduler, () => loginReady);
+            startTravelTimer(workerScheduler, () => loginReady);
             startPetFeedCheckTimer();
             // 化肥自动购买检测：原来只在 startFarmCheckLoop（登录/启动）建一次，
             // 而两个开关默认都是关的，登录时定时器根本不会建；之后在面板打开开关
@@ -1930,8 +1933,28 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'claimTravelInitialItem':
                     result = await require('../services/activity-center').claimTravelInitialItem();
                     break;
+                case 'claimTravelLetter':
+                    result = await require('../services/activity-center').claimTravelLetter();
+                    break;
+                case 'claimTravelSettle':
+                    result = await require('../services/activity-center').claimTravelSettle();
+                    break;
+                case 'buyTravelFood':
+                    result = await require('../services/activity-center').buyTravelFood(undefined, args[0], args[1]);
+                    break;
                 case 'withdrawTravelDog':
                     result = await require('../services/activity-center').withdrawTravelDog();
+                    break;
+                case 'deployTravelDog':
+                    // 服务层签名是 (accountId, dogId)，accountId 由 worker 持有，
+                    // 这里必须显式占位，否则 dogId 会被塞进 accountId 槽变成 undefined。
+                    result = await require('../services/activity-center').deployTravelDog(undefined, args[0]);
+                    break;
+                case 'unlockTravelCard':
+                    result = await require('../services/activity-center').unlockTravelCard(undefined, args[0]);
+                    break;
+                case 'getTravelCardHolders':
+                    result = await require('../services/activity-center').getTravelCardHolders(args[0]);
                     break;
                 case 'redeemGiftCode':
                     result = await require('../services/giftcode').redeemGiftCode(args[0]);

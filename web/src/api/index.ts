@@ -36,6 +36,10 @@ export function getApiErrorMessage(error: unknown, fallback = '请求失败'): s
     || data?.message
     || candidate?.message
     || (typeof error === 'string' ? error : '')
+  // 后端兜底文案（「活动操作失败…」）没有信息量，这时用 errorDetail 里的服务端原始原因。
+  const detail = String(data?.errorDetail || '').trim()
+  if (detail && String(raw).startsWith('活动操作失败'))
+    return normalizeApiErrorMessage(detail) || fallback
   return normalizeApiErrorMessage(raw) || fallback
 }
 

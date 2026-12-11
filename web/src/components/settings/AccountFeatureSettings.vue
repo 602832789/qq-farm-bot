@@ -1039,6 +1039,55 @@ function cancel() {
 
             <!-- 活动：只放活动开关 -->
             <div v-else-if="activeModule === 'events'" class="space-y-4">
+              <!--
+                宠物旅行自动化。上游把它挂在 AutomationSettingsForm.vue 的 v-if="!inRanch" 分区里，
+                而那个组件自 v3.30.0 起不再被 Settings.vue 引用、唯一调用方 RanchStrategy 又恒传
+                in-ranch（7 处 v-if="!inRanch" 恒假），所以照搬上游等于没人能配。
+                这里挂在真在渲染的活动模块，用户才能真正开关。
+              -->
+              <section class="border border-sky-100 rounded-lg p-4 space-y-3 dark:border-sky-900/40">
+                <div>
+                  <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
+                    宠物旅行自动化
+                  </div>
+                  <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    按加点自动选狗出游、缺货买食物，并自动领信件 / 游历结算 / 川蜀纪行奖励。10 分钟检查一轮，首跑在连接就绪后约 3 分钟。
+                  </div>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <BaseSwitch v-model="automation.automation.travel_auto_enabled" label="开启宠物旅行自动化" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_start_trip" label="自动出游（已有旅行中的会跳过）" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_letter" label="自动领取信件奖励" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_settle" label="自动领取游历结算 / 日记奖励" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_pass" label="自动领取川蜀纪行战令" />
+                </div>
+                <div
+                  v-if="automation.automation.travel_auto_enabled && automation.automation.travel_auto_start_trip"
+                  class="border-t border-gray-100 pt-3 space-y-3 dark:border-gray-700"
+                >
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <BaseSwitch v-model="automation.automation.travel_auto_guard_swap" label="高加点狗在看护时自动收回并换岗" />
+                    <BaseSwitch v-model="automation.automation.travel_auto_buy_food" label="食物库存为 0 时自动购买" />
+                  </div>
+                  <div v-if="automation.automation.travel_auto_buy_food">
+                    <div class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
+                      允许用来买食物的货币（默认只开金币）
+                    </div>
+                    <div class="grid gap-3 sm:grid-cols-3">
+                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_gold" label="金币" />
+                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_coupon" label="点券" />
+                      <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_diamond" label="钻石" />
+                    </div>
+                  </div>
+                  <p class="text-xs text-gray-500 dark:text-gray-400">
+                    先按「旅行加快 +X%」从高到低选狗：旅行中、休息中、疲劳中、未解锁、守护中的都不出游；加点最高的狗正在看护时先收回它，出发成功后让另一条空闲狗接替看护。食物优先选已解锁的高等级，库存为 0 时按上面允许的货币买 1 份并重读状态确认；玩具只从有库存的里挑。领取 / 出发 / 购买串行执行，笔间隔 800ms，和其它自动任务共用同一把锁。
+                  </p>
+                </div>
+                <p v-else class="text-xs text-gray-500 dark:text-gray-400">
+                  关闭后可在「个人 → 宠物 → 旅行」里手动出发与领取游历结算。
+                </p>
+              </section>
+
               <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
                 <h3 class="text-sm font-medium">
                   节令小札

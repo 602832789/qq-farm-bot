@@ -214,6 +214,14 @@ const INPUT_SURFACE = [
     ['activity-center/travel-routes.ts', 'companionUid', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '同游好友 uid 无效']],
     ['activity-center/travel-routes.ts', 'inviteCode', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '同游出发缺少邀请码']],
     ['activity-center/travel-routes.ts', 'uid', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '好友 uid 无效']],
+    // 明信片卡册（CardBookService）：card_id 先查 cardById 白名单，再按 Number 发协议；
+    // 好友持卡查询只读，用的是 has() 判定，解锁用的是 get() 拿整条卡定义。
+    ['activity-center/travel-routes.ts', 'cardId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', 'cardById.get(cardId)']],
+    ['activity-center/travel-routes.ts', 'cardId', 'query', 'text', 'service', ['src/services/activity-center/travel.ts', 'cardById.has(cardId)']],
+    // 食物购买：goodsId 必须是某条食物配置里真实存在的 shop.goods_id（找不到直接拒），
+    // count 走 Math.floor + 1~one_buy_count 区间校验，所以按 int 登记。
+    ['activity-center/travel-routes.ts', 'goodsId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '商品不存在或已下架']],
+    ['activity-center/travel-routes.ts', 'count', 'body', 'int', 'service', ['src/services/activity-center/travel.ts', '购买数量需在']],
     ['activity-center/weather-routes.ts', 'count', 'body', 'ignored', 'route'],
     ['activity-center/weather-routes.ts', 'friendGid', 'body', 'int', 'service', ['src/services/weather-activity.ts', 'positiveDecimal(friendGidInput']],
     ['activity-center/weather-routes.ts', 'friendGids', 'body', 'int-list', 'service', ['src/services/weather-activity.ts', 'scanFriendGids(friendGidsInput']],

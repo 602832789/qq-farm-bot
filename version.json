@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 17,
-  "build": 332,
-  "version": "3.50.17",
-  "updatedAt": "2026-12-11T10:16:22.833Z",
+  "patch": 18,
+  "build": 333,
+  "version": "3.50.18",
+  "updatedAt": "2026-12-11T15:02:24.816Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.18",
+      "build": 333,
+      "date": "2026-12-11",
+      "summary": "同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.17",
       "build": 332,
