@@ -4,28 +4,64 @@ import test from 'node:test'
 
 // 设置页「日常与活动」里，已结束活动的自动化开关必须隐藏：
 // 留着一个怎么点都不会生效的开关，用户会以为打开了却什么都不发生。
-// 这里锁住判定来源（活动窗口常量）与隐藏点，不依赖当前时间。
+//
+// 判定来源在 v3.50.24 从「纯硬编码时间窗常量」改成「读活动目录的真实 endTime」，
+// 硬编码常量降级为目录不可用时的兜底。这里锁住三件事：
+//   1. 判定走统一工具函数，不再在组件里逐个写 Date.now() > XXX_WINDOW.endMs；
+//   2. 四个活动（快乐不独享 / 奶茶 / 牧歌 / 以薯换福）都挂上了隐藏条件；
+//   3. 兜底常量仍然存在，目录拉不到时不至于把正在跑的活动误藏。
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8')
 const settings = read('../src/components/settings/AccountFeatureSettings.vue')
+const visibility = read('../src/utils/activity-visibility.ts')
 const windows = read('../src/constants/activity-windows.ts')
 
-test('已结束活动按窗口结束时间隐藏，判定来自同一份常量', () => {
-  assert.match(windows, /SHARE_REWARD_ACTIVITY_WINDOW/)
-  assert.match(windows, /MILK_TEA_ACTIVITY_WINDOW/)
-  assert.match(settings, /from '@\/constants\/activity-windows'/)
-  assert.match(settings, /Date\.now\(\) > SHARE_REWARD_ACTIVITY_WINDOW\.endMs/)
-  assert.match(settings, /Date\.now\(\) > MILK_TEA_ACTIVITY_WINDOW\.endMs/)
+test('判定统一走 activity-visibility 工具，组件里不再直接比 endMs', () => {
+  assert.match(settings, /from '@\/utils\/activity-visibility'/)
+  assert.match(settings, /isActivityGameplayEnded/)
+  // 组件里不应再有裸的时间比较：全部收敛进工具函数。
+  assert.doesNotMatch(settings, /Date\.now\(\) > SHARE_REWARD_ACTIVITY_WINDOW\.endMs/)
+  assert.doesNotMatch(settings, /Date\.now\(\) > MILK_TEA_ACTIVITY_WINDOW\.endMs/)
 })
 
-test('快乐不独享与奶茶的面板都挂上了隐藏条件', () => {
+test('工具函数优先读目录 endTime，目录缺失才退回兜底窗口', () => {
+  // 目录命中分支
+  assert.match(visibility, /activity\.gameplayKey === gameplayKey/)
+  assert.match(visibility, /ends\.every/)
+  // 兜底分支
+  assert.match(visibility, /fallback\.endMs/)
+  // 两者都没有时视为未结束（宁可多显示，不误藏）
+  assert.match(visibility, /return false/)
+})
+
+test('四个活动都挂上了隐藏条件', () => {
   assert.match(settings, /v-if="!shareRewardEnded"/)
   assert.match(settings, /<MilkTeaActivityPanel v-if="!milkTeaEnded"/)
+  assert.match(settings, /<section v-if="!mugeEnded"/)
+  assert.match(settings, /<YishuHuanfuActivityPanel v-if="!yishuEnded"/)
+})
+
+test('兜底窗口常量仍然保留，只用于目录不可用', () => {
+  assert.match(windows, /SHARE_REWARD_ACTIVITY_WINDOW/)
+  assert.match(windows, /MILK_TEA_ACTIVITY_WINDOW/)
+  assert.match(settings, /ACTIVITY_FALLBACK_WINDOWS/)
+  assert.match(settings, /happy: SHARE_REWARD_ACTIVITY_WINDOW/)
+  assert.match(settings, /milk: MILK_TEA_ACTIVITY_WINDOW/)
+})
+
+test('设置页会懒加载活动目录，否则动态判定永远拿不到数据', () => {
+  assert.match(settings, /useActivityCenterStore/)
+  assert.match(settings, /lazyLoad\(accountId\)/)
+  assert.match(settings, /ensureActivityDirectory/)
 })
 
 test('「已开 N 项」只统计仍然可见的开关', () => {
   assert.match(settings, /const visibleActivityKeys = computed\(\(\) => activityKeys\.value\.filter\(activityKeyVisible\)\)/)
   assert.match(settings, /activityEnabledCount = computed\(\(\) => visibleActivityKeys\.value\.filter/)
+  // 四个活动的键都要能被过滤掉
+  assert.match(settings, /shareRewardEnded\.value && key\.startsWith\('share_reward_'\)/)
+  assert.match(settings, /mugeEnded\.value && mugeSettings\.some/)
+  assert.match(settings, /yishuEnded\.value && key\.startsWith\('yishu_'\)/)
 })
 
 test('永久活动（节令小札、收藏图鉴、日常任务）不会被隐藏', () => {

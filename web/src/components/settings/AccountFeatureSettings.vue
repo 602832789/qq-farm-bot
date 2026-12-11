@@ -14,7 +14,9 @@ import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import HourInput from '@/components/ui/HourInput.vue'
 import { MILK_TEA_ACTIVITY_WINDOW, MILK_TEA_AUTOMATION_OPTIONS, SHARE_REWARD_ACTIVITY_WINDOW } from '@/constants/activity-windows'
 import { useAccountStore } from '@/stores/account'
+import { useActivityCenterStore } from '@/stores/activity-center'
 import { useFriendStore } from '@/stores/friend'
+import { isActivityGameplayEnded } from '@/utils/activity-visibility'
 import { FERTILIZER_TIME_UNITS, fertilizerTimeSeconds, fertilizerTimeValue } from '@/utils/fertilizer-time'
 import {
   RANCH_AUTOMATION_LIMITS,
@@ -64,8 +66,10 @@ const activeModule = ref<ModuleKey | null>(null)
 // 与 AutomationSettingsForm 同一套逻辑：优先用账号 store 的当前账号，
 // props.currentAccountId 只在 store 尚未就绪时兜底，避免「id 不匹配 ⇒ 静默 return」。
 const accountStore = useAccountStore()
+const activityCenterStore = useActivityCenterStore()
 const friendStore = useFriendStore()
 const { currentAccountId } = storeToRefs(accountStore)
+const { activities: activityDirectory, serverNow: activityServerNow } = storeToRefs(activityCenterStore)
 const effectiveAccountId = computed(() => String(currentAccountId.value || props.currentAccountId || ''))
 const friendsLoading = ref(false)
 const friendsError = ref('')
@@ -112,6 +116,32 @@ watch(effectiveAccountId, () => {
     void reloadFriends()
 })
 
+/**
+ * 拉一次活动目录，供「活动结束就隐藏开关」的动态判定用。
+ *
+ * 设置页本身不展示活动列表，之前也不加载这份快照，所以这里补一次懒加载。
+ * `lazyLoad` 自带按账号去重（同一账号已加载过就直接返回 true），不会重复请求；
+ * 失败时保持目录为空，`isActivityGameplayEnded` 会自动退回硬编码窗口常量，
+ * 最坏情况退化成改动前的行为，不会误藏正在跑的活动。
+ */
+async function ensureActivityDirectory(): Promise<void> {
+  const accountId = effectiveAccountId.value
+  if (!accountId)
+    return
+  try {
+    await activityCenterStore.lazyLoad(accountId)
+  }
+  catch {
+    // 目录拿不到不影响设置页主流程：判定会走兜底窗口。
+  }
+}
+onMounted(() => {
+  void ensureActivityDirectory()
+})
+watch(effectiveAccountId, () => {
+  void ensureActivityDirectory()
+})
+
 // 稀有商店执行时段：每 30 分钟一档，留空表示随轮询立即执行。
 const rareExecuteTimeOptions = computed(() => {
   const options: Array<{ label: string, value: string }> = [
@@ -127,8 +157,26 @@ const mutationTestActive = ref(false)
 const editSnapshot = ref<{ strategy: any, automation: any } | null>(null)
 // 活动结束后就不再展示它的自动化开关：留一个怎么点都不会生效的开关只会误导。
 // 活动未开始时仍然展示，用户可以提前把配置做好，真正执行由服务端在活动开启后判定。
-const shareRewardEnded = computed(() => Date.now() > SHARE_REWARD_ACTIVITY_WINDOW.endMs)
-const milkTeaEnded = computed(() => Date.now() > MILK_TEA_ACTIVITY_WINDOW.endMs)
+//
+// 判定来源：优先读活动目录里该玩法的真实 endTime（`/api/activity-center/activities`），
+// 目录没加载到才退回硬编码窗口常量。之前是纯硬编码，新活动结束后必须手动补常量，
+// 牧歌初启与以薯换福就是因为没补而一直显示 —— 改成动态判定后不需要再维护。
+const activityDirectorySource = computed(() => ({
+  activities: activityDirectory.value as any[],
+  nowMs: Number(activityServerNow.value) || Date.now(),
+}))
+/** 目录查不到时的兜底：这两个活动的窗口常量仍然保留，但只在目录不可用时生效。 */
+const ACTIVITY_FALLBACK_WINDOWS: Record<string, { startMs: number, endMs: number }> = {
+  happy: SHARE_REWARD_ACTIVITY_WINDOW,
+  milk: MILK_TEA_ACTIVITY_WINDOW,
+}
+function activityEnded(gameplayKey: string) {
+  return isActivityGameplayEnded(gameplayKey, activityDirectorySource.value, ACTIVITY_FALLBACK_WINDOWS[gameplayKey] || null)
+}
+const shareRewardEnded = computed(() => activityEnded('happy'))
+const milkTeaEnded = computed(() => activityEnded('milk'))
+const mugeEnded = computed(() => activityEnded('muge'))
+const yishuEnded = computed(() => activityEnded('yishuhuanfu'))
 const showMilkTeaActivity = computed(() => !milkTeaEnded.value)
 const milkTeaSettings = computed(() => MILK_TEA_AUTOMATION_OPTIONS)
 // 牧歌初启自动化开关（BUGDey 版五个 UI 开关；muge_personality_settle 由自动答题流程内部驱动，不单独展示）。
@@ -257,6 +305,10 @@ function activityKeyVisible(key: string) {
   if (shareRewardEnded.value && key.startsWith('share_reward_'))
     return false
   if (milkTeaEnded.value && milkTeaSettings.value.some(setting => setting.key === key))
+    return false
+  if (mugeEnded.value && mugeSettings.some(setting => setting.key === key))
+    return false
+  if (yishuEnded.value && key.startsWith('yishu_'))
     return false
   return true
 }
@@ -1116,7 +1168,7 @@ function cancel() {
                 </div>
               </section>
 
-              <section class="border border-emerald-100 rounded-lg p-4 space-y-3 dark:border-emerald-900/40">
+              <section v-if="!mugeEnded" class="border border-emerald-100 rounded-lg p-4 space-y-3 dark:border-emerald-900/40">
                 <div>
                   <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
                     牧歌初启
@@ -1148,7 +1200,7 @@ function cancel() {
 
               <MilkTeaActivityPanel v-if="!milkTeaEnded" v-model:automation="automation" />
 
-              <YishuHuanfuActivityPanel v-model:automation="automation" />
+              <YishuHuanfuActivityPanel v-if="!yishuEnded" v-model:automation="automation" />
             </div>
           </div>
           <footer class="flex justify-end gap-2 border-t bg-gray-50/70 px-5 py-4 dark:border-gray-700 dark:bg-gray-900/20 sm:px-6">

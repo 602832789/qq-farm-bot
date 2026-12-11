@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.25 | #350 | 2026-12-12 | 活动开关过期判定改为读活动目录，不再逐个硬编码时间窗 | — |
 | v3.50.23 | #339 | 2026-12-12 | 一键开关不再写入过期活动配置键，修正死代码测试断言 | — |
 | v3.50.22 | #338 | 2026-12-12 | 宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留 | — |
 | v3.50.21 | #337 | 2026-12-12 | 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用） | — |
@@ -320,6 +321,105 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-12 · v3.50.25（#350） · 活动开关过期判定改为读活动目录，不再逐个硬编码时间窗
+
+用户问「为什么活动模块里的牧歌初启和以薯换福自动化开关还在」。查下来这两条**并没有错**——它们当前确实还在跑（以薯换福 12-08 日志里仍在「今日红薯种子已经领过」「今日已经分享过铺子」）。但这问题暴露了一个真实的架构缺陷：**设置页判断「活动是否结束」用的是逐个硬编码的时间窗常量，而不是活动目录里的真实 `endTime`。**
+
+#### 一、问题：硬编码白名单只覆盖两个活动
+
+改动前 `AccountFeatureSettings.vue` 里只有两条过期判定：
+
+```ts
+const shareRewardEnded = computed(() => Date.now() > SHARE_REWARD_ACTIVITY_WINDOW.endMs)
+const milkTeaEnded     = computed(() => Date.now() > MILK_TEA_ACTIVITY_WINDOW.endMs)
+```
+
+牧歌初启、以薯换福既没有判定、模板里也是无条件渲染，所以只要活动还在渲染路径上，开关就一定出现。后果是**每结束一个活动都要手动补一条常量**，漏补就永远不消失——这正是用户看到的现象，而且以后还会反复出现。
+
+#### 二、改法：新增 `utils/activity-visibility.ts`，按目录 `endTime` 动态判定
+
+判定优先级三层，从权威到兜底：
+
+| 优先级 | 来源 | 行为 |
+| --- | --- | --- |
+| 1 | 活动目录里能找到该 `gameplayKey` 的条目 | 用条目的 `endTime` 与服务器时间比对；同玩法多期只要还有一期没结束就算未结束 |
+| 2 | 目录没有该玩法，但有兜底常量 | 退回 `SHARE_REWARD_ACTIVITY_WINDOW` / `MILK_TEA_ACTIVITY_WINDOW` |
+| 3 | 两者都没有 | 视为**未结束**（宁可多显示，也不要误藏一个还在跑的活动） |
+
+工具函数签名：
+
+```ts
+isActivityGameplayEnded(
+  gameplayKey: string,
+  source: { activities: ActivityWindowLike[], nowMs: number },
+  fallback?: FallbackWindow | null,
+): boolean
+```
+
+时间戳兼容秒级与毫秒级（`< 1e12` 视为秒并乘 1000），因为服务端下发的 `begin_time` / `end_time` 是秒，而前端 store 归一化后是毫秒。
+
+#### 三、四个活动全部接上
+
+`AccountFeatureSettings.vue` 里改为：
+
+```ts
+const activityDirectorySource = computed(() => ({
+  activities: activityDirectory.value as any[],
+  nowMs: Number(activityServerNow.value) || Date.now(),
+}))
+const ACTIVITY_FALLBACK_WINDOWS = {
+  happy: SHARE_REWARD_ACTIVITY_WINDOW,
+  milk: MILK_TEA_ACTIVITY_WINDOW,
+}
+const shareRewardEnded = computed(() => activityEnded('happy'))
+const milkTeaEnded     = computed(() => activityEnded('milk'))
+const mugeEnded        = computed(() => activityEnded('muge'))
+const yishuEnded       = computed(() => activityEnded('yishuhuanfu'))
+```
+
+模板补上两个 `v-if`：`<section v-if="!mugeEnded">`、`<YishuHuanfuActivityPanel v-if="!yishuEnded">`。`activityKeyVisible` 同步加两条过滤，让「已开 N 项」不把已结束活动的配置算进去。
+
+#### 四、设置页补一次活动目录懒加载
+
+设置页本身不展示活动列表，之前也不加载这份快照，动态判定拿不到数据。补 `ensureActivityDirectory()`，在 `onMounted` 与账号切换时调 `activityCenterStore.lazyLoad(accountId)`。该 store 自带按账号去重（已加载过直接返回），不会重复请求；失败时目录保持为空，判定自动退回兜底常量，最坏情况退化成改动前的行为。
+
+#### 五、测试
+
+- 重写 `ended-activity-switches.test.mjs`（7 个用例）：锁住「判定走统一工具函数、组件里不再有裸的 `Date.now() > XXX_WINDOW.endMs`」、四个活动都挂隐藏条件、兜底常量仍在、设置页确实会懒加载目录。
+- 新增 `activity-visibility.test.mjs`（10 个用例）：**行为测试**，跑真实函数而非匹配源码文本。覆盖目录命中/未命中、多期部分结束、`endTime` 缺失、秒级与毫秒级时间戳、未开始活动不隐藏、兜底缺失时返回 false。
+
+#### 验证
+
+```text
+web npx tsc --noEmit        → 干净
+web npx eslint src          → 0-0
+node --test tests/*.test.mjs → pass 471 / fail 0（原 458 + 新增 13）
+```
+
+实跑判定（2026-12-12 03:49）：
+
+```text
+=== 目录不含牧歌/以薯换福（走兜底） ===
+happy          隐藏      ← 10-12 已结束
+milk           隐藏      ← 11-16 已结束
+muge           显示      ← 兜底无此项，视为未结束
+yishuhuanfu    显示      ← 同上
+
+=== 目录含真实 endTime ===
+muge           隐藏      ← 假设 endTime=12-01
+yishuhuanfu    显示      ← endTime=12-20 未到
+```
+
+#### 顺带说明：牧歌初启与以薯换福为什么「还在」
+
+这两条不是残留，是当前有效活动：
+
+- **以薯换福**：活动组 `2026111707`（2026-11-17 开），12-08 日志仍有正常执行——「今日红薯种子已经领过」「今日已经分享过铺子，暴击涨价每日只触发一次」。
+- **牧歌初启**：活动组 `2026111700`，窗口完全以服务端回包为准（`worker.ts` 注释：「不走 activity-automation 的窗口闸门——牧歌窗口完全以服务端回包 `state.active` 为准」），调度器日志有「已启动（活动开放中）」。
+
+改完之后它们仍然显示（该显示），等活动真正结束、目录里的 `endTime` 一过，开关会自动消失，不需要再改代码。
+
 
 ### 2026-12-12 · v3.50.23（#339） · 一键开关不再写入过期活动配置键，修正死代码测试断言
 
