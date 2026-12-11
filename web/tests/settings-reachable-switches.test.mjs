@@ -84,11 +84,13 @@ test('结构不变量：Settings.vue 只引用真渲染组件，AutomationSettin
   assert.ok(calls.length > 0, 'RanchStrategy 仍在调用 AutomationSettingsForm')
   for (const call of calls) assert.match(call, /in-ranch/, 'RanchStrategy 的每次调用都必须传 in-ranch')
 
-  // 死代码区规模：8 处 v-if="!inRanch"。数量变化说明有人动了这块结构，需要重新审视。
+  // 死代码区规模：7 处 v-if="!inRanch"。数量变化说明有人动了这块结构，需要重新审视。
   // 7 → 8 是 v3.50.18 同步上游「宠物旅行自动化」时加的：上游把该分区挂在
   // AutomationSettingsForm 的 !inRanch 里（恒假），已同步迁到 AccountFeatureSettings。
+  // 8 → 7 是 v3.50.22 把「常驻玩法：宠物旅行自动化」整块删掉：入口已改到
+  // 宠物页 → 宠物旅行页签顶部的总开关，这里的分区纯死代码，留着只会误导后续加设置项的人。
   const deadBranches = [...deadCode.matchAll(/v-if="!inRanch"/g)].length
-  assert.equal(deadBranches, 8, 'AutomationSettingsForm 里 v-if="!inRanch" 的分区数量变化了，请重新评估死代码范围')
+  assert.equal(deadBranches, 7, 'AutomationSettingsForm 里 v-if="!inRanch" 的分区数量变化了，请重新评估死代码范围')
 })
 
 test('可达组件树本身是通的：入口能遍历到多个子组件', () => {

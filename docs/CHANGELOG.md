@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.23 | #339 | 2026-12-12 | 常规更新 | — |
 | v3.50.22 | #338 | 2026-12-12 | 宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留 | — |
 | v3.50.21 | #337 | 2026-12-12 | 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用） | — |
 | v3.50.20 | #336 | 2026-12-11 | 推翻 v3.50.19 结论：pcyyb_oauth 回退 GET + query，guid 激活机制落地 | — |
@@ -361,7 +362,9 @@ flowchart TB
 
 当前（2026-12-12）时间窗全部过期的活动：`RAIN_POEM`（09-08）、`CHARITY_FLOWER`（09-09）、`PET_DIARY`（10-12）、`WISH_SIGN`（10-07）、`SHARE_REWARD`（10-12）、`MILK_TEA`（11-16）、`MILK_TEA_BUSINESS`（11-14）。仍在跑的是 `牧歌初启`（`MUGE_ACTIVITY_IDS`，2026-11-17 起）、`以薯换福`、`节令小札`（常驻节气循环）。
 
-真正改掉的是两处：`AutomationSettingsForm.vue` 删掉 67 行「常驻玩法：宠物旅行自动化」区块（该组件自 v3.30.0 起已不被 `Settings.vue` 引用，唯一调用方 `RanchStrategy.vue` 恒传 `in-ranch`，`v-if="!inRanch"` 恒假，是纯死代码）；以及把两处「个人 → 宠物 → 旅行」的旧路径文案改成「宠物 → 宠物旅行」。
+真正改掉的是三处：`AutomationSettingsForm.vue` 删掉 67 行「常驻玩法：宠物旅行自动化」区块（该组件自 v3.30.0 起已不被 `Settings.vue` 引用，唯一调用方 `RanchStrategy.vue` 恒传 `in-ranch`，`v-if="!inRanch"` 恒假，是纯死代码）；`setModuleEnabled` 的批量赋值从 `activityKeys` 换成 `visibleActivityKeys`（见下）；以及把两处「个人 → 宠物 → 旅行」的旧路径文案改成「宠物 → 宠物旅行」。
+
+**补一处会埋雷的地方**：`setModuleEnabled` 的 events 分支原本遍历 `activityKeys` 全量赋值。`activityKeys` 里有 `share_reward_*`（已过期）和 `milk_tea_*`（已过期）—— 这些键在界面上根本不渲染（分区被 `v-if="!shareRewardEnded"` / `v-if="!milkTeaEnded"` 挡掉），但批量赋值照样会写。后果是点「一键开启活动」会往过期活动的键里塞 `true`，等活动复办时自动跑起来，用户完全不知道自己开过。改用 `visibleActivityKeys`（已经过 `activityKeyVisible` 过滤）后，批量赋值只碰界面上真能看到的开关。
 
 #### 验证
 
@@ -372,7 +375,7 @@ node --test tests/*.test.mjs → pass 458 / fail 0
 vite build --outDir dist-verify → ✓ built in 35.53s
 ```
 
-产物已同步到 `web/dist`（`index-Crx6bt4F.js`、`Personal-UxVHWHtQ.js`、`Pet-BqdEgcmB.js`）。构建走 `dist-verify` 再逐文件覆盖，是因为 `--emptyOutDir` 直接指向 `web/dist` 会触发沙箱的批量删除确认（`dist/activity` 有 526 个文件），而 `dist/game-config/plant_images` 是热同步写入的资源覆盖层，不能被清掉。
+产物已同步到 `web/dist`（`index-AQ1YXpjt.js`、`Personal-Cv4x5tfH.js`、`Pet-CojegPdK.js`）。产物侧核验：`Personal-*.js` 里 `pet-travel` 字样计数为 0（入口已彻底搬走），`Pet-*.js` 里「宠物旅行」出现 4 次、`pet-travel__automation` 与 `travel_auto_enabled` 各 2 次（页签 + 开关都在）。构建走 `dist-verify` 再逐文件覆盖，是因为 `--emptyOutDir` 直接指向 `web/dist` 会触发沙箱的批量删除确认（`dist/activity` 有 526 个文件），而 `dist/game-config/plant_images` 是热同步写入的资源覆盖层，不能被清掉。
 
 
 ### 2026-12-11 · v3.50.21（#337） · 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用）

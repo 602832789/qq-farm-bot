@@ -426,10 +426,12 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
       automation.value.automation[switchKey] = enabled
   }
   else {
-    // 活动卡片的总开关只批量控制「限时活动」开关。
-    // 宠物旅行虽然也挂在 events 卡片里、也算进「已开 N 项」，但它是常驻长期玩法，
-    // 不该被「一键关闭活动」连带关掉 —— 所以这里显式排除 travel_auto_*。
-    activityKeys.value
+    // 活动卡片的总开关只批量控制「限时活动」开关，两条排除：
+    // 1) 已结束的活动（活动卡片里根本不渲染这些开关）不能写 —— 否则「一键开启活动」
+    //    会往 share_reward_* 之类的键里塞 true，等活动复办时会莫名其妙自动跑起来。
+    // 2) 宠物旅行虽然也挂在 events 卡片里、也算进「已开 N 项」，但它是常驻长期玩法，
+    //    不该被「一键关闭活动」连带关掉。
+    visibleActivityKeys.value
       .filter(activityKey => !activityKey.startsWith('travel_auto_'))
       .forEach((activityKey) => {
         automation.value.automation[activityKey] = enabled
