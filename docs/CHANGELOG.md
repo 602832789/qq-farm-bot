@@ -15,7 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
-| v3.50.23 | #339 | 2026-12-12 | 常规更新 | — |
+| v3.50.23 | #339 | 2026-12-12 | 一键开关不再写入过期活动配置键，修正死代码测试断言 | — |
 | v3.50.22 | #338 | 2026-12-12 | 宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留 | — |
 | v3.50.21 | #337 | 2026-12-12 | 同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用） | — |
 | v3.50.20 | #336 | 2026-12-11 | 推翻 v3.50.19 结论：pcyyb_oauth 回退 GET + query，guid 激活机制落地 | — |
@@ -320,6 +320,49 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-12 · v3.50.23（#339） · 一键开关不再写入过期活动配置键，修正死代码测试断言
+
+v3.50.22 提交后回头复查「过期活动」这条需求时发现一处会埋雷的地方，连同测试断言一起补掉。
+
+#### 一、`setModuleEnabled` 的批量赋值改成只碰可见键
+
+`AccountFeatureSettings.vue` 的 events 卡片有个总开关（「一键开启 / 关闭活动」），实现是遍历 `activityKeys` 逐个赋值。问题是 `activityKeys` 是**全集**：里面既有当前在跑的活动，也有 `share_reward_*`（快乐不独享，10-12 结束）和 `milk_tea_*`（奶茶热销中，11-16 结束）—— 这些键在界面上**根本不渲染**（对应分区被 `v-if="!shareRewardEnded"` / `v-if="!milkTeaEnded"` 挡掉），但批量赋值照样写进去。
+
+后果是隐性且延后的：用户点「一键开启活动」，过期活动的配置键被塞进 `true`；等活动下次复办，这些开关在界面上是开着的，自动化直接跑起来，用户完全不知道自己什么时候开过。
+
+改法：批量赋值从 `activityKeys` 换成 `visibleActivityKeys`（已过 `activityKeyVisible` 过滤，只留界面上真能看到的开关），再叠上原有的 `travel_auto_` 排除。
+
+```ts
+// 改前
+activityKeys.value
+  .filter(activityKey => !activityKey.startsWith('travel_auto_'))
+  .forEach(...)
+
+// 改后
+visibleActivityKeys.value
+  .filter(activityKey => !activityKey.startsWith('travel_auto_'))
+  .forEach(...)
+```
+
+顺带说明：`activityEnabledCount` 本来就用 `visibleActivityKeys` 统计（过期活动不算「已开 N 项」），所以这次改动让「统计口径」和「写入口径」终于一致了 —— 之前是统计时排除、写入时不排除，两套口径。
+
+#### 二、`settings-reachable-switches.test.mjs` 的断言从 8 改成 7
+
+该测试用一个计数断言盯住 `AutomationSettingsForm.vue` 里 `v-if="!inRanch"` 的分区数量（这些分区恒假、是死代码），数量变化就报警，逼人重新评估死代码范围。v3.50.22 删掉了其中「常驻玩法：宠物旅行自动化」一整块，所以 8 → 7。
+
+断言值改了，但**测试意图没变**：它依然是「这块死代码的规模被人动过，你得确认动得对」。注释里记了完整的 7 → 8 → 7 变迁原因，避免下次看到数字时又要重新考古。
+
+#### 验证
+
+```text
+web npx tsc --noEmit        → 干净
+web npx eslint src          → 0-0
+node --test tests/*.test.mjs → pass 458 / fail 0
+```
+
+产物重新构建并同步（`index-AQ1YXpjt.js`、`Personal-Cv4x5tfH.js`、`Pet-CojegPdK.js`），3007 已重启加载新产物。
+
 
 ### 2026-12-12 · v3.50.22（#338） · 宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留
 
