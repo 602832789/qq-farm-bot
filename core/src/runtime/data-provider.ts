@@ -625,14 +625,21 @@ function createDataProvider(options: DataProviderOptions) {
             return data;
         },
 
-        startAccount: async (accountRef: string) => {
+        /**
+         * 启动账号。
+         *
+         * 返回值是**三态**而不是布尔：`false` 同时被「账号不存在」和「凭证已失效、已跳过启动」
+         * 两种情况用过，路由层只能统一回 404 Account not found —— 用户看到的是「账号找不到」，
+         * 而真实原因是「微信授权过期，要重新扫码」，等于把可操作的信息藏了。
+         */
+        startAccount: async (accountRef: string): Promise<{ ok: boolean; error?: 'ACCOUNT_NOT_FOUND' | 'WX_RESCAN_REQUIRED'; message?: string; accountName?: string }> => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
-            if (!acc) return false;
+            if (!acc) return { ok: false, error: 'ACCOUNT_NOT_FOUND' };
             const id = String(acc.id || accountId || '');
 
             // 已在运行的账号无需续期，保持原行为。
-            if (workers[id]) return true;
+            if (workers[id]) return { ok: true };
 
             // 用户点了「启动」：自动重登的等待应当立即作废，改走这次人工启动。
             cancelPendingReloginSafe(id);
@@ -651,7 +658,7 @@ function createDataProvider(options: DataProviderOptions) {
             const canRefreshQqCode = platform === 'qq';
 
             if (canRefreshWxCode || canRefreshQqCode) {
-                if (pendingStarts.has(id)) return true;
+                if (pendingStarts.has(id)) return { ok: true };
                 pendingStarts.add(id);
                 try {
                     if (canRefreshWxCode) {
@@ -661,7 +668,7 @@ function createDataProvider(options: DataProviderOptions) {
                             const latest = findAccountByAnyRef(id);
                             addAccountLog('auto_code_refresh', `账号 ${result.accountName} 启动前已自动续期 Code`, id, result.accountName, { reason: 'manual_start' });
                             startWorker(latest || acc);
-                            return true;
+                            return { ok: true, accountName: result.accountName };
                         }
                         // 凭证已被服务端吊销（-109 / ticket 被拒之类）：旧 Code 必然也失效，
                         // 拿它建连只会被网关回 400，日志里却看起来「启动过又掉线」，很难查。
@@ -676,7 +683,12 @@ function createDataProvider(options: DataProviderOptions) {
                                 { reason: 'manual_start', needsRescan: true },
                             );
                             setAccountRuntimeState(id, 'offline');
-                            return false;
+                            return {
+                                ok: false,
+                                error: 'WX_RESCAN_REQUIRED',
+                                message: String(result.error || '微信授权已失效，需要重新扫码登录'),
+                                accountName: String(result.accountName || acc.name || ''),
+                            };
                         }
                         addAccountLog('auto_code_refresh_failed', `账号 ${result.accountName} 启动前续期 Code 失败: ${result.error}，尝试用现有 Code 启动`, id, result.accountName, { reason: 'manual_start' });
                     } else {
@@ -687,7 +699,7 @@ function createDataProvider(options: DataProviderOptions) {
                             const accountName = String((latest && latest.name) || acc.name || '');
                             addAccountLog('auto_code_refresh', `账号 ${accountName} 启动前已自动重签 QQ Code`, id, accountName, { reason: 'manual_start' });
                             startWorker(latest || acc);
-                            return true;
+                            return { ok: true, accountName };
                         }
                         addAccountLog('auto_code_refresh_failed', `账号 ${acc.name} 未能自动重签 QQ Code（${result.error || '未知原因'}），将用已保存的 Code 启动；若提示 Code 失效请重新扫码或填写新 Code`, id, String(acc.name || ''), { reason: 'manual_start' });
                     }
@@ -699,7 +711,7 @@ function createDataProvider(options: DataProviderOptions) {
             }
 
             startWorker(acc);
-            return true;
+            return { ok: true, accountName: String(acc.name || '') };
         },
 
         stopAccount: (accountRef: string) => {

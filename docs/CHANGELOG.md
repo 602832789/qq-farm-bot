@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.19 | #335 | 2026-12-11 | 修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读 | — |
 | v3.50.18 | #333 | 2026-12-11 | 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页 | — |
 | v3.50.17 | #332 | 2026-12-11 | 同步上游 li/main：川蜀纪行（宠物旅行）、日志降噪与批处理、密友领奖等级修复、客户端 1.18.1.14 | — |
 | v3.50.16 | #331 | 2026-12-09 | 前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选 | — |
@@ -315,6 +316,63 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-11 · v3.50.19（#335） · 修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读
+
+**症状**：微信扫码登录报 `WeChat authorization callback failed (HTTP 403)`，重试无效；同时账号 `1`（神拽°）点「启动」返回 `404 Account not found`，但账号明明存在。
+
+#### 根因一：`pcyyb_oauth` 的请求形态变了（403 的真因）
+
+线上逐项探测（`curl` 打 `https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth`）得到确定的边界：
+
+| 请求形态 | 结果 |
+| --- | --- |
+| `GET ?login_type=WX&code=…` | `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}` |
+| `POST ?login_type=WX&code=…`（body 空） | `200 {"code":-109,"msg":"RC_PARAMS_INVALID"}` ← 已进业务层 |
+| `POST` + body `{"login_type":"WX",…}` | `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}` |
+| `POST ?login_type=wx`（小写） | `200 {"code":-109,…}` |
+
+结论：UAL 接入层按**请求体里的 `login_type`** 挑鉴权分支 —— body 里有 `login_type:'WX'` 就走微信授权分支并要有效 cookie；`GET` 没有 body 时回退去读 query，于是同样落进那条分支。两条路都回 `-107 RC_NO_AUTH_ERR`，看起来像「授权失效」，实际是**请求形态不对**。旧实现用 `GET`，因此 100% 失败。
+
+顺带排掉的三个误判（都实测过，别再重复踩）：
+
+- **不是 cookie 问题**：整条链路（`qrconnect` → `l/qrconnect` 轮询 → 回调）`Set-Cookie` 一个都没有，cookie jar 全程为空；`SKFrmwRespCookie` 是反爬指纹，每次请求都变、回传也换不来标准 cookie。
+- **不是签名问题**：`pcyyb_refresh_token_auth` 与 `pcyyb_get_wx_login_buffer_auth` 用现有 `md5(payload+ts+key+nonce)` 签名均返回 `200`，乱写签名返回 `403` —— 签名算法仍然有效。
+- **不是 appid 缺失**：`GET` 补 `appid` / `scope` 仍 `403`。
+
+**修复**（`core/src/services/wx-login/service.ts`）：`confirm()` 的 OAuth 回调改为 `POST` + 参数留 query + body 空。验证：`confirm()` 对假 code 从 `403` 变为 `-109 RC_PARAMS_INVALID`，即请求已穿过鉴权层。
+
+#### 根因二：凭据只从 cookie 读，响应体里的 `user_info` 被丢掉
+
+旧实现 `requiredCookie(session.cookies, 'openid')` / `'accesstoken'` 只认 cookie。而 `pcyyb_oauth` 的响应体里带 `user_info`（含 `openid` / `access_token` / `refresh_token` / `expires_in`），cookie 反而是空的 —— 只认 cookie 会在回调成功时抛 `did not provide openid`，把成功误报成失败。
+
+**修复**：新增 `pickCredential()`，先读 cookie（保持旧行为），读不到回落到响应体；`openid` / `accesstoken` / `refreshtoken` 三处统一走它。删除已无调用点的 `requiredCookie`。
+
+#### 根因三：错误信息把唯一定位字段丢了
+
+原实现只报 `HTTP 403`，响应体里的 `code=-107 RC_NO_AUTH_ERR` 被丢弃 —— 这次正是靠这个业务码才认出问题出在请求方法上。现在 `HTTP` 失败与业务码失败都会把 `code` / `msg` 原样带进错误串。
+
+#### 根因四：`startAccount` 的 `false` 一码两用，把「该重新扫码」藏成 404
+
+`startAccount` 返回布尔：`false` 同时被「账号不存在」和「凭证已吊销、已跳过启动」两种情况用过，路由层只能统一回 `404 Account not found`。用户看到「账号找不到」，真实原因是「微信授权过期要重新扫码」，等于把唯一可操作的信息藏了。
+
+**修复**：改为三态 `{ ok, error?, message?, accountName? }`：
+
+- `ACCOUNT_NOT_FOUND` → `404`
+- `WX_RESCAN_REQUIRED` → `409`，`error` 首句给动作、技术原因放括号里：`微信授权已失效，请重新扫码登录（微信授权续期失败：code=-109 msg=RC_PARAMS_INVALID）`，并带 `accountName` / `needsRescan`
+
+`account-routes.ts` 两处调用只 `.catch(() => {})` 不读返回值，无需改（`{ ok: false }` 不是 rejected promise）。
+
+#### 回归
+
+- 后端 `1434 → 1436` 全绿（新增 2 条守护测试）
+- 前端 458 全绿，`web` eslint 0 error / 0 warning，两端 `tsc` 干净
+- `core/tests/auto-login-on-boot.test.js`：6 处布尔断言改三态；「凭证已失效」一条补断言 `error === 'WX_RESCAN_REQUIRED'` 与 `message` 含 `RC_PARAMS_INVALID`，防止有人把三态改回布尔
+- `core/tests/wx-login.test.js` 新增 2 条：① 断言 OAuth 回调 `method === 'POST'`、`login_type` 在 query、`body === undefined`，且 **cookies 为空时**仍能从响应体取到 `openid`/`accesstoken`/`refreshtoken`；② `-107` 与 `-109` 两个业务码都必须原样出现在错误里
+
+#### 待用户操作
+
+账号 `1`（神拽°）的 `refreshtoken` 已被服务端作废（`-109`，`expires_at` 停在 2026-12-08），只能重新扫码。扫码链路现已修通：新建任务 → 出二维码 → 扫码 → 回调换 loginBuffer → 换 Code 全链路可走。
 
 ### 2026-12-11 · v3.50.18（#333） · 同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页
 

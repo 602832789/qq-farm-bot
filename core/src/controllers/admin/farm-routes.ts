@@ -645,9 +645,25 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
         try {
             const accountId = resolveAccId(ctx, req.params.id);
 
-            const ok = await ctx.provider.startAccount(accountId);
-            if (!ok) {
-                return res.status(404).json({ ok: false, error: 'Account not found' });
+            const result = await ctx.provider.startAccount(accountId);
+            // startAccount 返回三态：false 曾经同时表示「账号不存在」和「凭证失效已跳过启动」，
+            // 路由统一回 404 Account not found，把「该重新扫码」这条唯一可操作的信息藏掉了。
+            if (!result?.ok) {
+                if (result?.error === 'WX_RESCAN_REQUIRED') {
+                    // 用户看到的第一句必须是「该做什么」，技术原因放后面：
+                    // 前端直接把这个字符串弹出来，只给 code=-109 等于让用户干瞪眼。
+                    const detail = String(result.message || '').trim();
+                    return res.status(409).json({
+                        ok: false,
+                        error: detail
+                            ? `微信授权已失效，请重新扫码登录（${detail}）`
+                            : '微信授权已失效，请重新扫码登录',
+                        errorCode: 'WX_RESCAN_REQUIRED',
+                        accountName: result.accountName || '',
+                        needsRescan: true,
+                    });
+                }
+                return res.status(404).json({ ok: false, error: 'Account not found', errorCode: 'ACCOUNT_NOT_FOUND' });
             }
             res.json({ ok: true });
         } catch (e: any) {

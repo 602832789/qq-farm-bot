@@ -102,10 +102,28 @@ async function request(url: string, cookies: Map<string, string>, init: RequestI
     }
 }
 
-function requiredCookie(cookies: Map<string, string>, name: string): string {
-    const value = cookies.get(name);
-    if (!value) throw new Error(`WeChat OAuth callback did not provide ${name}`);
-    return value;
+/**
+ * 取 OAuth 回调下发的凭据。
+ *
+ * 历史上微信是把 openid / accesstoken / refreshtoken 塞在 `Set-Cookie` 里下发的，
+ * 所以早期实现只认 cookie。现在 `pcyyb_oauth` 的响应体里带 `user_info`（同样有
+ * openid / access_token / refresh_token / expires_in），cookie 反而是空的：
+ * 只认 cookie 会抛错，把「回调其实成功了」误报成授权失败。
+ * 这里先读 cookie（保持旧行为），读不到再回落到响应体解析结果。
+ */
+function pickCredential(
+    cookies: Map<string, string>,
+    body: Record<string, any>,
+    cookieName: string,
+    ...bodyKeys: string[]
+): string {
+    const fromCookie = cookies.get(cookieName);
+    if (fromCookie) return fromCookie;
+    for (const key of bodyKeys) {
+        const value = body[key];
+        if (typeof value === 'string' && value) return value;
+    }
+    return '';
 }
 
 /**
@@ -240,20 +258,44 @@ export class WxLoginService {
     }> {
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
         const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: 'web' });
-        const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies);
-        if (callback.status < 200 || callback.status >= 400) throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})`);
-        const nickname = extractNickname(callback.body);
-        const openid = requiredCookie(session.cookies, 'openid');
-        const accessToken = requiredCookie(session.cookies, 'accesstoken');
-        // refreshtoken 可选：部分环境不回传，缺失时只能重新扫码，不能续期。
-        const refreshToken = session.cookies.get('refreshtoken') || '';
+        /**
+         * `pcyyb_oauth` 现在只认 POST，且参数必须放 query、body 必须为空。
+         *
+         * UAL 接入层会按「请求体里的 login_type」挑鉴权分支：body 里有
+         * `login_type: 'WX'` 就走微信授权分支并要有效 cookie，GET 没有 body 时
+         * 回退去读 query，于是同样落进那条分支 —— 两条路都返回
+         * `403 {"code":-107,"msg":"RC_NO_AUTH_ERR"}`，看起来像「授权失效」，
+         * 实际是请求形态不对。POST + query + 空 body 能过鉴权层，返回业务层的
+         * `-109 RC_PARAMS_INVALID`（参数无效），说明请求已经进到业务处理。
+         */
+        const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies, { method: 'POST' });
         let callbackData: any = {};
         try {
             callbackData = JSON.parse(callback.body.toString('utf8'));
         } catch {
             // OAuth 回调可能是 HTML，忽略即可。
         }
+        // 业务码必须原样带出来：-107 是鉴权层拒绝（请求形态不对），-109 是参数无效
+        // （code 过期/已用过），两者对用户的可操作建议完全不同。只报
+        // 「HTTP 403」等于把唯一能定位问题的字段丢了 —— 这次就是靠它才认出
+        // 问题出在请求方法上，而不是授权过期。
+        const businessCode = typeof callbackData?.code === 'number' ? callbackData.code : null;
+        const businessMsg = String(callbackData?.msg || '').trim();
+        if (callback.status < 200 || callback.status >= 400) {
+            const detail = businessCode === null ? '' : `: code=${businessCode} msg=${businessMsg || '未知错误'}`;
+            throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})${detail}`);
+        }
+        if (businessCode !== null && businessCode !== 0) {
+            throw new Error(`WeChat authorization callback failed: code=${businessCode} msg=${businessMsg || '未知错误'}`);
+        }
+        const nickname = extractNickname(callback.body);
         const callbackInfo = callbackData?.user_info || callbackData?.userInfo || {};
+        const openid = pickCredential(session.cookies, callbackInfo, 'openid', 'openid', 'openId', 'open_id');
+        const accessToken = pickCredential(session.cookies, callbackInfo, 'accesstoken', 'access_token', 'accessToken', 'accesstoken');
+        if (!openid) throw new Error('WeChat OAuth callback did not provide openid');
+        if (!accessToken) throw new Error('WeChat OAuth callback did not provide accesstoken');
+        // refreshtoken 可选：部分环境不回传，缺失时只能重新扫码，不能续期。
+        const refreshToken = pickCredential(session.cookies, callbackInfo, 'refreshtoken', 'refresh_token', 'refreshToken', 'refreshtoken');
         const expiry = tokenExpiry(
             callbackInfo.expires_in ?? callbackInfo.expiresIn ?? callbackData?.expires_in
             ?? callbackData?.expiresIn ?? session.cookies.get('expires_in'),

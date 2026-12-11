@@ -84,7 +84,9 @@ test('仅有 loginBuffer（无 refreshtoken）的微信账号启动前也会自�
         id: '1', name: '微信账号', platform: 'wx', code: 'STALE', loginBuffer: 'long-lived-buffer', refreshtoken: '',
     });
 
-    assert.equal(await provider.startAccount('1'), true);
+    // startAccount 返回三态（{ ok }）而不是布尔：false 曾同时表示「账号不存在」与
+    // 「凭证失效已跳过启动」，路由层只能统一回 404，把「该重新扫码」藏掉了。
+    assert.equal((await provider.startAccount('1')).ok, true);
     assert.equal(calls, 1, '旧实现只认 refreshtoken，会跳过这个账号');
     assert.equal(started.length, 1);
 });
@@ -97,7 +99,7 @@ test('没有任何微信长效凭证时直接用已保存 Code 启动，不阻�
         id: '2', name: '手工 Code', platform: 'wx', code: 'MANUAL', loginBuffer: '', refreshtoken: '',
     });
 
-    assert.equal(await provider.startAccount('2'), true);
+    assert.equal((await provider.startAccount('2')).ok, true);
     assert.equal(started.length, 1);
     assert.equal(started[0].code, 'MANUAL');
 });
@@ -116,7 +118,7 @@ test('QQ 账号启动前尝试免扫码重签，成功后写回新 Code 再启�
         id: '3', name: 'QQ账号', platform: 'qq', code: 'QQ-STALE', uin: '12345',
     });
 
-    assert.equal(await provider.startAccount('3'), true);
+    assert.equal((await provider.startAccount('3')).ok, true);
     assert.equal(calls, 1);
     assert.equal(started.length, 1);
     assert.ok(logs.some(entry => String(entry[1]).includes('自动重签 QQ Code')));
@@ -131,7 +133,7 @@ test('QQ 重签不可用时静默回退旧 Code，并留下可诊断的账号日
         id: '4', name: 'QQ账号', platform: 'qq', code: 'QQ-STALE', uin: '12345',
     });
 
-    assert.equal(await provider.startAccount('4'), true);
+    assert.equal((await provider.startAccount('4')).ok, true);
     assert.equal(started.length, 1);
     assert.equal(started[0].code, 'QQ-STALE', '不得因重签失败而拒绝启动');
     assert.ok(logs.some(entry => String(entry[1]).includes('未能自动重签 QQ Code')));
@@ -208,7 +210,12 @@ test('凭证已失效（needsRescan）时不拿一次性旧 Code 硬连，直接
         id: '5', name: '微信账号', platform: 'wx', code: 'STALE-ONE-TIME', loginBuffer: 'buffer', refreshtoken: 'rt',
     });
 
-    assert.equal(await provider.startAccount('5'), false);
+    // 三态：不能只判 falsy —— 路由层要靠 error 区分「账号不存在」（404）与
+    // 「凭证已吊销、要重新扫码」（409），统一成 false 就又回到误导性的 404 了。
+    const startResult = await provider.startAccount('5');
+    assert.equal(startResult.ok, false);
+    assert.equal(startResult.error, 'WX_RESCAN_REQUIRED');
+    assert.match(String(startResult.message), /RC_PARAMS_INVALID/);
     // 旧 Code 是一次性的、上次运行已经消费掉：拿它建连只会被网关 400，
     // 日志里还会留下「启动过又掉线」的假象，比干脆不启动更难排查。
     assert.equal(started.length, 0, '凭证失效时不该硬连旧 Code');
@@ -227,7 +234,7 @@ test('换码临时失败（非凭证失效）仍回退已保存 Code，不把账
 
     // 网络抖动导致的换码失败不该直接判死：旧 Code 仍然值得试一次，
     // 真的失效了还有保活按退避策略重登。
-    assert.equal(await provider.startAccount('6'), true);
+    assert.equal((await provider.startAccount('6')).ok, true);
     assert.equal(started.length, 1);
     assert.ok(logs.some(entry => String(entry[1]).includes('尝试用现有 Code 启动')));
 });

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 50,
-  "patch": 18,
-  "build": 333,
-  "version": "3.50.18",
-  "updatedAt": "2026-12-11T15:02:24.816Z",
+  "patch": 19,
+  "build": 335,
+  "version": "3.50.19",
+  "updatedAt": "2026-12-11T15:40:55.370Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.50.19",
+      "build": 335,
+      "date": "2026-12-11",
+      "summary": "修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.50.18",
       "build": 333,
