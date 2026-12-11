@@ -150,7 +150,12 @@ const INPUT_SURFACE = [
     ['close-friend-routes.ts', 'gid', 'body', 'text', 'service', ['src/services/close-friend.ts', '/^[1-9]\\d*$/.test(text']],
     ['close-friend-routes.ts', 'gids', 'body', 'text', 'route'],
     ['close-friend-routes.ts', 'relationType', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(relationTypeInput']],
-    ['close-friend-routes.ts', 'eventType', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(eventTypeInput']],
+    // eventType 是旧字段名，现在只作为 level 的兜底别名透传（不参与校验，校验落在 level 上）。
+    ['close-friend-routes.ts', 'eventType', 'body', 'text', 'route'],
+    // 领奖等级：服务端按 (已领等级, 目标等级) 校验，两个值都在 service 里 Math.max 收敛。
+    ['close-friend-routes.ts', 'level', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(targetLevelInput']],
+    ['close-friend-routes.ts', 'targetLevel', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(targetLevelInput']],
+    ['close-friend-routes.ts', 'claimedLevel', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(claimedLevelInput']],
     ['close-friend-routes.ts', 'page', 'body', 'int', 'service', ['src/services/close-friend.ts', 'Number(pageInput']],
     ['close-friend-routes.ts', 'remark', 'body', 'text', 'route'],
     ['close-friend-routes.ts', 'refresh', 'query', 'bool', 'route'],
@@ -198,6 +203,17 @@ const INPUT_SURFACE = [
     ['activity-center/stellar-routes.ts', 'count', 'body', 'int', 'service', ['src/services/activity-center/stellar.ts', 'positiveDecimal(countInput']],
     ['activity-center/stellar-routes.ts', 'goodsId', 'body', 'int', 'service', ['src/services/activity-center/stellar.ts', 'positiveDecimal(goodsIdInput']],
     ['activity-center/stellar-routes.ts', 'termId', 'params', 'text', 'route'],
+    // 川蜀纪行 · 宠物旅行：路由只转发，全部字段在 services/activity-center/travel.ts 收敛。
+    // 食物/玩具/宠物犬 id 走白名单（foodById / toyById / dogById 的 has() 判定），
+    // 数量走 Math.max(1, ...) 夹取，uid 与 inviteCode 走 5~20 位数字串正则。
+    ['activity-center/travel-routes.ts', 'foodId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', 'foodById.has(foodId)']],
+    ['activity-center/travel-routes.ts', 'toyId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', 'toyById.has(toyId)']],
+    ['activity-center/travel-routes.ts', 'dogId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', 'dogById.has(dogId)']],
+    ['activity-center/travel-routes.ts', 'foodCount', 'body', 'int', 'service', ['src/services/activity-center/travel.ts', 'num(input?.foodCount)']],
+    ['activity-center/travel-routes.ts', 'toyCount', 'body', 'int', 'service', ['src/services/activity-center/travel.ts', 'num(input?.toyCount)']],
+    ['activity-center/travel-routes.ts', 'companionUid', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '同游好友 uid 无效']],
+    ['activity-center/travel-routes.ts', 'inviteCode', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '同游出发缺少邀请码']],
+    ['activity-center/travel-routes.ts', 'uid', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '好友 uid 无效']],
     ['activity-center/weather-routes.ts', 'count', 'body', 'ignored', 'route'],
     ['activity-center/weather-routes.ts', 'friendGid', 'body', 'int', 'service', ['src/services/weather-activity.ts', 'positiveDecimal(friendGidInput']],
     ['activity-center/weather-routes.ts', 'friendGids', 'body', 'int-list', 'service', ['src/services/weather-activity.ts', 'scanFriendGids(friendGidsInput']],

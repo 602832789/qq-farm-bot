@@ -1,0 +1,424 @@
+import type { ActivityRecord } from './activity-center'
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import api from '@/api'
+
+/** 川蜀纪行（宠物旅行）前端状态：独立 store，不复用活动中心快照，避免污染既有活动。 */
+
+export interface TravelItemDto {
+  id: string
+  count: string
+  name: string
+  image: string
+  rarity: number
+  /** 稀有度颜色（服务端 rarity_color，无 # 前缀）；食物/玩具卡片用它上色，缺省时按无色处理。 */
+  rarityColor?: string
+}
+
+export interface TravelCardDto {
+  id: string
+  name: string
+  rarity: number
+  rarityColor: string
+  city: string
+  owned: boolean
+  image: string
+}
+
+export interface TravelTripDto {
+  status: number
+  dogId: string
+  dogName: string
+  beginTime: number
+  endTime: number
+  remainingSec: number
+  travelMinutes: number
+  inviteCode: string
+  food: TravelItemDto | null
+  toy: TravelItemDto | null
+  remaining: TravelItemDto[]
+}
+
+export interface TravelShopDto {
+  price: number
+  currencyId: string
+  currency: string
+  cond: string
+}
+
+export interface TravelFoodDto extends TravelItemDto {
+  level: number
+  placeMax: number
+  /** 单份时长（分钟），出发时长 = travelMinutes × 份数 */
+  travelMinutes: number
+  tag: string
+  effects: string
+  unlocked: boolean
+  owned: number
+  /** 解锁所需旅行等级（服务端档位 + 条件文案） */
+  unlockLevel: number
+  unlockTitle: string
+  unlockValue: string
+  /** 单份售价；0 表示不需购买 */
+  price: number
+  currency: string
+  shop: TravelShopDto | null
+}
+
+export interface TravelSkillDto {
+  id: string
+  name: string
+  desc: string
+}
+
+export interface TravelDogDto {
+  id: string
+  name: string
+  speed: number
+  skills: string[]
+  /** 技能明细：长见识 / 导航仪 / 不白来 / 伴手礼 */
+  skillList: TravelSkillDto[]
+  /** 旅行加快百分比（speed / 100） */
+  speedBonus: number
+  skillDesc: string
+  image: string
+  /** 已拥有（未拥有的不能选） */
+  unlocked: boolean
+  /** trip.field 2 的原始状态：0 空闲 / 2 旅行中 / 3 已归家待领取 / 4 疲劳中 */
+  state: number
+  /** 正在旅行 */
+  busy: boolean
+  /** 已归家待领取结算（结案后回到 0） */
+  pendingClaim: boolean
+  /** 疲劳中（按好友侧枚举同义处理） */
+  fatigued: boolean
+  /** 正在农场守护：要先收回才能出游 */
+  guarding: boolean
+  shop: TravelShopDto | null
+}
+
+export interface TravelToyDto extends TravelItemDto {
+  type: string
+  desc: string
+}
+
+export interface TravelCityDto {
+  id: string
+  name: string
+  desc: string
+  hidden: boolean
+  discovered: boolean
+  cards: TravelCardDto[]
+  /** 地图图标名（img_petTrevelIcon_city0…），已解锁用彩色图 */
+  image?: string
+  position: { x: number, y: number }
+}
+
+export interface TravelInviteDto {
+  uid: string
+  nickname: string
+  avatar: string
+  level: number
+  /** 1=可邀请 3=好友旅行中 6=已同行 */
+  state: number
+  beginTime: number
+  endTime: number
+  /** 好友已旅行秒数（界面「旅行中 2时44分」= 该值，不是剩余时间） */
+  elapsedSec: number
+  remainingSec: number
+  /** 收到邀请时：整段行程秒数 / 分钟数（界面「总时长 3.3时」） */
+  durationSec: number
+  durationMin: number
+  inviteCode: string
+  invitedAt: number
+  gifts: TravelItemDto[]
+}
+
+export interface TravelCollectionRewardDto {
+  target: number
+  item: TravelItemDto
+  state: 'claimable' | 'locked'
+}
+
+export interface TravelActivityDto {
+  activityId: string
+  groupId: string
+  title: string
+  serverTime: number
+  beginTime: number
+  endTime: number
+  active: boolean
+  trip: TravelTripDto
+  /** 宠物游历等级 / 当前等级内经验 / 升到下一级所需经验 */
+  level: number
+  exp: number
+  nextLevelExp: number
+  /** 当前等级解锁的宠物特长 */
+  levelSkills: TravelSkillDto[]
+  /** 当前守护中的宠物犬 id；非空时对应狗要先收回才能出游 */
+  guardDogId: string
+  dogs: TravelDogDto[]
+  foods: TravelFoodDto[]
+  toys: TravelToyDto[]
+  cities: TravelCityDto[]
+  collection: {
+    total: number
+    owned: number
+    cards: TravelCardDto[]
+    rewards: TravelCollectionRewardDto[]
+  }
+  diaries: Array<{ id: string, content: string, rewards: string }>
+  invites: {
+    sent: TravelInviteDto[]
+    received: TravelInviteDto[]
+    inviteCode: string
+    /** 本次已结伴的同游人数（TravelData.field 11.4），>0 时不能再邀请 */
+    companionCount: number
+    alreadyCompanion: boolean
+    /** 出发后 60 分钟内可邀请 */
+    inviteWindowSec: number
+    inviteDeadline: number
+    inviteOpen: boolean
+  }
+}
+
+export interface TravelPassTierDto {
+  id: number
+  state: number
+  rewards: TravelItemDto[]
+  conditions: Array<{ type: string, current: number, target: number, reached: boolean }>
+}
+
+export interface TravelPassDto {
+  activityId: string
+  title: string
+  endTime: number
+  unlocked: boolean
+  costs: TravelItemDto[]
+  progress: number
+  tiers: TravelPassTierDto[]
+  claimable: number[]
+}
+
+function payload<T>(response: any): T {
+  if (!response?.data?.ok)
+    throw new Error(response?.data?.error || '请求失败')
+  return response.data.data as T
+}
+
+function failMessage(error: unknown): string {
+  const value = (error as ActivityRecord)?.response as ActivityRecord | undefined
+  const data = (value?.data ?? {}) as ActivityRecord
+  return String(data.error || (error as Error)?.message || '请求失败')
+}
+
+export const useTravelStore = defineStore('travel', () => {
+  const activity = ref<TravelActivityDto | null>(null)
+  const pass = ref<TravelPassDto | null>(null)
+  const loading = ref(false)
+  const passLoading = ref(false)
+  const error = ref('')
+  const actionError = ref('')
+  const notice = ref('')
+  const pending = ref<Record<string, boolean>>({})
+  const loadedAccountId = ref('')
+  let sequence = 0
+
+  const tripRunning = computed(() => activity.value?.trip.status === 1)
+  const claimableCount = computed(() => pass.value?.claimable.length || 0)
+
+  function mark(key: string, value: boolean) {
+    pending.value = { ...pending.value, [key]: value }
+  }
+
+  async function load(accountId: string, force = false) {
+    const id = String(accountId || '').trim()
+    if (!id)
+      return false
+    if (!force && loadedAccountId.value === id && activity.value)
+      return true
+    const version = ++sequence
+    loading.value = true
+    error.value = ''
+    try {
+      const response = await api.get('/api/activity-center/travel', {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      if (version !== sequence)
+        return false
+      activity.value = payload<TravelActivityDto>(response)
+      loadedAccountId.value = id
+      return true
+    }
+    catch (loadError) {
+      if (version === sequence)
+        error.value = failMessage(loadError)
+      return false
+    }
+    finally {
+      if (version === sequence)
+        loading.value = false
+    }
+  }
+
+  async function loadPass(accountId: string) {
+    const id = String(accountId || '').trim()
+    if (!id)
+      return false
+    passLoading.value = true
+    try {
+      const response = await api.get('/api/activity-center/travel/pass', {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      pass.value = payload<TravelPassDto>(response)
+      return true
+    }
+    catch {
+      return false
+    }
+    finally {
+      passLoading.value = false
+    }
+  }
+
+  async function mutate<T>(key: string, request: () => Promise<T>, reload: () => Promise<unknown>) {
+    if (pending.value[key])
+      return null
+    mark(key, true)
+    actionError.value = ''
+    notice.value = ''
+    try {
+      const result = await request()
+      await reload()
+      return result
+    }
+    catch (mutationError) {
+      actionError.value = failMessage(mutationError)
+      return null
+    }
+    finally {
+      mark(key, false)
+    }
+  }
+
+  function place(
+    accountId: string,
+    input: {
+      foodId?: string
+      /** 食物份数：每份按 travelMinutes 叠加（2 份宠物香肠 = 8 小时） */
+      foodCount?: number
+      toyId?: string
+      dogId?: string
+      companionUid?: string
+      inviteCode?: string
+    },
+  ) {
+    const id = String(accountId || '')
+    return mutate('place', async () => {
+      const response = await api.post('/api/activity-center/travel/place', input, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const extra = input.foodCount && input.foodCount > 1 ? `（${input.foodCount} 份食物）` : ''
+      notice.value = input.companionUid ? `已与好友结伴出发${extra}` : `已出发，宠物开始旅行${extra}`
+      return payload<any>(response)
+    }, () => load(id, true))
+  }
+
+  function sendInvite(accountId: string, uid: string) {
+    const id = String(accountId || '')
+    return mutate('invite', async () => {
+      const response = await api.post('/api/activity-center/travel/invite/send', { uid }, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ inviteCode: string, expireMinutes: number }>(response)
+      notice.value = result.inviteCode ? `邀请已发出，邀请码 ${result.inviteCode.slice(0, 8)}…` : '邀请已发出'
+      return result
+    }, () => load(id, true))
+  }
+
+  function replyInvite(accountId: string, uid: string, accept: boolean) {
+    const id = String(accountId || '')
+    return mutate(accept ? 'accept' : 'refuse', async () => {
+      const response = await api.post(`/api/activity-center/travel/invite/${accept ? 'accept' : 'refuse'}`, { uid }, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      notice.value = accept ? '已接受同游邀请' : '已拒绝同游邀请'
+      return payload<any>(response)
+    }, () => load(id, true))
+  }
+
+  function claimPass(accountId: string) {
+    const id = String(accountId || '')
+    return mutate('claimPass', async () => {
+      const response = await api.post('/api/activity-center/travel/pass/claim', {}, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ claimed: number[], rewards: TravelItemDto[] }>(response)
+      notice.value = result.rewards.length ? `已领取 ${result.rewards.length} 份奖励` : '已领取'
+      return result
+    }, async () => {
+      await load(id, true)
+      await loadPass(id)
+    })
+  }
+
+  /** 收回守护中的宠物犬（DogService.WithdrawDog，空请求），收回后才能去旅行。 */
+  function withdrawGuardDog(accountId: string) {
+    const id = String(accountId || '')
+    return mutate('withdrawDog', async () => {
+      const response = await api.post('/api/activity-center/travel/dog/withdraw', {}, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ ok: boolean, dogId: string }>(response)
+      notice.value = result.dogId ? '宠物已收回，可以出门旅行了' : '已收回守护宠物'
+      return result
+    }, () => load(id, true))
+  }
+
+  function claimInitial(accountId: string) {
+    const id = String(accountId || '')
+    return mutate('initial', async () => {
+      const response = await api.post('/api/activity-center/travel/initial/claim', {}, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      notice.value = '已领取初始道具'
+      return payload<any>(response)
+    }, () => load(id, true))
+  }
+
+  function clearFeedback() {
+    actionError.value = ''
+    notice.value = ''
+  }
+
+  return {
+    activity,
+    pass,
+    loading,
+    passLoading,
+    error,
+    actionError,
+    notice,
+    pending,
+    loadedAccountId,
+    tripRunning,
+    claimableCount,
+    load,
+    loadPass,
+    place,
+    sendInvite,
+    replyInvite,
+    claimPass,
+    claimInitial,
+    withdrawGuardDog,
+    clearFeedback,
+  }
+})

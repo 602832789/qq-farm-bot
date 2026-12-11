@@ -1,0 +1,691 @@
+import catalog from '../../activity-data/travel-2026122501.json';
+
+export {};
+
+/**
+ * 川蜀纪行 · 宠物旅行（活动 2026122501 / 组 2026122500，type 23）。
+ *
+ * 协议来自 2026-12-11 的 WebSocket 抓包，字段号见 docs/travel-protocols.md 与
+ * core/src/proto/travelpb.proto。这里只做三件事：读状态、DTO 化、发动作。
+ *
+ * 已实测的动作：
+ *   PlaceItem   出发（28B 请求，回包全量状态）
+ *   SendInvite  邀请好友（uid 用 varint 字节塞进 bytes 字段）
+ *   ClaimInitialItem 领初始道具（幂等）
+ *
+ * 同游的「接受 / 拒绝」抓包里没有出现过（当时没人邀请），方法名与参数
+ * 未证实，集中放在 INVITE_ACTIONS 里，等一次真机抓包再改这一处即可。
+ */
+
+
+
+const ACTIVITY_ID = '2026122501';
+const ACTIVITY_GROUP_ID = '2026122500';
+const TRAVEL_SERVICE = 'gamepb.travelpb.TravelService';
+const DOG_SERVICE = 'gamepb.dogpb.DogService';
+
+/** 活动窗口：抓包实测 begin=1796954400 / end=1799510399，与界面文案 2026-12-11 ~ 2027-01-09 一致。 */
+const ACTIVITY_BEGIN = 1796954400;
+const ACTIVITY_END = 1799510399;
+
+/** 狗与食物的默认选择：配置表里 speed 最高的狗、level 1 的第一种食物。 */
+const DEFAULT_DOG_ID = '90031';
+const DEFAULT_FOOD_ID = '8010011';
+const DEFAULT_TOY_ID = '70110003';
+
+/**
+ * 同游的接受 / 拒绝方法名未经抓包证实。服务端若不存在该方法会返回非 0
+ * error_code，错误信息里会带上方法名，方便一次定位后回来改这里。
+ */
+const INVITE_ACTIONS = {
+    accept: 'AcceptInvite',
+    refuse: 'RefuseInvite',
+};
+
+/**
+ * 好友状态位（ListSentInvites 的 entry.field 5）。
+ *
+ * 2026-12-11 实测：1=可邀请 / 3=好友旅行中 / 4=疲劳中 / 6=已同行。
+ * 其中 4 是 16:10 那份「疲劳中.har」里抓到的：同一个好友（风筝有风 1006806548）
+ * 在前一次调用里还是 1，收回宠物后变成 4，界面按钮同步变成灰色「疲劳中」，
+ * 其余字段（f14/f19/f25/f26）完全没变，所以 4 就是疲劳状态而不是别的语义。
+ *
+ * 客户端没有「状态码 → 文案」的静态配置表（TravelBase 只有 invite_minutes=60 与
+ * explore_reduce_cap=2000，TravelCity/TravelDog 等表里也没有 friend state 枚举），
+ * 文案是客户端硬编码的，这里按实测值同样硬编码。
+ */
+const FRIEND_STATE = {
+    INVITABLE: 1,   // 可邀请
+    TRAVELING: 3,   // 好友自己在旅行中，按钮置灰并显示已旅行时长
+    FATIGUED: 4,    // 好友的宠物疲劳中，暂不可邀请
+    COMPANION: 6,   // 已经结伴同行，不能重复邀请
+};
+
+/** 出发后 60 分钟内可邀请同游：配置 TravelBase.invite_minutes=60，界面从 59:48 开始倒数。 */
+const INVITE_WINDOW_SEC = 3600;
+
+const cardById: Map<string, any> = new Map((catalog.cards || []).map((card: any) => [String(card.id), card]));
+const cityById: Map<string, any> = new Map((catalog.cities || []).map((city: any) => [String(city.city_id), city]));
+const foodById: Map<string, any> = new Map((catalog.foods || []).map((food: any) => [String(food.food_id), food]));
+const toyById: Map<string, any> = new Map((catalog.toys || []).map((toy: any) => [String(toy.toy_id), toy]));
+const dogById: Map<string, any> = new Map((catalog.dogs || []).map((dog: any) => [String(dog.dog_id), dog]));
+const skillById: Map<string, any> = new Map((catalog.skills || []).map((skill: any) => [String(skill.skill_id), skill]));
+const levelRows: any[] = (catalog.levels || []).slice().sort((a: any, b: any) => Number(a.level) - Number(b.level));
+
+/** 卡片归属城市：同一张卡可能被多个城市共用，这里只取第一个，用于展示。 */
+const cardCityName: Map<string, string> = new Map();
+for (const city of catalog.cities || []) {
+    for (const cardId of city.card_list || []) {
+        const key = String(cardId);
+        if (!cardCityName.has(key)) cardCityName.set(key, String(city.name || ''));
+    }
+}
+const allCardIds: string[] = [];
+for (const city of catalog.cities || []) {
+    for (const cardId of city.card_list || []) allCardIds.push(String(cardId));
+}
+const uniqueCardIds: string[] = [...new Set(allCardIds)];
+
+function createTravelService(deps: any) {
+    const {
+        types, sendMsgAsync, getBag, getBagItems, getServerTimeSec,
+        int64String: str, int64Number: num, itemDto, businessError,
+        serializeMutation,
+    } = deps;
+
+    const fail = (message: string, code = 'TRAVEL_UNAVAILABLE') => {
+        throw businessError(code, message);
+    };
+
+    /** uid 在协议里是「bytes 里塞 varint」，不是 int64 字段，见 SendInviteRequest 注释。 */
+    function encodeUidVarint(value: any): Buffer {
+        let rest = BigInt(String(value));
+        if (rest <= 0n) fail('好友 uid 无效', 'TRAVEL_INPUT_INVALID');
+        const bytes: number[] = [];
+        while (rest >= 128n) {
+            bytes.push(Number(rest & 0x7fn) | 0x80);
+            rest >>= 7n;
+        }
+        bytes.push(Number(rest));
+        return Buffer.from(bytes);
+    }
+
+    async function rpc(method: string, typeName: string, replyName: string, input: any = {}): Promise<any> {
+        const type = types[typeName];
+        if (!type) fail(`协议类型缺失: ${typeName}`, 'TRAVEL_PROTO_MISSING');
+        const request = type.encode(type.fromObject(input)).finish();
+        const { body, meta } = await sendMsgAsync(TRAVEL_SERVICE, method, Buffer.from(request));
+        const errorCode = Number(meta?.error_code ?? 0);
+        if (errorCode !== 0) {
+            const detail = String(meta?.error_message || '');
+            fail(`${method} 被服务端拒绝（code=${errorCode}${detail ? ` ${detail}` : ''}）`, 'TRAVEL_REJECTED');
+        }
+        const replyType = types[replyName];
+        if (!replyType) fail(`协议类型缺失: ${replyName}`, 'TRAVEL_PROTO_MISSING');
+        return replyType.decode(body);
+    }
+
+    function plainReply(reply: any): any {
+        return reply && reply.data ? reply.data : reply;
+    }
+
+    /** 背包里的卡片集合：明信片没有单独的已收录接口，用背包数量判定。 */
+    async function ownedCardIds(): Promise<Set<string>> {
+        try {
+            const bag = await getBag();
+            const items = getBagItems(bag) || [];
+            return new Set(items
+                .filter((item: any) => cardById.has(str(item?.id)))
+                .map((item: any) => str(item.id)));
+        } catch {
+            return new Set();
+        }
+    }
+
+    /**
+     * 当前在农场守护的宠物犬 id。
+     *
+     * 旅行协议本身不带守护位，只有 DogService.GetDogInfo 的 current_dog_id 有。
+     * 守护中的狗不能出游（游戏里点它会弹「守护中」），所以额外读一次 DogInfo；
+     * 读失败就当作「没有守护宠物」，不阻塞旅行主流程。
+     */
+    async function readGuardDogId(): Promise<string> {
+        try {
+            const type = types.GetDogInfoRequest;
+            if (!type) return '';
+            const request = type.encode(type.fromObject({})).finish();
+            const { body, meta } = await sendMsgAsync(DOG_SERVICE, 'GetDogInfo', Buffer.from(request));
+            if (Number(meta?.error_code ?? 0) !== 0) return '';
+            const reply = types.GetDogInfoReply.decode(body);
+            const raw = reply?.current_dog_id;
+            const id = raw == null ? '' : String(str(raw));
+            return id === '0' ? '' : id;
+        } catch {
+            return '';
+        }
+    }
+
+    function cardDto(cardId: string, owned: Set<string>) {
+        const id = String(cardId);
+        const card = cardById.get(id);
+        return {
+            id,
+            name: String(card?.name || id),
+            rarity: Number(card?.rarity) || 0,
+            rarityColor: String(card?.rarity_color || ''),
+            city: cardCityName.get(id) || '',
+            owned: owned.has(id),
+            // 卡图来自 extraRes 的 petTravelCards/img_petTravelCard_<n>（n = ItemInfo type37 下标），
+            // 前端按 /activity-assets/chuanshu/petTravelCards/<image>.png 取图。
+            image: String(card?.image || ''),
+        };
+    }
+
+    function tripDto(data: any) {
+        const trip = data?.trip || {};
+        const placement = data?.placement || {};
+        // field 2 = 每只狗的状态（0 空闲 / 2 旅行中），field 1 = 已解锁的狗
+        const states = trip.dog_states || [];
+        const traveling = states.find((slot: any) => num(slot.state) === 2);
+        const owned = (trip.owned_dogs || []).map((slot: any) => str(slot.dog_id)).filter(Boolean);
+        // str(undefined) 是 '0'（真值），不能直接 ||，这里统一过滤掉占位 0
+        const pickDog = (value: any) => {
+            const text = str(value);
+            return text === '0' ? '' : text;
+        };
+        const dogId = pickDog(traveling?.dog_id) || pickDog(owned[owned.length - 1]) || DEFAULT_DOG_ID;
+        const status = num(data?.status) || 0;
+        // PlaceItem 回包只给 field 3/4（出发时刻），权威的 5/6（begin/end）要等下一条 GetTravelInfo。
+        // 注意 int64String(缺失) 是字符串 '0'，不能用 || 做回退。
+        const timeOf = (primary: any, fallback: any): number => {
+            const main = Number(str(primary) || 0);
+            return main > 0 ? main : Number(str(fallback) || 0);
+        };
+        const beginTime = timeOf(trip.begin_time, trip.field_3);
+        const endTime = timeOf(trip.end_time, trip.field_4);
+        const now = getServerTimeSec();
+        const remainingSec = endTime > 0 ? Math.max(0, endTime - now) : 0;
+        return {
+            status,
+            dogId,
+            dogName: dogName(dogId),
+            beginTime,
+            endTime,
+            remainingSec,
+            travelMinutes: beginTime > 0 && endTime > beginTime ? Math.round((endTime - beginTime) / 60) : 0,
+            inviteCode: String(data?.invite_code || ''),
+            food: placement.food ? itemDto(placement.food) : null,
+            toy: placement.toy ? itemDto(placement.toy) : null,
+            remaining: (data?.remaining || []).map(itemDto),
+        };
+    }
+
+    function dogName(dogId: string) {
+        const dog = dogById.get(String(dogId));
+        return dog ? `宠物犬 ${dogId}（速度 ${dog.speed}）` : `宠物犬 ${dogId}`;
+    }
+
+    function foodDto(food: any, data: any) {
+        const id = str(food.food_id);
+        const entry = (data?.foods || []).find((row: any) => str(row.food_id) === id);
+        const remaining = (data?.remaining || []).find((row: any) => str(row.id) === id);
+        const owned = remaining ? num(remaining.count) : 0;
+        const shop = food.shop || null;
+        // TravelFoodEntry.field 8 = {field_1:4, field_2:旅行等级档位}，实测 1/6/11/16/21；
+        // field 14 = {title:"最低等级", value:"30"}（value 是字符串），field 3 = 10000/20 交替，即标价。
+        const tier = entry?.tier || {};
+        const condition = entry?.condition || {};
+        const price = Number(str(entry?.field_3) || 0);
+        return {
+            ...itemDto({ id: food.food_id, count: owned }),
+            name: String(food.name || ''),
+            image: String(food.icon || ''),
+            rarity: Number(food.rarity) || 0,
+            rarityColor: String(food.rarity_color || ''),
+            desc: String(food.desc || ''),
+            level: Number(food.level) || 1,
+            placeMax: Number(food.place_max) || 1,
+            // 单份基础时长；出发时按份数线性叠加（实测 2 份宠物香肠 = 8 小时）
+            travelMinutes: Number(food.food_traveltime_min) || 0,
+            tag: String(food.food_tag || ''),
+            effects: String(food.effects || ''),
+            unlocked: entry ? num(entry.unlocked) === 1 : false,
+            owned,
+            /** 解锁所需旅行等级（服务端档位字段，取不到时用配置里的段位值） */
+            unlockLevel: Number(str(tier.field_2) || 0) || Number(food.level) || 1,
+            unlockTitle: String(condition.title || ''),
+            unlockValue: String(condition.value || ''),
+            /** 单份售价：0 表示不需购买（服务端标价 10000 金币 / 20 钻石） */
+            price,
+            currency: String(shop?.currency || ''),
+            shop,
+        };
+    }
+
+    /** 图鉴：把城市顺带当成「已发现」标记的来源，协议里没有显式的城市发现位。 */
+    function collectionDto(data: any, owned: Set<string>) {
+        const cards = uniqueCardIds.map(id => cardDto(id, owned));
+        const ownedCount = cards.filter(card => card.owned).length;
+        const rewards = (catalog.collection_rewards || []).map((row: any) => ({
+            target: Number(row.target),
+            item: itemDto({ id: row.item_id, count: row.count }),
+            state: ownedCount >= Number(row.target) ? 'claimable' : 'locked',
+        }));
+        return { total: cards.length, owned: ownedCount, cards, rewards };
+    }
+
+    function cityDto(city: any, owned: Set<string>) {
+        const cards = (city.card_list || []).map((id: any) => cardDto(String(id), owned));
+        return {
+            id: str(city.city_id),
+            name: String(city.name || ''),
+            desc: String(city.desc || ''),
+            hidden: !!city.is_lock_hide,
+            discovered: cards.some(card => card.owned),
+            cards,
+            image: String(city.icon || ''),
+            position: city.city_pos || { x: 0, y: 0 },
+        };
+    }
+
+    function inviteDto(row: any) {
+        const friend = row?.friend || {};
+        const uid = str(friend.uid);
+        const state = num(row?.state) || 0;
+        const beginTime = Number(str(row?.begin_time) || 0);
+        const endTime = Number(str(row?.end_time) || 0);
+        const now = getServerTimeSec();
+        return {
+            uid,
+            nickname: String(friend.nickname || ''),
+            avatar: String(friend.avatar || ''),
+            level: num(friend.level) || 0,
+            state,
+            beginTime,
+            endTime,
+            // 界面「旅行中 2时44分」显示的是已经过去的时长，不是剩余时间：
+            // 实测两条好友分别为 now-begin 的 164/155 分钟，与截图 2时44分 / 2时35分完全一致。
+            elapsedSec: state === FRIEND_STATE.TRAVELING && beginTime > 0 ? Math.max(0, now - beginTime) : 0,
+            remainingSec: state === FRIEND_STATE.TRAVELING && endTime > 0 ? Math.max(0, endTime - now) : 0,
+            invitedAt: Number(str(friend.invited_at) || 0),
+            gifts: (friend.gifts || []).map(itemDto),
+        };
+    }
+
+    /** 收到的邀请是扁平结构：没有 friend 子消息，也没有等级字段。 */
+    function receivedDto(row: any): any {
+        const now = getServerTimeSec();
+        return {
+            uid: str(row?.uid),
+            nickname: String(row?.nickname || ''),
+            avatar: String(row?.avatar || ''),
+            level: 0,
+            state: num(row?.state) || 0,
+            durationSec: num(row?.duration_sec) || 0,
+            durationMin: num(row?.duration_min) || 0,
+            inviteCode: String(row?.invite_code || ''),
+            beginTime: 0,
+            endTime: 0,
+            elapsedSec: 0,
+            remainingSec: 0,
+            invitedAt: now,
+            gifts: [],
+        };
+    }
+
+    async function readInfo() {
+        const reply = await rpc('GetTravelInfo', 'TravelGetTravelInfoReply', 'TravelGetTravelInfoReply');
+        const data = plainReply(reply);
+        if (!data) fail('服务端未返回旅行状态');
+        return data;
+    }
+
+    async function readInvites() {
+        const [sent, received] = await Promise.allSettled([
+            rpc('ListSentInvites', 'TravelListSentInvitesReply', 'TravelListSentInvitesReply'),
+            rpc('ListReceivedInvites', 'TravelListReceivedInvitesReply', 'TravelListReceivedInvitesReply'),
+        ]);
+        // 注意两份回包结构不同：sent 是 {friend, state, begin, end}，received 是扁平字段。
+        const sentList = sent.status === 'fulfilled' ? (sent.value?.invites || []).map(inviteDto) : [];
+        const receivedList = received.status === 'fulfilled' ? (received.value?.invites || []).map(receivedDto) : [];
+        // 可邀请的排前面，已同行次之，好友旅行中的垫底（与客户端列表顺序一致）
+        const rank: Record<number, number> = {
+            [FRIEND_STATE.INVITABLE]: 0,
+            [FRIEND_STATE.COMPANION]: 1,
+            [FRIEND_STATE.TRAVELING]: 2,
+            [FRIEND_STATE.FATIGUED]: 3,
+        };
+        sentList.sort((a: any, b: any) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9));
+        return { sent: sentList, received: receivedList };
+    }
+
+    async function getTravelActivity() {
+        const [data, owned, guardDogId] = await Promise.all([readInfo(), ownedCardIds(), readGuardDogId()]);
+        const invites = await readInvites();
+        const now = getServerTimeSec();
+        const trip = tripDto(data);
+        // 已解锁的宠物犬与各自状态：协议只在 trip 里下发这两份列表
+        const ownedDogIds = new Set((data?.trip?.owned_dogs || []).map((slot: any) => str(slot.dog_id)));
+        const dogStateMap = new Map((data?.trip?.dog_states || []).map((slot: any) => [str(slot.dog_id), num(slot.state)]));
+        // TravelData.field 11 = { field_4 }：只在旅行中下发，实测 1 = 本次已结伴的同游人数。
+        const companionCount = num(data?.invite_stat?.field_4) || 0;
+        // 宠物游历等级：basic.field 1 = 等级、field 2 = 当前等级内的经验（结算 259 经验后 1→2、余 59）。
+        const level = Math.max(1, num(data?.basic?.level) || 1);
+        const exp = Math.max(0, num(data?.basic?.exp) || 0);
+        const nextLevel = levelRows.find((row: any) => Number(row.level) === level);
+        const nextLevelExp = nextLevel ? Number(nextLevel.exp) || 0 : 0;
+        const inviteDeadline = trip.beginTime > 0 ? trip.beginTime + INVITE_WINDOW_SEC : 0;
+        return {
+            activityId: ACTIVITY_ID,
+            groupId: ACTIVITY_GROUP_ID,
+            title: '川蜀纪行',
+            serverTime: now,
+            beginTime: ACTIVITY_BEGIN,
+            endTime: ACTIVITY_END,
+            active: now >= ACTIVITY_BEGIN && now <= ACTIVITY_END,
+            trip,
+            /** 宠物游历等级与经验（basic.field 1/2）；等级决定食物解锁段位 */
+            level,
+            exp,
+            nextLevelExp,
+            /** 等级解锁的宠物特长（levels[].unlock_skill_ids） */
+            levelSkills: (nextLevel?.unlock_skill_ids == null
+                ? []
+                : String(nextLevel.unlock_skill_ids).split(';').filter(Boolean))
+                .map((id: string) => ({
+                    id,
+                    name: String(skillById.get(id)?.name || id),
+                    desc: String(skillById.get(id)?.desc || ''),
+                })),
+            /** 当前守护中的宠物犬 id；非空时对应狗卡片要显示「守护中」并提供收回 */
+            guardDogId,
+            dogs: (catalog.dogs || []).map((dog: any) => ({
+                id: str(dog.dog_id),
+                name: String(dog.name || ''),
+                speed: Number(dog.speed) || 0,
+                skills: String(dog.skill_ids || '').split(';').filter(Boolean),
+                /** 技能 id → 名称/说明（900 长见识 / 901 导航仪 / 9002101 不白来 / 9003101 伴手礼） */
+                skillList: String(dog.skill_ids || '').split(';').filter(Boolean).map((id: string) => ({
+                    id,
+                    name: String(skillById.get(id)?.name || id),
+                    desc: String(skillById.get(id)?.desc || ''),
+                })),
+                skillDesc: String(dog.skill_desc || ''),
+                /** 界面「旅行加快 +1% / +2% / +5%」= speed / 100 */
+                speedBonus: Math.round((Number(dog.speed) || 0) / 100 * 10) / 10,
+                image: String(dog.icon || ''),
+                // 协议只在 trip.field 1 下发「已拥有的宠物犬」，不在列表里的就是没解锁
+                unlocked: ownedDogIds.has(str(dog.dog_id)),
+                /**
+                 * trip.field 2 的每只狗状态，2026-12-11 三个时点实测：
+                 * 0 空闲 / 2 旅行中 / 3 已归家待领取（结算后立刻回到 0）。
+                 * 4 未在自家宠物上出现过，按好友侧枚举（4=疲劳中）同义处理，仅作展示。
+                 */
+                state: dogStateMap.get(str(dog.dog_id)) ?? 0,
+                busy: (dogStateMap.get(str(dog.dog_id)) ?? 0) === 2,
+                pendingClaim: (dogStateMap.get(str(dog.dog_id)) ?? 0) === 3,
+                fatigued: (dogStateMap.get(str(dog.dog_id)) ?? 0) === 4,
+                /** 正在农场守护：必须先收回才能出游（DogService.WithdrawDog） */
+                guarding: guardDogId === str(dog.dog_id),
+                shop: dog.shop || null,
+            })),
+            foods: (catalog.foods || []).map((food: any) => foodDto(food, data)),
+            toys: (catalog.toys || []).map((toy: any) => ({
+                ...itemDto({ id: toy.toy_id, count: 1 }),
+                name: String(toy.name || ''),
+                image: String(toy.icon || ''),
+                rarity: Number(toy.rarity) || 0,
+                type: String(toy.toy_type || ''),
+                desc: String(toy.desc || ''),
+            })),
+            cities: (catalog.cities || []).map((city: any) => cityDto(city, owned)),
+            collection: collectionDto(data, owned),
+            diaries: (catalog.letters || []).map((letter: any) => ({
+                id: str(letter.letter_id),
+                content: String(letter.content || ''),
+                rewards: String(letter.rewards || ''),
+            })),
+            invites: {
+                ...invites,
+                inviteCode: String(data?.invite_code || ''),
+                companionCount,
+                alreadyCompanion: companionCount > 0,
+                inviteWindowSec: INVITE_WINDOW_SEC,
+                inviteDeadline,
+                inviteOpen: trip.status === 1 && inviteDeadline > now,
+            },
+            capabilities: {
+                place: true,
+                claimInitial: true,
+                invite: true,
+                acceptInvite: true,
+            },
+        };
+    }
+
+    /** 出发：食物 + 玩具 + 狗。数量固定按 1 投入，服务端回包给出实际剩余。 */
+    function normalizePlaceInput(input: any) {
+        const foodId = str(input?.foodId) || DEFAULT_FOOD_ID;
+        const toyId = str(input?.toyId) || DEFAULT_TOY_ID;
+        const dogId = str(input?.dogId) || DEFAULT_DOG_ID;
+        if (!foodById.has(foodId)) fail('食物不存在', 'TRAVEL_INPUT_INVALID');
+        if (!toyById.has(toyId)) fail('玩具不存在', 'TRAVEL_INPUT_INVALID');
+        if (!dogById.has(dogId)) fail('宠物犬不存在', 'TRAVEL_INPUT_INVALID');
+        return {
+            foodId,
+            toyId,
+            dogId,
+            foodCount: Math.max(1, num(input?.foodCount) || 1),
+            toyCount: Math.max(1, num(input?.toyCount) || 1),
+        };
+    }
+
+    async function placeItem(input: any) {
+        const picking = normalizePlaceInput(input);
+        // 守护中的狗不能出游：界面会先调 WithdrawDog 收回（DogService），
+        // 这里不再额外读一次 DogInfo，避免每次出发多一发 RPC。
+        // 同游出发：field 4/5/6 分别是邀请人 uid、标志位 1、邀请码（2026-12-11 实测 68B 报文）。
+        // 注意 str(undefined) 会给出 '0'，这里必须显式判空，否则单人出发会被当成 uid 非法。
+        const rawCompanion = input?.companionUid == null ? '' : String(input.companionUid).trim();
+        const companionUid = rawCompanion === '0' ? '' : rawCompanion;
+        const inviteCode = companionUid ? String(input?.inviteCode || '') : '';
+        if (companionUid && !/^[1-9]\d{4,19}$/.test(companionUid))
+            fail('同游好友 uid 无效', 'TRAVEL_INPUT_INVALID');
+        if (companionUid && !inviteCode)
+            fail('同游出发缺少邀请码', 'TRAVEL_INPUT_INVALID');
+        return serializeMutation(async () => {
+            const reply = await rpc('PlaceItem', 'TravelPlaceItemRequest', 'TravelPlaceItemReply', {
+                food: { id: picking.foodId, count: picking.foodCount },
+                toy: { id: picking.toyId, count: picking.toyCount },
+                dog_id: picking.dogId,
+                companion_uid: companionUid || 0,
+                companion_flag: companionUid ? 1 : 0,
+                invite_code: companionUid ? inviteCode : '',
+            });
+            const data = plainReply(reply);
+            if (num(data?.status) !== 1) fail('出发未被服务端接受，请刷新后重试', 'TRAVEL_REJECTED');
+            return tripDto(data);
+        });
+    }
+
+    async function sendInvite(uid: any) {
+        const target = str(uid);
+        if (!/^[1-9]\d{4,19}$/.test(target)) fail('好友 uid 无效', 'TRAVEL_INPUT_INVALID');
+        return serializeMutation(async () => {
+            const reply = await rpc('SendInvite', 'TravelSendInviteRequest', 'TravelSendInviteReply', {
+                uid: encodeUidVarint(target),
+            });
+            const status = num(reply?.status);
+            if (status !== 1) fail(`邀请失败（status=${status}）`, 'TRAVEL_REJECTED');
+            return {
+                status,
+                expireMinutes: num(reply?.expire_minutes) || 0,
+                inviteCode: String(reply?.invite_code || ''),
+            };
+        });
+    }
+
+    /**
+     * 接受 / 拒绝同游邀请。方法名与参数未经抓包证实（见 INVITE_ACTIONS 注释），
+     * 这里按 SendInvite 的同构假设发送 {uid: varint}，失败时把服务端错误原样抛出。
+     */
+    async function replyInvite(uid: any, accept: boolean) {
+        const target = str(uid);
+        if (!/^[1-9]\d{4,19}$/.test(target)) fail('邀请 uid 无效', 'TRAVEL_INPUT_INVALID');
+        const method = accept ? INVITE_ACTIONS.accept : INVITE_ACTIONS.refuse;
+        return serializeMutation(async () => {
+            const typeName = 'TravelSendInviteRequest';
+            const replyName = 'TravelSendInviteReply';
+            const reply = await rpc(method, typeName, replyName, { uid: encodeUidVarint(target) });
+            return { method, status: num(reply?.status) || 0, inviteCode: String(reply?.invite_code || '') };
+        });
+    }
+
+    /**
+     * 收回守护中的宠物犬。
+     *
+     * 抓包（2026-12-11 三份 HAR 一致）：DogService.WithdrawDog 请求体为空，
+     * 回包 4 字节 `08 ...` = {dog_id: 90031}，即刚收回的那只。
+     * 收回后 current_dog_id 消失，宠物才能进入旅行。
+     */
+    async function withdrawGuardDog() {
+        return serializeMutation(async () => {
+            const type = types.WithdrawDogRequest;
+            if (!type) fail('协议类型缺失: WithdrawDogRequest', 'TRAVEL_PROTO_MISSING');
+            const request = type.encode(type.fromObject({})).finish();
+            const { body, meta } = await sendMsgAsync(DOG_SERVICE, 'WithdrawDog', Buffer.from(request));
+            const errorCode = Number(meta?.error_code ?? 0);
+            if (errorCode !== 0) {
+                const detail = String(meta?.error_message || '');
+                fail(`收回宠物被拒绝（code=${errorCode}${detail ? ` ${detail}` : ''}）`, 'TRAVEL_REJECTED');
+            }
+            const reply = types.WithdrawDogReply ? types.WithdrawDogReply.decode(body) : {};
+            const raw = reply?.dog_id;
+            const withdrawn = raw == null ? '' : String(str(raw));
+            return { ok: true, dogId: withdrawn === '0' ? '' : withdrawn, guardDogId: '' };
+        });
+    }
+
+    async function claimInitialItem() {
+        return serializeMutation(async () => {
+            const reply = await rpc('ClaimInitialItem', 'TravelClaimInitialItemReply', 'TravelClaimInitialItemReply');
+            return tripDto(plainReply(reply));
+        });
+    }
+
+    async function getTravelMap() {
+        try {
+            const reply = await rpc('GetMap', 'TravelGetMapRequest', 'TravelGetMapReply');
+            return { raw: Object.keys(reply || {}).length, cities: [] };
+        } catch {
+            return { raw: 0, cities: [] };
+        }
+    }
+
+    async function getTravelDiaries() {
+        try {
+            const reply = await rpc('GetDiaries', 'TravelGetDiariesRequest', 'TravelGetDiariesReply', { field_1: 0 });
+            return { raw: Object.keys(reply || {}).length };
+        } catch {
+            return { raw: 0 };
+        }
+    }
+
+    /** 活动列表里递归找川蜀纪行的节点（活动组下一层才是主活动）。 */
+    function findEntry(activities: any[], activityId: string): any {
+        const queue = [...(activities || [])];
+        while (queue.length) {
+            const entry = queue.shift();
+            if (!entry) continue;
+            if (str(entry.activity?.activity_id) === activityId) return entry;
+            queue.push(...(entry.children || []));
+        }
+        return null;
+    }
+
+    async function readActivityEntry() {
+        const request = types.ActivityListRequest.encode(types.ActivityListRequest.fromObject({ game_scene_id: 1 })).finish();
+        const { body, meta } = await sendMsgAsync('gamepb.activitypb.ActivityService', 'List', Buffer.from(request));
+        const errorCode = Number(meta?.error_code ?? 0);
+        if (errorCode !== 0) fail(`活动列表读取失败（code=${errorCode}）`, 'TRAVEL_REJECTED');
+        const reply = types.ActivityListReply.decode(body);
+        const entry = findEntry(reply.activities || [], ACTIVITY_ID);
+        if (!entry) fail('服务端未返回川蜀纪行活动');
+        return entry;
+    }
+
+    /** 战令：40 档「免费 / 进阶」奖励，state 1=未达成 2=可领 3=已领。 */
+    async function getTravelPass() {
+        const entry = await readActivityEntry();
+        const fund = entry?.growth_fund || {};
+        const tiers = (fund.tiers || []).map((tier: any) => {
+            const conditions = (tier.conditions || []).map((condition: any) => ({
+                type: String(condition.type || ''),
+                current: num(condition.current_value) || 0,
+                target: num(condition.target_value) || 0,
+                reached: !!condition.reached,
+            }));
+            return {
+                id: num(tier.tier_id) || 0,
+                state: num(tier.state) || 0,
+                rewards: (tier.reward || []).map(itemDto),
+                conditions,
+            };
+        });
+        const progress = tiers
+            .flatMap((tier: any) => tier.conditions)
+            .reduce((best: number, condition: any) => Math.max(best, condition.current), 0);
+        return {
+            activityId: ACTIVITY_ID,
+            title: String(entry?.activity?.name || '川蜀纪行'),
+            endTime: Number(str(entry?.activity?.end_time) || ACTIVITY_END),
+            unlocked: !!fund.unlocked,
+            costs: (fund.unlock_cost || []).map(itemDto),
+            progress,
+            tiers,
+            claimable: tiers.filter((tier: any) => tier.state === 2).map((tier: any) => tier.id),
+        };
+    }
+
+    /** 领取成长基金档位（operate_type 76，实测一次领掉所有可领档）。 */
+    async function claimTravelPass() {
+        return serializeMutation(async () => {
+            const request = types.TravelGrowthFundOperateRequest.encode(types.TravelGrowthFundOperateRequest.fromObject({
+                activity_id: ACTIVITY_ID,
+                operate_type: 76,
+            })).finish();
+            const { body, meta } = await sendMsgAsync('gamepb.activitypb.ActivityService', 'Operate', Buffer.from(request));
+            const errorCode = Number(meta?.error_code ?? 0);
+            if (errorCode !== 0) {
+                const detail = String(meta?.error_message || '');
+                fail(`领取被拒绝（code=${errorCode}${detail ? ` ${detail}` : ''}）`, 'TRAVEL_REJECTED');
+            }
+            const reply = types.ActivityOperateReply.decode(body);
+            const data = reply.data || {};
+            return {
+                claimed: (data.growth_fund?.tiers || [])
+                    .filter((tier: any) => num(tier.state) === 3)
+                    .map((tier: any) => num(tier.tier_id)),
+                rewards: (reply.rewards || []).map(itemDto),
+            };
+        });
+    }
+
+    // 对外签名统一成 (accountId, input)：accountId 由路由层带进来，连接上下文
+    // 已经在 sendMsgAsync 内部持有，这里只做参数摆位。
+    return {
+        getTravelActivity: () => getTravelActivity(),
+        placeTravelItem: (_accountId: any, input: any) => placeItem(input),
+        sendTravelInvite: (_accountId: any, uid: any) => sendInvite(uid),
+        acceptTravelInvite: (_accountId: any, uid: any) => replyInvite(uid, true),
+        refuseTravelInvite: (_accountId: any, uid: any) => replyInvite(uid, false),
+        claimTravelInitialItem: () => claimInitialItem(),
+        withdrawTravelDog: (_accountId: any) => withdrawGuardDog(),
+        getTravelMap: () => getTravelMap(),
+        getTravelDiaries: () => getTravelDiaries(),
+        getTravelPass: () => getTravelPass(),
+        claimTravelPass: (_accountId: any) => claimTravelPass(),
+    };
+}
+
+module.exports = { createTravelService, ACTIVITY_ID, ACTIVITY_GROUP_ID };

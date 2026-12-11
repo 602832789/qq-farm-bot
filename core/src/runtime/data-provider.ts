@@ -285,6 +285,26 @@ function createDataProvider(options: DataProviderOptions) {
         importYishuHuanfuShareKey: (accountRef: string, gid: unknown, text: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, text)
         ),
+        // 川蜀纪行 · 宠物旅行（活动 2026122501）。路由方法名与 activity-center 导出一一对应。
+        getTravelActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelActivity'),
+        getTravelMap: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMap'),
+        getTravelDiaries: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelDiaries'),
+        getTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelPass'),
+        claimTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelPass'),
+        placeTravelItem: (accountRef: string, input: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'placeTravelItem', input)
+        ),
+        sendTravelInvite: (accountRef: string, uid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'sendTravelInvite', uid)
+        ),
+        acceptTravelInvite: (accountRef: string, uid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'acceptTravelInvite', uid)
+        ),
+        refuseTravelInvite: (accountRef: string, uid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'refuseTravelInvite', uid)
+        ),
+        claimTravelInitialItem: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelInitialItem'),
+        withdrawTravelDog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'withdrawTravelDog'),
         giftQixiSachet: (accountRef: string, friendGid: unknown, messageTextId: unknown = 15) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'giftQixiSachet', friendGid, messageTextId)
         ),
@@ -356,8 +376,10 @@ function createDataProvider(options: DataProviderOptions) {
         setCloseFriendRemark: (accountRef: string, gid: unknown, remark: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'setCloseFriendRemark', gid, remark)
         ),
-        claimCloseFriendReward: (accountRef: string, gid: unknown, eventType: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'claimCloseFriendReward', gid, eventType)
+        // claimedLevel 必须一路透传到 service：上游在 provider 层把第 4 个参数丢了，
+        // 结果 service 只能按 targetLevel - 1 猜「已领等级」，跨级补领（已领 1 级、要领 3 级）会算错。
+        claimCloseFriendReward: (accountRef: string, gid: unknown, targetLevel: unknown, claimedLevel: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimCloseFriendReward', gid, targetLevel, claimedLevel)
         ),
         markCloseFriendInteractionsViewed: (accountRef: string, page: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'markCloseFriendInteractionsViewed', page)

@@ -7,11 +7,13 @@ export {};
 const LongModule = require('long');
 const { CONFIG } = require('../config/config');
 const { createModuleLogger, sanitizeMeta } = require('../services/logger');
+const { takeThrottle } = require('./log-throttle');
 const coreLogger = createModuleLogger('core');
 
 // ============ 服务器时间状态 ============
-let serverTimeMs: number = 0;
-let localTimeAtSync: number = 0;
+// 只存「服务器时间 − 本地时间」的偏移量：同步一次之后，任何时刻都能从
+// 本地时钟直接推出服务器时间，不需要再记住同步时刻。
+let serverTimeOffsetMs = 0;
 const dateFormatters: Map<string, Intl.DateTimeFormat> = new Map();
 const timeFormatters: Map<string, Intl.DateTimeFormat> = new Map();
 
@@ -29,15 +31,17 @@ function toNum(val: Long | number | null | undefined): number {
 
 /** 获取当前推算的服务器时间(秒) */
 function getServerTimeSec(): number {
-    if (!serverTimeMs) return Math.floor(Date.now() / 1000);
-    const elapsed = Date.now() - localTimeAtSync;
-    return Math.floor((serverTimeMs + elapsed) / 1000);
+    return Math.floor((Date.now() + serverTimeOffsetMs) / 1000);
+}
+
+/** 把服务器时间戳（毫秒）换算成本地时间戳（毫秒），用于和 Date.now() 比较。 */
+function serverTimeToLocalMs(timestampMs: number): number {
+    return timestampMs - serverTimeOffsetMs;
 }
 
 /** 同步服务器时间 */
 function syncServerTime(ms: number): void {
-    serverTimeMs = ms;
-    localTimeAtSync = Date.now();
+    serverTimeOffsetMs = ms ? ms - Date.now() : 0;
 }
 
 function getDateFormatter(timeZone: string): Intl.DateTimeFormat {
@@ -181,41 +185,82 @@ function normalizeLogArgs(arg1: string, arg2: string | object | null, arg3?: any
     };
 }
 
-function log(arg1: string, arg2: string | object | null, arg3: any = null): void {
+/**
+ * 从调用方 meta 里剥掉 `throttle` 控制项，避免它被写进日志字段。
+ * throttle 只是抑制开关，不属于业务数据。
+ */
+function splitThrottle(meta: any): { spec: any; rest: any } {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { spec: null, rest: meta };
+    if (!Object.prototype.hasOwnProperty.call(meta, 'throttle')) return { spec: null, rest: meta };
+    const { throttle, ...rest } = meta;
+    return { spec: throttle, rest };
+}
+
+/**
+ * 统一的日志出口。上游 v3.50.x 起把 log/logWarn 收敛到这里，附带重复抑制：
+ * 调用方显式传 `meta.throttle` 才折叠，没传的（错误、掉线、超时）逐条留痕。
+ *
+ * 本地在 `kind === 'warn'` 分支保留了一条额外规则：网关预算/排队让路
+ * 不是业务失败，降级成 info 只留文件证据、不进前端日志面板，
+ * 否则「请求已达流量上限」会跟着每轮巡田刷屏，看起来像账号一直在报错。
+ */
+function emitLog(kind: 'info' | 'warn', arg1: string, arg2: string | object | null, arg3: any = null): void {
     const { tag, msg, meta } = normalizeLogArgs(arg1, arg2, arg3);
-    const safeMeta = normalizeMeta(meta);
+    const { spec, rest } = splitThrottle(meta);
+    const safeMeta = normalizeMeta(rest);
     if (!safeMeta.module) safeMeta.module = inferModuleFromTag(tag);
     const displayTag = resolveModuleTag(safeMeta.module);
-    coreLogger.info(msg, { tag: displayTag, ...safeMeta });
+
+    let finalMsg = msg;
+    if (spec) {
+        const gate = takeThrottle(typeof spec === 'string' ? { key: spec } : spec);
+        // 被折叠的条目既不写盘也不推实时，避免把日志面板刷满。
+        if (!gate.allowed) return;
+        if (gate.suppressed > 0) {
+            finalMsg = `${msg}（同类另有 ${gate.suppressed} 条已折叠）`;
+            safeMeta.collapsed = gate.suppressed;
+        }
+    }
+
+    if (kind === 'warn' && isTransientGatewaySkip(finalMsg)) {
+        coreLogger.info(finalMsg, { tag: displayTag, ...safeMeta });
+        return;
+    }
+
+    coreLogger[kind](finalMsg, { tag: displayTag, ...safeMeta });
     if (logHook) {
-        try { logHook(displayTag, msg, false, safeMeta); } catch {}
+        try { logHook(displayTag, finalMsg, kind === 'warn', safeMeta); } catch {}
     }
 }
 
+function log(arg1: string, arg2: string | object | null, arg3: any = null): void {
+    emitLog('info', arg1, arg2, arg3);
+}
+
 function logWarn(arg1: string, arg2: string | object | null, arg3: any = null): void {
-    const { tag, msg, meta } = normalizeLogArgs(arg1, arg2, arg3);
-    const safeMeta = normalizeMeta(meta);
-    if (!safeMeta.module) safeMeta.module = inferModuleFromTag(tag);
-    const displayTag = resolveModuleTag(safeMeta.module);
-    // 预算/排队让路不是业务失败：只留文件证据，不进前端日志面板。
-    // 否则「网关请求超预算」会跟着每一轮巡田刷屏，看起来像账号一直报错。
-    if (isTransientGatewaySkip(msg)) {
-        coreLogger.info(msg, { tag: displayTag, ...safeMeta });
-        return;
-    }
-    coreLogger.warn(msg, { tag: displayTag, ...safeMeta });
-    if (logHook) {
-        try { logHook(displayTag, msg, true, safeMeta); } catch {}
-    }
+    emitLog('warn', arg1, arg2, arg3);
 }
 
 // 只写日志文件、不进前端日志面板（对齐老版：「无可领取/未开放」类常态跳过不显示）。
 function logFileOnly(arg1: string, arg2: string | object | null, arg3: any = null): void {
     const { tag, msg, meta } = normalizeLogArgs(arg1, arg2, arg3);
-    const safeMeta = normalizeMeta(meta);
+    const { rest } = splitThrottle(meta);
+    const safeMeta = normalizeMeta(rest);
     if (!safeMeta.module) safeMeta.module = inferModuleFromTag(tag);
     const displayTag = resolveModuleTag(safeMeta.module);
     coreLogger.info(msg, { tag: displayTag, ...safeMeta });
+}
+
+/**
+ * 仅排查用的低价值流水。默认 LOG_LEVEL=info 时不写盘、不推实时，
+ * 需要时用 LOG_LEVEL=debug 或 LOG_PROBE_VERBOSE=1 打开。
+ */
+function logDebug(arg1: string, arg2: string | object | null, arg3: any = null): void {
+    const { tag, msg, meta } = normalizeLogArgs(arg1, arg2, arg3);
+    const { rest } = splitThrottle(meta);
+    const safeMeta = normalizeMeta(rest);
+    if (!safeMeta.module) safeMeta.module = inferModuleFromTag(tag);
+    coreLogger.debug(msg, { tag: resolveModuleTag(safeMeta.module), ...safeMeta });
 }
 
 /**
@@ -250,7 +295,7 @@ function randomDelay(minMs: number, maxMs: number): Promise<void> {
 module.exports = {
     toLong, toNum,
     setLogHook,
-    getServerTimeSec, syncServerTime, getSystemDateKey, getSystemClockMinutes,
+    getServerTimeSec, serverTimeToLocalMs, syncServerTime, getSystemDateKey, getSystemClockMinutes,
     formatDateKeyInTimeZone, formatSystemDateTime24, toTimeSec,
-    log, logWarn, logFileOnly, isTransientGatewaySkip, sleep, randomDelay,
+    log, logWarn, logFileOnly, logDebug, isTransientGatewaySkip, sleep, randomDelay,
 };

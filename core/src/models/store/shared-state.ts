@@ -3,7 +3,7 @@ import { normalizeNotificationTypes } from '../../config/notification-types';
 import { PUSHOO_CHANNELS } from '../../config/push-channels';
 export {};
 
-const { DEFAULT_TIME_ZONE, normalizeTimeZone, resolveClientVersion } = require('../../config/config');
+const { DEFAULT_TIME_ZONE, normalizeAutoCodeRefresh, normalizeTimeZone, resolveClientVersion } = require('../../config/config');
 const { getDataFile, ensureDataDir } = require('../../config/runtime-paths');
 const { createConfigStorage } = require('./config-storage');
 const { storageError } = require('../../services/json-db');
@@ -1031,7 +1031,9 @@ function loadGlobalConfig(): void {
                     timeZone: normalizeTimeZone(data.systemConfig.timeZone || DEFAULT_TIME_ZONE),
                     // 旧 store.json 没有该字段：默认开启服务启动自动登录。
                     autoStartAccounts: data.systemConfig.autoStartAccounts !== false,
-                    autoCodeRefresh: data.systemConfig.autoCodeRefresh,
+                    // 归一化而不是原样透传：store.json 被手改坏（写成字符串 / 缺 offlineDelaySeconds）
+                    // 时，原样带回去会让下游拿到非对象值，掉线重登整条链路静默失效。
+                    autoCodeRefresh: normalizeAutoCodeRefresh(data.systemConfig.autoCodeRefresh),
                     deviceInfo: {
                         os: deviceOs,
                         clientVersion: deviceClientVersion,

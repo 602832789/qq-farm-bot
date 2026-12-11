@@ -15,6 +15,7 @@ import { useFriendStore } from '@/stores/friend'
 import ActivityDirectoryPage from './activity-center/ActivityDirectoryPage.vue'
 import AutumnActivityPage from './activity-center/AutumnActivityPage.vue'
 import CharityActivityPage from './activity-center/CharityActivityPage.vue'
+import ChuanShuActivityPage from './activity-center/ChuanShuActivityPage.vue'
 import MilkTeaPage from './activity-center/MilkTeaPage.vue'
 import MugePage from './activity-center/MugePage.vue'
 import PetDiaryPage from './activity-center/PetDiaryPage.vue'
@@ -66,7 +67,8 @@ async function openActivity(activity: ActivityDirectoryItemDto) {
 /** 打开活动或切换账号后，为需要按账号拉取详情的活动重载数据；
  *  milk/wish/happy/pet/solar 页面自带账号监听，自行刷新。 */
 async function loadActivitySideData(key: CenterActivity) {
-  if (['pet', 'wish', 'happy', 'milk', 'muge', 'solar'].includes(key))
+  // 川蜀纪行自带 travel store 拉取，不依赖 activityStore.loadDetails。
+  if (['pet', 'wish', 'happy', 'milk', 'muge', 'solar', 'chuanshu'].includes(key))
     return
   const detailsLoaded = await activityStore.loadDetails(accountId(), key as ActivityGameplayKey)
   if (key === 'qixi' && currentAccountId.value) {
@@ -184,6 +186,11 @@ onUnmounted(() => {
   />
   <YishuHuanfuActivityPage
     v-else-if="selectedActivity === 'yishuhuanfu'"
+    @back="goBack"
+  />
+  <ChuanShuActivityPage
+    v-else-if="selectedActivity === 'chuanshu'"
+    entry-tab="trip"
     @back="goBack"
   />
   <CharityActivityPage

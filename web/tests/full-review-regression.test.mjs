@@ -9,7 +9,8 @@ test('日志轮询与实时推送都有账号 / 序号守卫', () => {
   assert.match(status, /const logsGuard = createRequestGuard\(\)/)
   assert.match(status, /const ticket = logsGuard\.next\(\)/, 'fetchLogs 取票必须在 await 之前')
   assert.match(status, /if \(logsGuard\.isStale\(ticket\)\)/, 'fetchLogs 回包要校验票据')
-  assert.equal((status.match(/isRealtimeAccount\(body\)/g) || []).length, 2, 'log:new 与 logs:snapshot 都要守卫')
+  // log:new / log:batch / logs:snapshot 三个入口都要守卫（log:batch 是 300ms 合并批次）。
+  assert.equal((status.match(/isRealtimeAccount\(body\)/g) || []).length, 3, 'log:new、log:batch 与 logs:snapshot 都要守卫')
   assert.match(status, /logsGuard\.invalidate\(\)/, '切号要作废旧响应')
   assert.match(status, /logs\.value = \[\]/, '切号要清空上一个账号的日志')
   assert.match(status, /statusGuard/, '前几轮的 status 守卫仍在')

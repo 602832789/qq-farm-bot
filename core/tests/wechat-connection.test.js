@@ -17,9 +17,9 @@ test('QQ and WeChat versions can be configured independently', () => {
     try {
         CONFIG.clientVersion = '';
         CONFIG.wxClientVersion = '';
-        // 2026-12-05 起两端同为 1.18.0.6_20261201；仍逐平台断言「取的是自己那一个常量」。
-        assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.18.0.6_20261201');
-        assert.equal(DEFAULT_CLIENT_VERSION, '1.18.0.6_20261201');
+        // 2026-12-11 起两端同为 1.18.1.14_20261210；仍逐平台断言「取的是自己那一个常量」。
+        assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.18.1.14_20261210');
+        assert.equal(DEFAULT_CLIENT_VERSION, '1.18.1.14_20261210');
         for (const platform of ['qq', 'wx', 'wechat']) {
             CONFIG.platform = platform;
             const expected = platform === 'qq' ? DEFAULT_CLIENT_VERSION : DEFAULT_WX_CLIENT_VERSION;

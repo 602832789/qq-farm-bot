@@ -1,0 +1,131 @@
+/*
+ * 从 tools/json/allconfig 的官方配置表 + core/src/gameConfig/ItemInfo.json
+ * 生成活动数据快照 core/src/activity-data/travel-2026122501.json。
+ *
+ * 卡片口径：ItemInfo 里 type=37 的 40 条就是「四川图鉴」40 张明信片
+ * （与界面 0/40 一致），rarity 即卡片星级。
+ *
+ * Usage: node tools/build-travel-data.js
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+const configDir = path.join(root, 'tools/json/allconfig');
+const outFile = path.join(root, 'core/src/activity-data/travel-2026122501.json');
+
+const load = (name) => {
+    const raw = JSON.parse(fs.readFileSync(path.join(configDir, `${name}.json`), 'utf8'));
+    return Array.isArray(raw) ? raw : Object.values(raw);
+};
+
+const pick = (row, keys) => keys.reduce((acc, key) => {
+    if (row[key] !== undefined) acc[key] = row[key];
+    return acc;
+}, {});
+
+const itemInfo = JSON.parse(fs.readFileSync(path.join(root, 'core/src/gameConfig/ItemInfo.json'), 'utf8'));
+const items = Array.isArray(itemInfo) ? itemInfo : Object.values(itemInfo);
+const itemById = new Map(items.map(row => [String(row.id), row]));
+
+/** cocos 资源路径 → 素材文件名（.../img_petTrevelIcon_food6/spriteFrame → img_petTrevelIcon_food6）。 */
+const iconName = (value) => {
+    const segments = String(value || '').split('/').filter(Boolean);
+    const index = segments.lastIndexOf('spriteFrame');
+    return index > 0 ? segments[index - 1] : '';
+};
+
+// 卡图编号 = ItemInfo 里 type=37 的出现顺序（实测 img_petTravelCard_0 = 茶馆 = 1700001，
+// img_petTravelCard_1 = 变脸 = 1700002）。这里不能按 id 重排，否则卡面全错位。
+const cards = items
+    .filter(row => Number(row.type) === 37)
+    .map((row, index) => ({
+        ...pick(row, ['id', 'name', 'desc', 'effectDesc', 'rarity', 'rarity_color']),
+        image: `img_petTravelCard_${index}`,
+    }));
+
+const cities = load('TravelCity').map(row => ({
+    ...pick(row, ['city_id', 'name', 'desc', 'is_lock_hide', 'card_list', 'food_list', 'city_pos', 'city_icon', 'collection_series_id']),
+    icon: iconName(row.city_icon),
+}));
+
+/** 旅行商店（MCGoods.shop_id=3）：食物与宠物犬都在这里卖，货币 1001=金币 / 1004=钻石。 */
+const shopRows = load('MCGoods').filter(row => Number(row.shop_id) === 3);
+const shopByItem = new Map(shopRows.map(row => [String(row.item_id), row]));
+const currencyName = (id) => itemById.get(String(id))?.name || '';
+const shopOf = (itemId) => {
+    const row = shopByItem.get(String(itemId));
+    if (!row)
+        return null;
+    return {
+        price: Number(row.price_count) || 0,
+        currency_id: String(row.price_id || ''),
+        currency: currencyName(row.price_id),
+        cond: String(row.conds || ''),
+    };
+};
+
+// 收集奖励按界面文案落盘（5/10/20/30/40 种），道具名用 ItemInfo 反查。
+const collectionRewards = [
+    { target: 5, item_id: 1002, count: 200 },
+    { target: 10, item_id: 1002, count: 200 },
+    { target: 20, item_id: 610312, count: 1 },
+    { target: 30, item_id: 1002, count: 300 },
+    { target: 40, item_id: 1002, count: 688 },
+].map(row => ({
+    ...row,
+    item_name: itemById.get(String(row.item_id))?.name || '',
+    rarity: itemById.get(String(row.item_id))?.rarity ?? null,
+    rarity_color: itemById.get(String(row.item_id))?.rarity_color ?? null,
+}));
+
+const data = {
+    activity_id: '2026122501',
+    group_id: '2026122500',
+    generated_at: new Date().toISOString(),
+    source: 'tools/json/allconfig/Travel*.json + core/src/gameConfig/ItemInfo.json',
+    area: pick(load('TravelArea')[0], ['area_id', 'name', 'opened', 'all_citys', 'size', 'scale_limit']),
+    cities,
+    cards,
+    collection_rewards: collectionRewards,
+    foods: load('TravelFood').map((row) => {
+        const item = itemById.get(String(row.food_id));
+        return {
+            ...pick(row, ['food_id', 'place_max', 'area_id', 'level', 'food_traveltime_min', 'effects', 'food_tag']),
+            name: item?.name || '',
+            icon: iconName(item?.icon_res),
+            rarity: item?.rarity ?? null,
+            rarity_color: item?.rarity_color ?? null,
+            desc: item?.desc || '',
+            shop: shopOf(row.food_id),
+        };
+    }),
+    toys: load('TravelToy').map((row) => {
+        const item = itemById.get(String(row.toy_id));
+        return {
+            ...pick(row, ['toy_id', 'toy_type', 'event_weights', 'desc']),
+            name: item?.name || '',
+            icon: iconName(item?.icon_res),
+            rarity: item?.rarity ?? null,
+        };
+    }),
+    dogs: load('TravelDog').map((row, index) => {
+        const cfg = load('DogCfg').find(dog => Number(dog.id) === Number(row.dog_id)) || {};
+        return {
+            ...pick(row, ['dog_id', 'speed', 'skill_ids']),
+            name: cfg.name || '',
+            skill_desc: cfg.dog_skill_desc || '',
+            icon: `icon_petTravel_dog_${index}`,
+            shop: shopOf(row.dog_id),
+        };
+    }),
+    events: load('TravelEvent').map(row => pick(row, ['event_id', 'event_type', 'name', 'desc'])),
+    letters: load('TravelLetter').map(row => pick(row, ['letter_id', 'content', 'rewards'])),
+    levels: load('TravelLevel').map(row => pick(row, ['level', 'exp', 'unlock_skill_ids'])),
+    skills: load('TravelSkill').map(row => pick(row, ['skill_id', 'name', 'desc'])),
+};
+
+fs.mkdirSync(path.dirname(outFile), { recursive: true });
+fs.writeFileSync(outFile, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+const sizeKb = (fs.statSync(outFile).size / 1024).toFixed(1);
+console.log(`wrote ${path.relative(root, outFile)} (${sizeKb} KB) cities=${cities.length} cards=${cards.length} foods=${data.foods.length} toys=${data.toys.length} letters=${data.letters.length}`);

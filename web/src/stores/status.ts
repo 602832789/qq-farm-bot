@@ -6,6 +6,7 @@ import { computed, ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import { LOG_CACHE_LIMIT } from '@/constants/log-filters'
 import { useAccountStore } from '@/stores/account'
+import { appendLogs, replaceLogs } from '@/utils/log-buffer'
 import { createRequestGuard } from '@/utils/request-guard'
 
 /** 后端种植日志节流追加的合并提示后缀，展示前剥掉（面板已用 ×N 表达重复）。 */
@@ -91,12 +92,53 @@ export const useStatusStore = defineStore('status', () => {
     }
   }
 
+  // 一帧内到达的日志合并成一次写入：数组引用不变，RunLogPanel 的 allLogs /
+  // logGroups 两个 computed 每帧最多重算一次，而不是每来一条重算一次。
+  const LOG_FLUSH_INTERVAL_MS = 16
+  const LOG_PENDING_LIMIT = LOG_CACHE_LIMIT * 2
+
+  let pendingLogs: any[] = []
+  let logFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearLogFlushTimer() {
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer)
+      logFlushTimer = null
+    }
+  }
+
+  function dropPendingLogs() {
+    pendingLogs = []
+    clearLogFlushTimer()
+  }
+
+  function flushPendingLogs() {
+    clearLogFlushTimer()
+    if (pendingLogs.length === 0)
+      return
+    const batch = pendingLogs
+    pendingLogs = []
+    const normalized = Array.from({ length: batch.length })
+    for (let i = 0; i < batch.length; i++)
+      normalized[i] = normalizeLogEntry(batch[i])
+    appendLogs(logs.value, normalized, LOG_CACHE_LIMIT)
+  }
+
+  function queueRealtimeLogs(entries: readonly any[] | null | undefined) {
+    if (!entries || entries.length === 0)
+      return
+    for (let i = 0; i < entries.length; i++)
+      pendingLogs.push(entries[i])
+    // 极端情况下（长时间不刷新页面、后台标签页被节流）别让待处理队列无限涨。
+    if (pendingLogs.length > LOG_PENDING_LIMIT)
+      pendingLogs.splice(0, pendingLogs.length - LOG_PENDING_LIMIT)
+    if (!logFlushTimer)
+      logFlushTimer = setTimeout(flushPendingLogs, LOG_FLUSH_INTERVAL_MS)
+  }
+
   function pushRealtimeLog(entry: any) {
-    const next = normalizeLogEntry(entry)
-    logs.value.push(next)
     // 缓存比显示行数多：逐块务农日志密集，先给聚合留出余量，聚合后再按 maxLogs 截断。
-    if (logs.value.length > LOG_CACHE_LIMIT)
-      logs.value = logs.value.slice(-LOG_CACHE_LIMIT)
+    queueRealtimeLogs([entry])
   }
 
   /**
@@ -144,6 +186,16 @@ export const useStatusStore = defineStore('status', () => {
     pushRealtimeLog(payload)
   }
 
+  function handleRealtimeLogBatch(payload: any) {
+    if (!realtimeLogsEnabled.value)
+      return
+    const body = (payload && typeof payload === 'object') ? payload : {}
+    if (!isRealtimeAccount(body))
+      return
+    const list = Array.isArray(body.logs) ? body.logs : []
+    queueRealtimeLogs(list)
+  }
+
   function handleRealtimeLogsSnapshot(payload: any) {
     // 筛选启用时实时日志已暂停，全量快照会把筛选结果覆盖回全量日志，
     // 导致列表在「筛选结果」和「全部日志」之间来回跳。
@@ -153,7 +205,12 @@ export const useStatusStore = defineStore('status', () => {
     if (!isRealtimeAccount(body))
       return
     const list = Array.isArray(body.logs) ? body.logs : []
-    logs.value = list.map((item: any) => normalizeLogEntry(item))
+    // 快照是整表替换：先丢掉还没刷出去的增量，再去覆盖，避免新旧混排。
+    dropPendingLogs()
+    const normalized = Array.from({ length: list.length })
+    for (let i = 0; i < list.length; i++)
+      normalized[i] = normalizeLogEntry(list[i])
+    replaceLogs(logs.value, normalized, LOG_CACHE_LIMIT)
   }
 
   function ensureRealtimeSocket() {
@@ -188,6 +245,7 @@ export const useStatusStore = defineStore('status', () => {
 
     socket.on('status:update', handleRealtimeStatus)
     socket.on('log:new', handleRealtimeLog)
+    socket.on('log:batch', handleRealtimeLogBatch)
     socket.on('logs:snapshot', handleRealtimeLogsSnapshot)
     return socket
   }
@@ -236,6 +294,7 @@ export const useStatusStore = defineStore('status', () => {
     socket.off('connect_error')
     socket.off('status:update', handleRealtimeStatus)
     socket.off('log:new', handleRealtimeLog)
+    socket.off('log:batch', handleRealtimeLogBatch)
     socket.off('logs:snapshot', handleRealtimeLogsSnapshot)
     socket.disconnect()
     socket = null
@@ -292,7 +351,10 @@ export const useStatusStore = defineStore('status', () => {
       if (logsGuard.isStale(ticket))
         return
       if (data.ok) {
-        logs.value = data.data
+        // 就地替换而不是换引用：筛选切换时列表不会整段重建。
+        const list = Array.isArray(data.data) ? data.data : []
+        dropPendingLogs()
+        replaceLogs(logs.value, list, LOG_CACHE_LIMIT)
         error.value = ''
       }
     }
@@ -352,6 +414,9 @@ export const useStatusStore = defineStore('status', () => {
 
   function setRealtimeLogsEnabled(enabled: boolean) {
     realtimeLogsEnabled.value = !!enabled
+    // 关掉实时日志时把还没刷出去的增量一并丢掉，否则重新打开会突然冒出一批旧日志。
+    if (!realtimeLogsEnabled.value)
+      dropPendingLogs()
   }
 
   return {

@@ -152,7 +152,11 @@ test('模块常量：好友/仓库降为农场子模块，一级模块不再单�
 
 test('缓存冗余 500 行，聚合后再截断', () => {
   assert.match(constants, /export const LOG_CACHE_LIMIT = 500/)
-  assert.match(statusStore, /logs\.value\.length > LOG_CACHE_LIMIT/)
+  // 截断已下沉到 utils/log-buffer 的 appendLogs / replaceLogs（就地裁剪，不换数组引用），
+  // store 侧只需确认把 LOG_CACHE_LIMIT 传下去，且不再自己 slice 换引用。
+  assert.match(statusStore, /appendLogs\(logs\.value, normalized, LOG_CACHE_LIMIT\)/)
+  assert.match(statusStore, /replaceLogs\(logs\.value, \w+, LOG_CACHE_LIMIT\)/)
+  assert.doesNotMatch(statusStore, /logs\.value = logs\.value\.slice\(-LOG_CACHE_LIMIT\)/, '不能再整体换引用')
   assert.match(panel, /limit: LOG_CACHE_LIMIT/)
 })
 

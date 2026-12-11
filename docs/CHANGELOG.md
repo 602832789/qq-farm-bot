@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.50.17 | #332 | 2026-12-11 | 同步上游 li/main：川蜀纪行（宠物旅行）、日志降噪与批处理、密友领奖等级修复、客户端 1.18.1.14 | — |
 | v3.50.16 | #331 | 2026-12-09 | 前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选 | — |
 | v3.50.15 | #330 | 2026-12-09 | 全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断 | — |
 | v3.50.13 | #329 | 2026-12-09 | 修复土地详情页场景视图不显示蓝晶土地 | — |
@@ -313,6 +314,62 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-11 · v3.50.17（#332） · 同步上游 li/main：川蜀纪行（宠物旅行）、日志降噪与批处理、密友领奖等级修复、客户端 1.18.1.14
+
+> 上游范围：`8654e2d2`（本地 v3.50.6 同步点）→ `ea26e66d`，11 个提交、460 个文件改动，其中源码 85 个（32 新增 + 53 修改）。后端 / 协议 / 游戏数据全量采纳，前端 `web` 保留本地版本、只做增量移植。
+
+#### 一、上游新功能：川蜀纪行（宠物旅行，活动 2026122501）
+
+- **协议层**：新增 `core/src/proto/travelpb.proto`，`utils/proto.ts` 注册 16 个 `Travel*` 类型（`TravelData` / `GetTravelInfoReply` / `GetMap*` / `GetDiaries*` / `List*InvitesReply` / `PlaceItem*` / `SendInvite*` / `GrowthFundOperateRequest` 等），字段号由抓包反解，依据见新增 `docs/travel-protocols.md`。
+- **服务层**：新增 `core/src/services/activity-center/travel.ts`（`createTravelService`），提供 `getTravelActivity` / `getTravelMap` / `getTravelDiaries` / `getTravelPass` / `claimTravelPass` / `placeTravelItem` / `sendTravelInvite` / `acceptTravelInvite` / `refuseTravelInvite` / `claimTravelInitialItem` / `withdrawTravelDog` 11 个动作。`activity-center.ts` 实例化并导出，`worker.ts` 补 11 个 case，`data-provider.ts` 补 11 个 provider 方法。
+- **路由层**：新增 `controllers/admin/activity-center/travel-routes.ts`，在 `activity-center/index.ts` 挂载。字段校验全部落在 service：食物/玩具/宠物犬 id 走白名单 `has()`，数量 `Math.max(1, ...)` 夹取，uid / 邀请码走 5~20 位数字串正则。
+- **活动注册**：`activity-gameplay-registry.ts` 的 `ActivityDetailTarget` 加 `'chuanshu'`，新增 `gameplayKey: 'chuanshu'` 绑定 `2026122500` / `2026122501`，priority 95。
+- **游戏数据**：新增 `core/src/activity-data/travel-2026122501.json`。
+- **前端（增量移植）**：新增 `stores/travel.ts`、`views/activity-center/ChuanShuActivityPage.vue`、`components/activity/gameplays/chuanshu/{ChuanshuTripTab,ChuanshuPassTab,ChuanshuMapTab,ChuanshuMemoryTab}.vue` + `assets.ts` + `index.ts`；`gameplays/index.ts` 注册 `chuanshu` 并在 `inferGameplayKey` 里按 `detailTarget`（trip/pass/map/memory）、活动 id、名称「川蜀」三种方式识别；`ActivityCenter.vue` 加页面分支与跳过 `loadDetails` 名单。
+- **工具脚本**：新增 `tools/{analyze-har-ws,build-travel-data,download-travel-assets,dump-activity-json,extract-travel-coop-fixture,extract-travel-fixture,summarize-travel-tree,verify-travel-proto}.js` 共 8 个。
+
+#### 二、日志降噪与批处理
+
+- **后端节流器**：新增 `core/src/utils/log-throttle.ts`（`createLogThrottle` / `takeThrottle` / `isVerbose` 等）。调用方在 `meta.throttle = { key, windowMs, maxPerWindow }` 里显式声明才折叠；`LOG_PROBE_VERBOSE=1` 时整体放行；纯内存无定时器，窗口滚动时把上一窗口的 `suppressed` 带出拼成「同类另有 N 条已折叠」。
+- **`utils.ts` 手工合并**：吸收 `splitThrottle()` + `emitLog()`（`log` / `logWarn` 统一出口，剥掉 `throttle` 控制项避免写进日志字段），新增 `logDebug()`；**保留本地 `logFileOnly`（23 处调用）与 `isTransientGatewaySkip` 降级规则**（上游删了这两个，整份采纳会打断 `activity-automation.ts` / `farm/scheduler.ts` / `warehouse.ts`）。模块映射表保留本地 `activity: '活动'`。
+- **后端实时推送批处理**：新增 `core/src/services/realtime-log-batcher.ts`，`socket.ts` 用它按账号分桶、300ms 合并成 `log:batch` 一次广播（原来逐条 `log:new`，日志密集时把主线程占满）；单账号单批上限 200 条；`ctx.server` close 时 `reset()` 丢掉未发批次，不留定时器吊住进程。
+- **前端日志缓冲**：新增 `web/src/utils/log-buffer.ts`（`appendLogs` / `replaceLogs` / `trimLogs`，就地追加与裁剪，**数组引用不变**，避免 `logs.value = logs.value.slice(-500)` 每来一条就整体换引用触发 `RunLogPanel` 两个 computed 全量重算）。`stores/status.ts` 接 16ms 一帧合并（`queueRealtimeLogs` / `flushPendingLogs` / `dropPendingLogs`），新增 `log:batch` 监听，快照与 `fetchLogs` 改成就地替换，关掉实时日志时丢掉未刷增量。**保留本地 `isRealtimeAccount` 账号归属守卫**（`log:new` / `log:batch` / `logs:snapshot` 三个入口都要过）与 `logsGuard` 票据守卫。
+- **具体调用点节流**（各带针对性理由）：`farm/land-analysis.ts` 收获后分类（无未知地块降 `logDebug`，有未知地块按块数折叠 10 分钟）、补拉失败补调用栈头 3 行并按错误内容折叠 1 小时、未知地块按集合折叠 10 分钟；`friend/scheduler.ts` 经验上限跳过按「人数 + 待同步数」折叠 30 分钟；`activity-center/yishuhuanfu.ts` 分享上报失败按错误内容折叠 30 分钟；`tsdk-runtime.ts` 宿主能力缺失按 `platform + feature + ready` 折叠 1 小时，非 verbose 下不再输出 `wasmPath`；`utils/proto.ts` 加载开始/完成降 `logDebug`。
+
+#### 三、流量日志常态降噪
+
+- `utils/traffic-meter.ts` 新增 `TRAFFIC_QUIET_REPORT_INTERVAL_MS`（5 分钟）、`TRAFFIC_ALERT_PEAK_RPS`（8/s）、`isTrafficCongested()`、`formatCompact()`、`mergeWindowStats()`。
+- 设计：每分钟仍采样（停顿探针依赖这个节拍），但正常巡检攒 5 分钟出一条紧凑摘要；一旦峰值 ≥8/s、在途 ≥3、有排队、或有出站零回包，立刻输出完整明细 —— 掉线前的取证密度不变，平时日志量降到 1/5。
+- **`utils/network.ts` 未采纳**：本地已把流量统计整体重构为 `request-governor` + `net-diagnosis-text`，上游改动针对的 `traffic_stats` 定时任务块在本地已不存在。`traffic-meter.ts` 的新增导出仍保留（有独立测试覆盖），供后续接入。
+
+#### 四、密友领奖等级（真实 bug 修复）
+
+- **协议字段语义修正**（2026-12-11 抓包「兄弟 2 级」样本 `{f6:2, f7:540, f8:330, f10:1}`）：`closefriendpb.proto` 里 **`f6` 才是关系等级**（旧推断当成 `f10`；`f6=f10=1` 时二者无法区分所以误判）、**`f10` = 已领取升级奖励的等级**、**`f8` = 距下一级还需的亲密度**（1 级 100+400=500、2 级 540+330=870）。
+- **`claimCloseFriendReward` 请求体修正**：原来固定发 `{gid, page_index, event_type}`（`f2=0`），2 级奖励必被服务端拒绝（「该等级奖励不可领取」）。改为发 `{gid, claimed_level, target_level}`，并解析回包奖励列表。签名从 `(gid, eventType)` 改为 `(gid, targetLevel = 1, claimedLevel?)`。
+- **调用链全量同步**：`controllers/admin/close-friend-routes.ts` 接收 `{gid, level}` 或 `{gid, targetLevel, claimedLevel}`（`level ?? targetLevel ?? eventType` 兼容旧字段）；`worker.ts` 透传 `args[2]`；**`data-provider.ts` 补上第 4 个参数** —— 上游在 provider 层把 `claimedLevel` 丢了，service 只能按 `targetLevel - 1` 猜，跨级补领（已领 1 级、要领 3 级）会算错；`close-friend-auto.ts` 改用 `interaction.relationLevel` 而非 `eventType`。
+- **前端**：`stores/close-friend.ts` 的 `CloseFriendDto` 补 `claimedLevel` / `rewardClaimable`，`claimReward(gid, level, claimedLevel?)`；`CloseFriendPanel.vue` 互动记录领奖改传 `relationLevel`，密友卡片在 `rewardClaimable` 时直接给「领 N 级奖」按钮，文案「本级 · 还差」改「距下一级还差」。
+
+#### 五、TSDK 与客户端版本
+
+- **TSDK 双端换包**：QQ `v3.9.0.1796373278` → **`v3.9.0.1796917688`**（160,875 B，`6094f7e6…`）；微信 `v3.9.0.1796372452` → **`v3.9.0.1796916955`**（160,979 B，`ead752be…`）。wasm 落盘后先 `sha256sum` + 字节数核对声明、一致才改 `tsdk-runtime.ts` 常量（成对改，只改其一会让 ACE 初始化直接失败）。另留档 `tsdk-v3.9.0.1796917688.wasm`。
+- **客户端版本**：`1.18.0.6_20261201` → **`1.18.1.14_20261210`**（QQ / 微信同版，`updatedAt` 均 `1796955780000`）。
+- **`logger.ts` 未采纳**：上游删掉本地 `trimLogsIfOversize` / `startLogSizeGuard` 改回 winston `maxsize: 20MB / maxFiles: 5 / tailable: true`，本地 `winston@3.19.0` 实测该组合写 0 字节空文件（静默丢日志），保留本地定时截断方案。
+
+#### 六、其它修复
+
+- **`models/store/shared-state.ts`**：`setSystemConfig` 会把 `autoCodeRefresh` / `autoStartAccounts` 写进 `store.json`，但 `getSystemConfig` 的白名单没带回来，每次重启被静默重置成默认值 —— 用户关掉「掉线自动重登」后过一次启动又变开启。本地上版已补回字段，本轮进一步改为 `normalizeAutoCodeRefresh(...)` 归一化（store.json 被手改坏时不会把非对象值传给下游）。
+- **`services/friend-interaction-items.ts`**：官方把发疯大葱描述从「自己农场或好友农场」改成「自己或好友农场」，正则改为 `/自己的?(?:农场|或好友的?农场)|我的农场/`，两种语序都认，否则自己农场入口被误判成只能放好友农场。
+- **`services/solar-calendar.ts`**：季度配置缺失时名称兜底为 `季度 <id>` 而不是空串。
+- **前端 `views/SolarCalendar.vue`**：改用新增 `utils/solar-season.ts` 的 `visibleEvents()` —— 服务端先下发新节令、后补季度时，日历不再停在上一期（未被任何季度覆盖的事件仍显示）。
+
+#### 七、测试
+
+- 新增：`core/tests/{log-throttle,realtime-log-batcher,system-config-keepalive,travel-protocol}.test.js`、`core/tests/fixtures/travel-capture.json`、`web/tests/{log-buffer,solar-season}.test.mjs`。
+- 同步上游：`core/tests/{close-friend,network-keepalive,platform-version-config,traffic-meter,tsdk-runtime,wechat-connection}.test.js`（版本号与凭据向量按新 wasm 重算）。
+- 登记：`core/tests/input-surface.test.js` 补 `travel-routes.ts` 的 8 个字段与 `close-friend-routes.ts` 的 `level` / `targetLevel` / `claimedLevel`（`eventType` 降为 route 类别名）。
+- 断言修正（实现变化导致）：`web/tests/full-review-regression.test.mjs` 的 `isRealtimeAccount` 计数 2 → 3（新增 `log:batch` 入口）；`web/tests/log-filter-mobile.test.mjs` 的截断断言改查 `appendLogs` / `replaceLogs` 传参，并显式断言不再整体换引用。
+- **基线：后端 1407 绿 / 前端 458 绿 / `web` eslint 0-0 / 两端 tsc 干净。**
 
 ### 2026-12-09 · v3.50.16（#331） · 前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选
 
