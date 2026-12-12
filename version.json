@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 52,
-  "patch": 2,
-  "build": 357,
-  "version": "3.52.2",
-  "updatedAt": "2026-12-12T12:14:06.577Z",
+  "patch": 3,
+  "build": 358,
+  "version": "3.52.3",
+  "updatedAt": "2026-12-12T12:49:44.167Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.52.3",
+      "build": 358,
+      "date": "2026-12-12",
+      "summary": "修复首屏日志被实时订阅清空与账号未就绪时数据不加载",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.52.2",
       "build": 357,

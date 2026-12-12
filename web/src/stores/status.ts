@@ -250,11 +250,37 @@ export const useStatusStore = defineStore('status', () => {
     return socket
   }
 
+  /**
+   * 当前缓存是否已经属于这个账号。
+   *
+   * 首次订阅时 `previousAccountId` 是空串，但缓存里可能已经有内容：
+   * RunLogPanel 挂载时会用 localStorage 里的账号先拉一次首屏日志，
+   * Dashboard 也会先用同一个账号拉状态。这些数据是对的，不能清。
+   * 只有「缓存属于另一个账号」时才必须清空，否则会串号。
+   */
+  function cacheBelongsTo(accountId: string): boolean {
+    const id = String(accountId || '').trim()
+    if (!id)
+      return false
+    if (status.value && String(status.value.accountId || '') && String(status.value.accountId) !== id)
+      return false
+    for (const entry of logs.value) {
+      const owner = String(entry?.accountId || '')
+      if (owner && owner !== id)
+        return false
+    }
+    return true
+  }
+
   function connectRealtime(accountId: string) {
     const nextAccountId = String(accountId || '').trim()
-    const accountChanged = nextAccountId !== currentRealtimeAccountId.value
+    const previousAccountId = currentRealtimeAccountId.value
+    const accountChanged = nextAccountId !== previousAccountId
     currentRealtimeAccountId.value = nextAccountId
-    if (accountChanged) {
+    // 首次订阅真实账号时不清缓存：面板可能已经用 localStorage 里的账号拉完首屏日志，
+    // 无条件清空会把刚拿到的数据抹掉，表现为「首次打开日志不显示、部分数据空白」。
+    // 真正的换号（缓存属于上一个账号）仍要清，避免串号。
+    if (accountChanged && previousAccountId && !cacheBelongsTo(nextAccountId)) {
       statusGuard.invalidate()
       logsGuard.invalidate()
       status.value = null

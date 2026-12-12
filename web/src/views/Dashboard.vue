@@ -472,8 +472,16 @@ async function refreshDiamond() {
 async function refresh() {
   if (currentAccountId.value) {
     const acc = currentAccount.value
-    if (!acc)
+    // 首屏时序：currentAccountId 是从持久化存储恢复的，进页面立刻就有值，
+    // 而 accounts 要等 fetchAccounts() 返回才有内容。原来这里 !acc 直接 return，
+    // 账号列表到位后又没有任何东西再触发 refresh，于是状态 / 背包 / 图鉴 / 钻石全空着，
+    // 表现为「首次打开部分数据不显示」。账号未就绪时先拉状态，
+    // 其余依赖 currentAccount.running 的数据交给 watch(currentAccount.id) 补齐。
+    if (!acc) {
+      if (!realtimeConnected.value)
+        await statusStore.fetchStatus(currentAccountId.value)
       return
+    }
 
     // 首次加载、断线兜底时走 HTTP；连接正常时优先走 WS 实时推送
     if (!realtimeConnected.value) {
@@ -489,6 +497,21 @@ async function refresh() {
 
 watch(currentAccountId, async () => {
   diamondBalance.value = 0
+  await refresh()
+  await refreshDiamond()
+})
+
+/**
+ * 账号列表到位后补一次刷新。
+ *
+ * currentAccountId 是从持久化存储恢复的，进页面时就已经有值，
+ * 所以 watch(currentAccountId) 不会触发；而 currentAccount 依赖 accounts，
+ * 首屏那一刻必然还是 undefined。没有这个 watch，首屏的背包 / 图鉴 / 钻石
+ * 会一直停在空状态，直到用户手动切一次账号。
+ */
+watch(() => currentAccount.value?.id, async (id, prev) => {
+  if (!id || id === prev)
+    return
   await refresh()
   await refreshDiamond()
 })

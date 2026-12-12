@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.52.3 | #358 | 2026-12-12 | 修复首屏日志被实时订阅清空与账号未就绪时数据不加载 | — |
 | v3.52.2 | #357 | 2026-12-12 | 川蜀纪行页切账号沿用旧季情数据修正并补回 v3.52.1 记录 | — |
 | v3.52.1 | #356 | 2026-12-12 | 常规更新 | — |
 | v3.52.0 | #355 | 2026-12-12 | 重新设计川蜀纪行活动页：战令改单轨奖励、奖励图标接素材、新增季情概览与筛选 | — |
@@ -327,6 +328,40 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-12 · v3.52.3（#358） · 修复首屏日志被实时订阅清空与账号未就绪时数据不加载
+
+首页「首次打开日志不显示、部分数据不显示」的两处根因都在前端首屏时序，不在接口：`/api/logs?limit=500` 单账号返回 500 条（`module=farm,friend,warehouse` 223 条、`ranch` 189 条、`system` 46 条），`/api/status`、`/api/bag`、`/api/illustrated`、`/api/diamond` 全部 200。问题出在「数据已经拉到了，又被清掉」和「根本没人再拉」。
+
+#### 一、日志被实时订阅清空
+
+`currentAccountId` 用 `useStorage('current_account_id', '')` 从持久化存储恢复，进页面立刻有值；`accounts` 要等 `fetchAccounts()` 返回才有内容。于是首屏顺序是：
+
+1. `RunLogPanel` 挂载，用持久化账号拉回首屏日志；
+2. `Sidebar.vue` 的 `watch(accountRef, { immediate: true })` 在 `accounts` 为空时拿到空串，什么都不做；
+3. `accounts` 到位，`connectRealtime('1')` 触发 `accountChanged('' → '1')`；
+4. `status.ts` 无条件 `logs.value = []` / `status.value = null`，把刚拉完的日志抹掉。
+
+修复：新增 `cacheBelongsTo(accountId)`，核对 `status.value.accountId` 与 `logs.value[].accountId` 是否都属于目标账号；清空条件收紧为 `accountChanged && previousAccountId && !cacheBelongsTo(nextAccountId)`。首次订阅（`previousAccountId` 为空）不清缓存，真正换号（缓存属于别的账号）仍清，串号防护不放松。
+
+#### 二、账号未就绪时数据不再加载
+
+`Dashboard.vue` 的 `refresh()` 里 `if (!acc) return` 让整个刷新早退。而 `currentAccountId` 首屏就有值，`watch(currentAccountId)` 因值没变不会触发，账号列表到位后又没有任何东西补刷新，背包 / 图鉴 / 钻石就一直是空的。
+
+修复：
+
+- `!acc` 时不再整体早退，先 `fetchStatus(currentAccountId)` 把状态拉起来，其余依赖 `currentAccount.running` 的数据交给 watch 补齐；
+- 新增 `watch(() => currentAccount.value?.id, ...)`，账号列表到位后补一次 `refresh()` 与 `refreshDiamond()`。
+
+#### 三、测试与验证
+
+- 新增 `web/tests/first-paint-race.test.mjs` 5 条：锁住 `cacheBelongsTo` 判定、首次订阅不清缓存、`!acc` 分支仍拉状态、账号到位后的兜底 watch。
+- `npx vue-tsc -b` 干净；`npx eslint src tests` 0 error / 0 warning；`node --test web/tests/*.test.mjs` 494 pass / 0 fail（基线 489 + 新增 5）。
+- `vite build --outDir dist-verify` 通过，产物同步 911 个文件、清理 43 个过期哈希，覆盖层素材前后一致（植物 285 目录 / 1744 张，川蜀 110 张）。
+- 产物核对：`web/dist/assets/status-*.js` 中 `cacheBelongsTo` 编译为 `ee()`，`connectRealtime` 编译为 `ae()`，清空条件确认为 `c&&l&&!ee(a)&&(...)`。
+
+> 真实浏览器视觉验收未执行：本机浏览器控制接口不可用（`browsers_list` 报 not an available deferred tool），需在「设置 → Agent → Browser Control」启用后再跑。本轮以 494 条测试 + 产物内容核对 + HTTP 实测代替，未伪造验收结果。
+
 
 ### 2026-12-12 · v3.52.2（#357） · 川蜀纪行页切账号沿用旧季情数据修正并补回 v3.52.1 记录
 
