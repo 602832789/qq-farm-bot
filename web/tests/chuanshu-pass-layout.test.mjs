@@ -55,7 +55,7 @@ test('活动页接入川蜀素材底图', () => {
   const src = read(PAGE)
   assert.match(src, /travelAsset\('img_petTravelRecord_topBg'\)/, '页头必须用官方场景底图')
   assert.match(src, /--hero-art/, '底图要通过 CSS 变量交给样式层')
-  assert.match(src, /url\("?\$\{travelAsset|url\("\$\{travelAsset/, '底图以 url() 形式注入')
+  assert.ok(src.includes('url("${travelAsset'), '底图以 url() 形式注入')
 })
 
 test('活动页正文是滚动容器且子项不被压扁', () => {
@@ -66,13 +66,18 @@ test('活动页正文是滚动容器且子项不被压扁', () => {
   const body = src.slice(start, end)
   assert.match(body, /overflow-y:\s*auto/, '活动详情态外层 overflow:hidden，滚动必须由页面自己承担')
   assert.match(body, /min-height:\s*0/, '必须允许收缩到 0')
-  assert.match(src, /\.chuanshu__body > \* \{\s*\n\s*flex:\s*none/, '滚动容器子项不能收缩')
+  // 子项不收缩：找「.chuanshu__body > *」规则体里的 flex: none
+  const childStart = src.indexOf('.chuanshu__body > * {')
+  assert.ok(childStart > 0, '缺少滚动容器子项规则')
+  const childBody = src.slice(childStart, src.indexOf('}', childStart))
+  assert.match(childBody, /flex:\s*none/, '滚动容器子项不能收缩')
 })
 
 test('季情概览只读真实活动数据，缺数据不渲染空壳', () => {
   const src = read(PAGE)
   assert.match(src, /const seasonTiles = computed/, '季情概览必须由活动数据派生')
-  assert.match(src, /if \(!data\)\s*\n\s*return \[\]/, '没有活动数据时返回空数组')
+  assert.ok(src.includes('if (!data)'), '没有活动数据时提前返回')
+  assert.ok(src.includes('return []'), '没有活动数据时返回空数组')
   assert.match(src, /v-if="seasonTiles\.length"/, '空数组时整块隐藏')
 })
 

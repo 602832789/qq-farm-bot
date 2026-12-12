@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.52.1 | #356 | 2026-12-12 | 常规更新 | — |
 | v3.52.0 | #355 | 2026-12-12 | 重新设计川蜀纪行活动页：战令改单轨奖励、奖励图标接素材、新增季情概览与筛选 | — |
 | v3.51.1 | #353 | 2026-12-12 | 同步上游 li/main：宠物旅行选狗与结算重做、扫码 guid 激活链路、面板只读接口免排队 | — |
 | v3.51.0 | #352 | 2026-12-12 | 宠物旅行设置迁移与页面修复并新增川蜀纪行战令自动化 | — |
@@ -376,11 +377,12 @@ vite build --outDir dist-verify    → ✓ built in 39.75s
 
 - 新增 `web/tests/chuanshu-pass-layout.test.mjs`（7 条）：锁住单轨奖励（`tier.rewards` 只允许渲染一次、禁止 `lane--free/lane--paid`）、派生函数复用、图标映射、素材底图注入、正文滚动归属、季情空态隐藏、活动页不重复渲染档位。
 - 产物内容级核对：`lane--free` / `lane--paid` / `lane__tag` 在 `ActivityCenter` 产物中已为 0，`tier__loot` / `tier__icon` / `tier__meter` / `bar__filter` / `season__tile` 全部存在。
-- 3007 实测 HTTP：入口 `assets/index-CldQBErv.js` 与 `index.html` 引用一致；`img_petTravelRecord_topBg.png`（602,302 字节）、`resource-icons/gold.png`、`diamond.png`、`gold-bean.png`、`icon_petTravel_cardChip.png` 全部 200。
+- 3007 实测 HTTP：入口 `assets/index-D3cjLFRC.js` 与 `index.html` 引用一致；`img_petTravelRecord_topBg.png`（602,302 字节）、`resource-icons/gold.png`、`diamond.png`、`gold-bean.png`、`icon_petTravel_cardChip.png` 全部 200。
 - 覆盖层素材同步前后不变：`game-config/plant_images` 285 个目录 / 1744 张 PNG，`activity-assets/chuanshu` 110 张 PNG。
 
 #### 七、运行状态
 
+- 切账号双重防护：页面 `watch(currentAccountId)` 重拉 `loadPass` 与 `load`，`refresh()` 也不再只判 `activity` 是否为空——季情概览是按账号隔离的数据，否则会沿用上一个账号的进度。
 - 3007 继续以 `FARM_AUTO_START_ACCOUNTS=0` 运行（PID 37008），未启动或操作账号，未触碰 3017。
 - 真实浏览器视觉与滚动验收因浏览器控制接口不可用仍未执行，本轮以产物内容核对与 HTTP 验收代替。
 

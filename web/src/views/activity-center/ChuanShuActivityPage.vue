@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import ActivityShell from '@/components/activity/ActivityShell.vue'
 import { ChuanshuPassTab } from '@/components/activity/gameplays/chuanshu'
 import { travelAsset } from '@/components/activity/gameplays/chuanshu/assets'
@@ -94,10 +94,18 @@ async function refresh() {
   if (!id)
     return
   await travelStore.loadPass(id)
-  // 季情概览来自旅行活动数据，单独一次读取；失败不影响战令展示。
-  if (!activity.value)
-    void travelStore.load(id)
+  // 季情概览来自旅行活动数据。store 内部已按 loadedAccountId 做去重，
+  // 这里必须无条件调用：只判 activity 是否为空会让切账号后继续显示上一个账号的进度。
+  void travelStore.load(id)
 }
+
+/** 切账号后重拉：战令与季情都是按账号隔离的数据，不能沿用上一个账号的缓存。 */
+watch(currentAccountId, (id) => {
+  if (!id)
+    return
+  void travelStore.loadPass(String(id))
+  void travelStore.load(String(id))
+})
 
 onMounted(() => {
   refresh()
