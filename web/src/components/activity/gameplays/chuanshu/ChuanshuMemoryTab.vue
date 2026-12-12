@@ -219,305 +219,316 @@ function stars(count: number) {
     </div>
 
     <template v-if="section !== 'diary'">
-      <div class="memory__tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="tab === 'cards'"
-          class="memory__tab"
-          :class="{ 'memory__tab--on': tab === 'cards' }"
-          @click="tab = 'cards'"
-        >
-          明信片册
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="tab === 'collections'"
-          class="memory__tab"
-          :class="{ 'memory__tab--on': tab === 'collections' }"
-          @click="tab = 'collections'"
-        >
-          文创藏品
-        </button>
-      </div>
+    <div class="memory__tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="tab === 'cards'"
+        class="memory__tab"
+        :class="{ 'memory__tab--on': tab === 'cards' }"
+        @click="tab = 'cards'"
+      >
+        明信片册
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="tab === 'collections'"
+        class="memory__tab"
+        :class="{ 'memory__tab--on': tab === 'collections' }"
+        @click="tab = 'collections'"
+      >
+        文创藏品
+      </button>
+    </div>
 
-      <div v-if="tab === 'cards'" class="memory__body">
-        <div class="memory__main">
-          <section class="panel">
-            <header class="panel__head">
-              <div class="panel__title">
-                <h3>四川图鉴</h3>
-                <p>先看看旅途中可能遇见的明信片。</p>
-              </div>
-              <div class="panel__stat">
-                <b>{{ owned }}</b><i>/</i><span>{{ total }} 种</span>
-              </div>
-            </header>
+    <div v-if="tab === 'cards'" class="memory__body">
+    <div class="memory__main">
+      <section class="panel">
+        <header class="panel__head">
+          <div class="panel__title">
+            <h3>四川图鉴</h3>
+            <p>先看看旅途中可能遇见的明信片。</p>
+          </div>
+          <div class="panel__stat">
+            <b>{{ owned }}</b><i>/</i><span>{{ total }} 种</span>
+          </div>
+        </header>
 
-            <p v-if="quota" class="hint">
-              今日还可赠送 {{ quota.giveLeft }} · 索要 {{ quota.askLeft }}
-            </p>
-            <p v-else class="hint">
-              今日额度暂未取到，稍后刷新看看
-            </p>
+        <p v-if="quota" class="hint">
+          今日还可赠送 {{ quota.giveLeft }} · 索要 {{ quota.askLeft }}
+        </p>
+        <p v-else class="hint">
+          今日额度暂未取到，稍后刷新看看
+        </p>
 
-            <!-- 卡牌碎片·川蜀：用于兑换川蜀明信片卡牌，背包里 1010 的数量 -->
-            <div v-if="cardChip" class="chip">
-              <img v-if="cardChip.image" class="chip__art" :src="travelAsset(cardChip.image)" alt="">
-              <div class="chip__text">
-                <b>{{ cardChip.name }}</b>
-                <small>{{ cardChip.desc || '用于兑换川蜀获取的明信片卡牌。' }}</small>
-                <small v-if="costRange" class="chip__cost">解锁一张需 {{ costRange }} 碎片</small>
-              </div>
-              <span class="chip__count">持有 <b>{{ cardChip.count }}</b></span>
-            </div>
-
-            <div class="cards">
-              <article
-                v-for="card in visibleCards"
-                :key="card.id"
-                class="card"
-                :class="{ 'card--owned': card.owned }"
-                role="button"
-                tabindex="0"
-                @click="openCard(card)"
-                @keydown.enter="openCard(card)"
-                @keydown.space.prevent="openCard(card)"
-              >
-                <div class="card__art" :style="artStyle(card)">
-                  <img
-                    v-if="card.image && !failedCards.has(card.id)"
-                    class="card__art-img"
-                    :src="travelAsset(card.image)"
-                    alt=""
-                    loading="lazy"
-                    @error="markFailed(card.id)"
-                  >
-                  <span v-else class="card__watermark" />
-                  <span class="card__stars">{{ stars(card.star) }}</span>
-                </div>
-                <div class="card__meta">
-                  <b>{{ card.name }}</b>
-                  <span class="card__line">
-                    <span class="card__city">{{ card.city || '四川' }}</span>
-                    <span class="card__stars-text">{{ stars(card.star) }}</span>
-                  </span>
-                  <span class="card__state">{{ card.owned ? '已收录' : `碎片 ${card.cost}` }}</span>
-                </div>
-              </article>
-              <div v-if="!cards.length" class="empty">
-                还没有拿到图鉴数据
-              </div>
-            </div>
-
-            <button v-if="hiddenCount" type="button" class="more" @click="expanded = !expanded">
-              <span>{{ expanded ? '收起图鉴' : `其余 ${hiddenCount} 张明信片` }}</span>
-              <i :class="{ 'more__arrow--open': expanded }" />
-            </button>
-          </section>
+        <!-- 卡牌碎片·川蜀：用于兑换川蜀明信片卡牌，背包里 1010 的数量 -->
+        <div v-if="cardChip" class="chip">
+          <img v-if="cardChip.image" class="chip__art" :src="travelAsset(cardChip.image)" alt="">
+          <div class="chip__text">
+            <b>{{ cardChip.name }}</b>
+            <small>{{ cardChip.desc || '用于兑换川蜀获取的明信片卡牌。' }}</small>
+            <small v-if="costRange" class="chip__cost">解锁一张需 {{ costRange }} 碎片</small>
+          </div>
+          <span class="chip__count">持有 <b>{{ cardChip.count }}</b></span>
         </div>
 
-        <aside class="memory__side">
-          <section class="panel">
-            <header class="panel__head panel__head--tight">
-              <div class="panel__title">
-                <h3>收集奖励</h3>
-                <p>这里只看门槛与领取状态。</p>
-              </div>
-            </header>
-            <ul class="rewards">
-              <li v-for="row in activity?.collection.rewards ?? []" :key="row.target" class="rewards__row">
-                <span class="rewards__icon">{{ row.item.name.slice(0, 1) }}</span>
-                <div class="rewards__text">
-                  <b>{{ row.item.name }}</b>
-                  <small>×{{ row.item.count }}</small>
-                </div>
-                <div class="rewards__need">
-                  <b>{{ row.target }} 种</b>
-                  <small>{{ row.state === 'claimable' ? '可领取' : '未达成' }}</small>
-                </div>
-              </li>
-            </ul>
-          </section>
-        </aside>
-      </div>
-
-      <div v-else class="memory__body memory__body--single">
-        <section class="panel">
-          <header class="panel__head">
-            <div class="panel__title">
-              <h3>{{ collections[0]?.series || '文创藏品' }}</h3>
-              <p>川蜀纪行限定文创，全部收进珍藏室。</p>
-            </div>
-            <div class="panel__stat">
-              <b>{{ ownedCollections }}</b><i>/</i><span>{{ collections.length }} 件</span>
-            </div>
-          </header>
-
-          <div class="collects">
-            <article
-              v-for="item in collections"
-              :key="item.id"
-              class="collect"
-              :class="{ 'collect--owned': item.owned }"
-              :style="item.rarityColor ? { '--collect-tone': `#${item.rarityColor}` } : null"
-              role="button"
-              tabindex="0"
-              @click="openCollection(item)"
-              @keydown.enter="openCollection(item)"
-              @keydown.space.prevent="openCollection(item)"
-            >
-              <div class="collect__art">
-                <img v-if="item.image" :src="travelAsset(item.image)" alt="" loading="lazy">
-                <span v-else class="collect__mark">藏</span>
-              </div>
-              <b class="collect__name">{{ item.name }}</b>
-              <small class="collect__state">{{ item.owned ? (item.count > 1 ? `已收录 ×${item.count}` : '已收录') : '未收集' }}</small>
-            </article>
-            <div v-if="!collections.length" class="empty">
-              还没有藏品数据
-            </div>
-          </div>
-
-          <p v-if="collections.length" class="collects__hint">
-            点击任意藏品查看描述与获取途径
-          </p>
-        </section>
-      </div>
-
-      <!-- 明信片详情：文案 / 碎片解锁 / 好友持卡 -->
-      <Teleport to="body">
-        <div v-if="pickedCard || pickedCollection" class="sview" @click.self="closeDetail">
-          <div
-            v-if="pickedCard"
-            class="sview__card sview__card--card"
-            role="dialog"
-            aria-modal="true"
-            :aria-label="pickedCard.name"
+        <div class="cards">
+          <article
+            v-for="card in visibleCards"
+            :key="card.id"
+            class="card"
+            :class="{ 'card--owned': card.owned }"
+            role="button"
+            tabindex="0"
+            @click="openCard(card)"
+            @keydown.enter="openCard(card)"
+            @keydown.space.prevent="openCard(card)"
           >
-            <button type="button" class="sview__close" aria-label="关闭" @click="closeDetail">
-              ×
-            </button>
-            <div class="sview__art sview__art--card" :class="{ 'is-locked': !pickedCard.owned }">
+            <div class="card__art" :style="artStyle(card)">
               <img
-                v-if="pickedCard.image && !failedCards.has(pickedCard.id)"
-                :src="travelAsset(pickedCard.image)"
+                v-if="card.image && !failedCards.has(card.id)"
+                class="card__art-img"
+                :src="travelAsset(card.image)"
                 alt=""
-                @error="markFailed(pickedCard.id)"
+                loading="lazy"
+                @error="markFailed(card.id)"
               >
-              <span v-else class="collect__mark">片</span>
-              <span v-if="!pickedCard.owned" class="sview__locked">你还没有这张明信片哦</span>
-              <span class="sview__star">{{ stars(pickedCard.star) }}</span>
+              <span v-else class="card__watermark" />
+              <span class="card__stars">{{ stars(card.star) }}</span>
             </div>
-            <div class="sview__body">
-              <div class="sview__tags">
-                <span class="sview__tag">{{ pickedCard.city || '四川' }}</span>
-                <span class="sview__tag sview__tag--soft">{{ pickedCard.owned ? '已收录' : '未收录' }}</span>
-              </div>
-              <h3>{{ pickedCard.name }}</h3>
-              <p class="sview__desc">
-                {{ pickedCard.desc || '这张明信片还没有配文案。' }}
-              </p>
-
-              <!-- 碎片进度：解锁这张卡要多少、现在有多少 -->
-              <div class="frag">
-                <div class="frag__head">
-                  <span>卡牌碎片 · 川蜀</span>
-                  <b>{{ fragmentCount }}<i>/{{ pickedCard.cost || '—' }}</i></b>
-                </div>
-                <div class="frag__bar">
-                  <i :style="{ width: `${fragPercent(pickedCard)}%` }" :class="{ 'frag__fill--ok': canUnlock(pickedCard) }" />
-                </div>
-              </div>
-
-              <div class="acts">
-                <button
-                  type="button"
-                  class="act act--main"
-                  :disabled="!canUnlock(pickedCard) || unlocking"
-                  @click="emit('unlock-card', pickedCard.id)"
-                >
-                  {{ unlocking ? '解锁中…' : unlockLabel(pickedCard) }}
-                </button>
-                <!-- 索要要选好友后由游戏内发出，抓包还没拿到提交方法，先置灰避免误发 -->
-                <button
-                  type="button"
-                  class="act act--ghost"
-                  disabled
-                  :title="quota && quota.askLeft <= 0 ? '今日索要次数已用完' : '索要需在游戏内选择好友，接口尚未抓包'"
-                >
-                  索要{{ quota ? `（余 ${quota.askLeft}）` : '' }}
-                </button>
-              </div>
-
-              <!-- 好友持卡：谁有这张卡，索要前先看这里 -->
-              <div class="holders">
-                <div class="holders__head">
-                  <span>好友持卡</span>
-                  <b v-if="!holdersLoading">{{ holders.length }} 人</b>
-                  <b v-else>查询中…</b>
-                </div>
-                <ul v-if="holders.length" class="holders__list">
-                  <li v-for="row in holders" :key="row.uid" class="holders__row">
-                    <span class="holders__avatar" :style="{ background: holderTone(row.uid) }">{{ holderName(row.uid).slice(0, 1) }}</span>
-                    <span class="holders__name">{{ holderName(row.uid) }}</span>
-                    <span class="holders__count">×{{ row.count }}</span>
-                  </li>
-                </ul>
-                <p v-else-if="!holdersLoading" class="holders__empty">
-                  暂时没有好友持有这张明信片
-                </p>
-              </div>
-
-              <p class="sview__quota">
-                今日还可赠送 {{ quota?.giveLeft ?? '—' }} · 索要 {{ quota?.askLeft ?? '—' }}
-              </p>
+            <div class="card__meta">
+              <b>{{ card.name }}</b>
+              <span class="card__line">
+                <span class="card__city">{{ card.city || '四川' }}</span>
+                <span class="card__stars-text">{{ stars(card.star) }}</span>
+              </span>
+              <span class="card__state">{{ card.owned ? '已收录' : `需 ${card.cost} 碎片` }}</span>
             </div>
-          </div>
-
-          <div v-else-if="pickedCollection" class="sview__card" role="dialog" aria-modal="true" :aria-label="pickedCollection.name">
-            <button type="button" class="sview__close" aria-label="关闭" @click="closeDetail">
-              ×
-            </button>
-            <div
-              class="sview__art"
-              :style="pickedCollection.rarityColor ? { '--collect-tone': `#${pickedCollection.rarityColor}` } : null"
-            >
-              <img v-if="pickedCollection.image" :src="travelAsset(pickedCollection.image)" alt="">
-              <span v-else class="collect__mark">藏</span>
-              <span class="sview__star">{{ stars(pickedCollection.rarity) }}</span>
-            </div>
-            <div class="sview__body">
-              <div class="sview__tags">
-                <span class="sview__tag">{{ pickedCollection.series || '蜀不胜数' }}</span>
-                <span class="sview__tag sview__tag--soft">{{ pickedCollection.owned ? '已收录' : '未收集' }}</span>
-              </div>
-              <h3>{{ pickedCollection.name }}</h3>
-              <p v-if="pickedCollection.effectDesc" class="sview__effect">
-                {{ pickedCollection.effectDesc }}
-              </p>
-              <p class="sview__desc">
-                {{ pickedCollection.desc || '暂无藏品描述。' }}
-              </p>
-              <dl class="sview__rows">
-                <div>
-                  <dt>获取途径</dt>
-                  <dd>{{ pickedCollection.wayDesc || '川蜀旅途中随机获得' }}</dd>
-                </div>
-                <div>
-                  <dt>陈列位置</dt>
-                  <dd>珍藏室 · {{ pickedCollection.series || '蜀不胜数' }}系列</dd>
-                </div>
-                <div v-if="pickedCollection.owned">
-                  <dt>持有数量</dt>
-                  <dd>{{ pickedCollection.count }} 件</dd>
-                </div>
-              </dl>
-            </div>
+          </article>
+          <div v-if="!cards.length" class="empty">
+            还没有拿到图鉴数据
           </div>
         </div>
-      </Teleport>
+
+        <button v-if="hiddenCount" type="button" class="more" @click="expanded = !expanded">
+          <span>{{ expanded ? '收起图鉴' : `其余 ${hiddenCount} 张明信片` }}</span>
+          <i :class="{ 'more__arrow--open': expanded }" />
+        </button>
+      </section>
+    </div>
+
+    <aside class="memory__side">
+      <section class="panel">
+        <header class="panel__head panel__head--tight">
+          <div class="panel__title">
+            <h3>收集奖励</h3>
+            <p>这里只看门槛与领取状态。</p>
+          </div>
+        </header>
+        <ul class="rewards">
+          <li v-for="row in activity?.collection.rewards ?? []" :key="row.target" class="rewards__row">
+            <span class="rewards__icon">{{ row.item.name.slice(0, 1) }}</span>
+            <div class="rewards__text">
+              <b>{{ row.item.name }}</b>
+              <small>×{{ row.item.count }}</small>
+            </div>
+            <div class="rewards__need">
+              <b>{{ row.target }} 种</b>
+              <small>{{ row.state === 'claimable' ? '可领取' : '未达成' }}</small>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+    </aside>
+    </div>
+
+    <div v-else class="memory__body memory__body--single">
+      <section class="panel">
+        <header class="panel__head">
+          <div class="panel__title">
+            <h3>{{ collections[0]?.series || '文创藏品' }}</h3>
+            <p>川蜀纪行限定文创，全部收进珍藏室。</p>
+          </div>
+          <div class="panel__stat">
+            <b>{{ ownedCollections }}</b><i>/</i><span>{{ collections.length }} 件</span>
+          </div>
+        </header>
+
+        <div class="collects">
+          <article
+            v-for="item in collections"
+            :key="item.id"
+            class="collect"
+            :class="{ 'collect--owned': item.owned }"
+            :style="item.rarityColor ? { '--collect-tone': `#${item.rarityColor}` } : null"
+            role="button"
+            tabindex="0"
+            @click="openCollection(item)"
+            @keydown.enter="openCollection(item)"
+            @keydown.space.prevent="openCollection(item)"
+          >
+            <div class="collect__art">
+              <img v-if="item.image" :src="travelAsset(item.image)" alt="" loading="lazy">
+              <span v-else class="collect__mark">藏</span>
+            </div>
+            <b class="collect__name">{{ item.name }}</b>
+            <small class="collect__state">{{ item.owned ? (item.count > 1 ? `已收录 ×${item.count}` : '已收录') : '未收集' }}</small>
+          </article>
+          <div v-if="!collections.length" class="empty">
+            还没有藏品数据
+          </div>
+        </div>
+
+        <p v-if="collections.length" class="collects__hint">
+          点击任意藏品查看描述与获取途径
+        </p>
+      </section>
+    </div>
+
+    <!-- 明信片详情：文案 / 碎片解锁 / 好友持卡 -->
+    <Teleport to="body">
+      <div v-if="pickedCard || pickedCollection" class="sview" @click.self="closeDetail">
+        <div
+          v-if="pickedCard"
+          class="sview__card sview__card--card"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="pickedCard.name"
+        >
+          <button type="button" class="sview__close" aria-label="关闭" @click="closeDetail">
+            ×
+          </button>
+          <div class="sview__art sview__art--card" :class="{ 'is-locked': !pickedCard.owned }">
+            <img
+              v-if="pickedCard.image && !failedCards.has(pickedCard.id)"
+              :src="travelAsset(pickedCard.image)"
+              alt=""
+              @error="markFailed(pickedCard.id)"
+            >
+            <span v-else class="collect__mark">片</span>
+            <span v-if="!pickedCard.owned" class="sview__locked">你还没有这张明信片哦</span>
+            <span class="sview__star">{{ stars(pickedCard.star) }}</span>
+          </div>
+          <div class="sview__body">
+            <div class="sview__tags">
+              <span class="sview__tag">{{ pickedCard.city || '四川' }}</span>
+              <span class="sview__tag sview__tag--soft">{{ pickedCard.owned ? '已收录' : '未收录' }}</span>
+            </div>
+            <h3>{{ pickedCard.name }}</h3>
+            <p class="sview__desc">
+              {{ pickedCard.desc || '这张明信片还没有配文案。' }}
+            </p>
+
+            <!-- 碎片进度：碎片是「卡牌碎片·川蜀」这一种通用道具，任意卡共用；
+                 所以每张卡看到的是同一个持有数，左边写清「解锁这张卡要多少」。
+                 已收录的卡不再显示这一块——否则「持有 1 / 解锁需 20」会被读成这张卡还差多少。 -->
+            <div v-if="!pickedCard.owned" class="frag">
+              <div class="frag__head">
+                <span>
+                  卡牌碎片 · 川蜀
+                  <i class="frag__hint">通用碎片，所有明信片共用</i>
+                </span>
+                <b>持有 {{ fragmentCount }}<i> / 解锁需 {{ pickedCard.cost || '—' }}</i></b>
+              </div>
+              <div class="frag__bar">
+                <i :style="{ width: `${fragPercent(pickedCard)}%` }" :class="{ 'frag__fill--ok': canUnlock(pickedCard) }" />
+              </div>
+            </div>
+
+            <div class="acts">
+              <button
+                type="button"
+                class="act act--main"
+                :disabled="!canUnlock(pickedCard) || unlocking"
+                @click="emit('unlock-card', pickedCard.id)"
+              >
+                {{ unlocking ? '解锁中…' : unlockLabel(pickedCard) }}
+              </button>
+              <!-- 索要要选好友后由游戏内发出，抓包还没拿到提交方法，先置灰避免误发 -->
+              <button
+                type="button"
+                class="act act--ghost"
+                disabled
+                :title="quota && quota.askLeft <= 0 ? '今日索要次数已用完' : '索要需在游戏内选择好友，接口尚未抓包'"
+              >
+                索要{{ quota ? `（余 ${quota.askLeft}）` : '' }}
+              </button>
+            </div>
+
+            <!-- 好友持卡：谁有这张卡，索要前先看这里。
+                 2026-12-12 实测：40 张卡都返回同一批 23 人、每人 count 恒为 1，
+                 服务端明显没按卡区分「持有几张」，所以这里不再展示 ×N（会误导成「每人只有 1 张」）。 -->
+            <div class="holders">
+              <div class="holders__head">
+                <span>好友持卡</span>
+                <b v-if="!holdersLoading">{{ holders.length }} 人</b>
+                <b v-else>查询中…</b>
+              </div>
+              <ul v-if="holders.length" class="holders__list">
+                <li v-for="row in holders" :key="row.uid" class="holders__row">
+                  <span class="holders__avatar" :style="{ background: holderTone(row.uid) }">{{ holderName(row.uid).slice(0, 1) }}</span>
+                  <span class="holders__name">{{ holderName(row.uid) }}</span>
+                  <span class="holders__count">持卡</span>
+                </li>
+              </ul>
+              <p v-else-if="!holdersLoading" class="holders__empty">
+                暂时没有好友持有这张明信片
+              </p>
+              <p class="holders__tip">
+                服务端只给「有没有」不区分张数（实测每张卡都是同一批人），此列表仅供参考
+              </p>
+            </div>
+
+            <p class="sview__quota">
+              今日还可赠送 {{ quota?.giveLeft ?? '—' }} · 索要 {{ quota?.askLeft ?? '—' }}
+            </p>
+          </div>
+        </div>
+
+        <div v-else-if="pickedCollection" class="sview__card" role="dialog" aria-modal="true" :aria-label="pickedCollection.name">
+          <button type="button" class="sview__close" aria-label="关闭" @click="closeDetail">
+            ×
+          </button>
+          <div
+            class="sview__art"
+            :style="pickedCollection.rarityColor ? { '--collect-tone': `#${pickedCollection.rarityColor}` } : null"
+          >
+            <img v-if="pickedCollection.image" :src="travelAsset(pickedCollection.image)" alt="">
+            <span v-else class="collect__mark">藏</span>
+            <span class="sview__star">{{ stars(pickedCollection.rarity) }}</span>
+          </div>
+          <div class="sview__body">
+            <div class="sview__tags">
+              <span class="sview__tag">{{ pickedCollection.series || '蜀不胜数' }}</span>
+              <span class="sview__tag sview__tag--soft">{{ pickedCollection.owned ? '已收录' : '未收集' }}</span>
+            </div>
+            <h3>{{ pickedCollection.name }}</h3>
+            <p v-if="pickedCollection.effectDesc" class="sview__effect">
+              {{ pickedCollection.effectDesc }}
+            </p>
+            <p class="sview__desc">
+              {{ pickedCollection.desc || '暂无藏品描述。' }}
+            </p>
+            <dl class="sview__rows">
+              <div>
+                <dt>获取途径</dt>
+                <dd>{{ pickedCollection.wayDesc || '川蜀旅途中随机获得' }}</dd>
+              </div>
+              <div>
+                <dt>陈列位置</dt>
+                <dd>珍藏室 · {{ pickedCollection.series || '蜀不胜数' }}系列</dd>
+              </div>
+              <div v-if="pickedCollection.owned">
+                <dt>持有数量</dt>
+                <dd>{{ pickedCollection.count }} 件</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </Teleport>
     </template>
 
     <!-- 游历日记详情：正文 + 本次收获 + 上一封/下一封（游戏里就是翻页的结算单） -->
@@ -611,9 +622,7 @@ function stars(count: number) {
   color: var(--ui-muted);
   background: transparent;
   cursor: pointer;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease;
+  transition: color 0.15s ease, background 0.15s ease;
 }
 .memory__tab:hover {
   color: var(--ui-ink);
@@ -702,9 +711,7 @@ function stars(count: number) {
   border: 1px solid var(--ui-border);
   border-radius: 12px;
   background: var(--ui-surface-solid);
-  transition:
-    transform 0.16s ease,
-    box-shadow 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 .card:hover {
   transform: translateY(-2px);
@@ -987,9 +994,7 @@ function stars(count: number) {
   border: 1px solid var(--ui-border);
   border-radius: 12px;
   background: var(--ui-surface-soft);
-  transition:
-    transform 0.15s ease,
-    border-color 0.15s ease;
+  transition: transform 0.15s ease, border-color 0.15s ease;
 }
 .collect:hover {
   transform: translateY(-1px);
@@ -1002,11 +1007,9 @@ function stars(count: number) {
   aspect-ratio: 1 / 1;
   border-radius: 10px;
   overflow: hidden;
-  background: radial-gradient(
-    circle at 50% 38%,
+  background: radial-gradient(circle at 50% 38%,
     color-mix(in srgb, var(--collect-tone) 22%, transparent),
-    color-mix(in srgb, var(--collect-tone) 8%, transparent)
-  );
+    color-mix(in srgb, var(--collect-tone) 8%, transparent));
 }
 .collect__art img {
   width: 88%;
@@ -1194,15 +1197,10 @@ function stars(count: number) {
   color: var(--ui-ink);
 }
 @keyframes sview-fade {
-  from {
-    opacity: 0;
-  }
+  from { opacity: 0; }
 }
 @keyframes sview-pop {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
 }
 @media (max-width: 640px) {
   .sview__card {
@@ -1273,6 +1271,12 @@ function stars(count: number) {
 .frag__head i {
   font-style: normal;
   font-size: 11px;
+  color: var(--ui-subtle);
+}
+/* 「通用碎片」说明：跟主文案区分开，不抢视线但要说清不是单卡进度 */
+.frag__hint {
+  margin-left: 6px;
+  font-size: 10px;
   color: var(--ui-subtle);
 }
 .frag__bar {
@@ -1389,6 +1393,12 @@ function stars(count: number) {
   font-size: 11px;
   color: var(--ui-subtle);
 }
+.holders__tip {
+  margin: 6px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--ui-subtle);
+}
 .sview__quota {
   margin: 2px 0 0;
   font-size: 10.5px;
@@ -1429,10 +1439,7 @@ function stars(count: number) {
   background: linear-gradient(180deg, #fffdf7, #fdf6e7);
   text-align: left;
   cursor: pointer;
-  transition:
-    transform 0.16s ease,
-    box-shadow 0.16s ease,
-    border-color 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
 .diary:hover {
   transform: translateY(-1px);

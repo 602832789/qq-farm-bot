@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.51.1 | #353 | 2026-12-12 | 同步上游 li/main：宠物旅行选狗与结算重做、扫码 guid 激活链路、面板只读接口免排队 | — |
 | v3.51.0 | #352 | 2026-12-12 | 宠物旅行设置迁移与页面修复并新增川蜀纪行战令自动化 | — |
 | v3.50.26 | #351 | 2026-12-12 | 活动开关严格跟随目录往期状态并补齐牧歌以薯换福匹配 | — |
 | v3.50.25 | #350 | 2026-12-12 | 活动开关过期判定改为读活动目录，不再逐个硬编码时间窗 | — |
@@ -323,6 +324,89 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-12 · v3.52.0（#353） · 同步上游 li/main：宠物旅行选狗与结算重做、扫码 guid 激活链路、面板只读接口免排队
+
+同步点 `8a272a93` → `95bc1a86`，上游 9 个提交。上游把旅行自动化的选狗与结算流程整体重写，补上应用宝 guid 注册链路，并把面板只读接口从自动化互斥队列里摘出来。本地独有的川蜀纪行战令调度、宠物旅行设置入口、往期活动可见性等定制全部保留。
+
+#### 一、上游增量范围与取舍
+
+| 提交 | 内容 | 处置 |
+| --- | --- | --- |
+| `d181526a` | 应用宝扫码 subscribe 域名勘误与 guid 注册链路 | 采纳 |
+| `4c0617b1` | 面板只读接口跳过自动化互斥队列 | 采纳 |
+| `07d43317` | 旅行出发/结算/邀请判据改时间与回读核实 | 采纳 |
+| `e24f16d6` | 出发页三栏布局与吸底摘要条 | 采纳 |
+| `4a3ed3c8` | 同游好友名单只认当前行程实时数据 | 采纳 |
+| `d9d1f399` | 同游邀请按 pending 标记如实反馈 | 采纳 |
+| `fa4e1c28` | 自动出游按加点循环选狗 | 采纳 |
+| `8dba0949` | 出发撞 1049003 自动补领游历结算后重发 | 采纳 |
+| `95bc1a86` | 明信片碎片文案澄清、协议文档补状态字段 | 采纳 |
+
+`core/dist` 与 `web/dist` 在上游有入库、本地已列入 `.gitignore`，本轮不跟进产物，改由本地构建生成。
+
+#### 二、旅行自动化：选狗与结算流程重写（`services/travel-auto.ts`）
+
+- 拆出 `canTravelIgnoringGuard()`：守护中只是被农场占用，收回后即可出游。原 `canTravel()` 直接排除守护犬，导致「高加点在休息、低加点在守护」时每轮都 `no-dog`，永远不出游。
+- `startTrip()` 改为 `pickTripDog()` 按加点降序**循环**选狗：空闲狗直接用、守护中的狗在换岗开关开启时先收回再让它自己出游、休息/疲劳/旅行中跳过看下一只。原实现只判断「排名第一只是否守护」，是本次实测故障的直接原因。
+- 补看护判据改为「出发成功后农场此刻没有守护犬，且本轮没有动过原有的守护犬」，避免把正在看守的狗换掉。
+- `no-dog` 日志改为逐只列出真实原因（旅行中 / 休息剩余 N 分钟 / 疲劳中 / 守护中 / 状态 N），不再只说休息。
+- 结算新增 `settleClearedThisTick`：本轮已领过结算（含服务端回「已领过」）后，不再用同一份旧状态把出发卡死。
+- 出发撞 `1049003`「当前不能调整行囊」时，服务层自动补领上一趟游历结算并重发，`trip.autoSettled` 透出到日志。
+
+#### 三、面板只读接口免排队（`core/worker.ts`）
+
+- 新增 `READ_ONLY_PANEL_METHODS` 白名单（55 个只读方法：农场/背包/好友/宠物/旅行/活动目录/商城等）。
+- `handleApiCall` 抽出 `dispatchPanelMethod`：白名单内直接执行，其余仍走 `runExclusiveAutomationTask`。原先好友巡查、旅行自动化等长任务占满互斥队列，面板每个只读请求都要等「在途 + 排队 + 1.5s 间隔」，个人页与宠物页要等几十秒。
+- 真正需要互斥的写操作（牧场场景切换等）在各自 service 内部已自行加锁，外层队列对只读请求无意义。
+
+#### 四、微信扫码：应用宝 guid 注册链路（`channels/appstore.ts` + 新增 `channels/ws.ts`）
+
+- 新增 `ws.ts`（159 行）：极简 WebSocket 客户端，只为「发一帧等应答」服务，含 URL 解析、TLS/明文握手、PING/PONG 判定、超时与错误归类。
+- `appstore.ts` 新增 `newAppStoreGuid()` / `registerAppStoreGuid()` / `guidRegistrar`：扫码前先经 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe` 注册 32 位 guid，收到 PONG 才算激活；guid 同时充当 OAuth state 并在回调时作为 Cookie 携带。
+- 域名是 `yybadaccessuse`（多一个 `use`），与 HTTP 的 `yybadaccess` 不是同一主机；连错会被网关 404。
+- `fetchNickname()` 增加 `guid` 参数，`Ual-Access-Guid` 不再写死 `web`。
+- `ScanChannel.buildOAuth` 签名放宽为可返回 `Promise<OAuthSpec>`，允许渠道在出码前做异步激活。
+- **`appstore` 仍保持 `UNAVAILABLE`**：本次只是补齐链路，实测入口是否恢复需另行验证；用户重扫仍建议选「腾讯手游助手」。
+
+#### 五、前端与文档
+
+- `ChuanshuMemoryTab.vue` 整份采纳上游：碎片进度改为「通用碎片，所有明信片共用」，已收录的卡不再显示碎片进度；好友持卡去掉误导性的 `×N`（服务端 40 张卡都返回同一批 23 人、每人 count 恒为 1）。
+- `ChuanshuTripTab.vue` / `ChuanshuMapTab.vue` 采纳上游三栏布局与地图防裁切。
+- `stores/travel.ts` 采纳上游出发/结算/邀请的判据与状态字段。
+- `AccountModal.vue` 合并上游 guid 相关提示，保留本地 `createRequestGuard` 体系。
+- 旅行换岗开关文案同步为「守护中的狗先收回再出游，出发后自动补看护」，写进真实渲染的 `AccountFeatureSettings.vue`（`AutomationSettingsForm.vue` 的旅行分区本地早已删除，不再回填）。
+- `docs/travel-protocols.md`、`docs/wechat-connection.md` 采纳上游实证记录。
+
+#### 六、冲突处理与本地定制保留
+
+- `worker.ts`、`travel-auto.ts`、`accounts.ts`、`registry.ts`、`types.ts`、`service.ts`、`travel.ts`（store）等 16 个文件走三方合并；`wx-login-routes.ts`、`travelpb.proto`、`activity-center/travel.ts`、`channels/http.ts`、`types/account.ts`、`travel-protocol.test.js`、`travel-protocols.md` 本地未改，直接取上游。
+- `types.ts` 唯一冲突是 `ScanChannel` 的方法签名风格：本地 lint 要求 property 风格，上游改成了 method 风格。保留本地风格，同时采纳上游新增的 `Promise<OAuthSpec>` 返回类型。
+- `AutomationSettingsForm.vue` 上游只改了一行旅行分区文案，而本地已删除该分区（`v-if="!inRanch"` 恒假）。保留本地版本，文案改到真实渲染组件。
+- `travel-auto.test.js` 两边各自新增测试：本地 4 条川蜀纪行用例与上游 5 条选狗用例**全部保留**（合并时补齐了一处被冲突块吞掉的 `});`）。
+- `wx-login.test.js` 两处是同一测试的两个版本，采纳上游（应用宝 guid 会话 + 授权回调 403）。
+- `web/eslint.config.js` 新增 `ChuanshuMemoryTab.vue` / `ChuanshuTripTab.vue` 覆盖块：上游 2 空格缩进与本地 4 空格规范冲突，逐行重排会在下次同步产生数百行纯缩进冲突。只关排版类规则，语义类继续生效；CSS 走 vue 虚拟子文件（`X.vue/**`）才能匹配到。
+
+#### 七、验证
+
+```
+core npx tsc                    → 干净
+node --test core/tests/*.test.js → 1472 pass / 0 fail（基线 1450 + 上游新增 22）
+web npx vue-tsc -b              → 干净
+node --test web/tests/*.test.mjs → 482 pass / 0 fail
+web npx eslint src tests        → 0 error / 0 warning
+core npx eslint src tests       → 67（基线 63 + 上游 travel.ts 4 项历史问题；本轮新增的 ws.ts 9 项已全部修掉）
+受影响专项（travel-auto / travel-protocol / wx-login / wx-login-channels / worker-dispatch）→ 79 pass / 0 fail
+vite build --outDir dist-verify → ✓ built in 37.62s
+```
+
+产物同步：1022 个文件，清理 41 个过期哈希资源；`game-config/plant_images` 282 个目录、`activity-assets/chuanshu` 110 张 PNG 同步前后数量一致（该目录是热同步覆盖层，源目录本来就没有，不能按「源/目标集合相等」判定）。
+
+#### 八、运行状态
+
+- 3007 以 `FARM_AUTO_START_ACCOUNTS=0` 重启，未启动或操作账号，未触碰 3017。
+- 上游 `appstore` 渠道仍为 `UNAVAILABLE`，重扫请选「腾讯手游助手」。
+
 
 ### 2026-12-12 · v3.51.0（#352） · 宠物旅行设置迁移与页面修复并新增川蜀纪行战令自动化
 

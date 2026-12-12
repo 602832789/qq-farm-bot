@@ -79,4 +79,26 @@ export default antfu(
       'format/prettier': 'off',
     },
   },
+  {
+    // 川蜀纪行两个上游面板（MemoryTab / TripTab）：v3.52.0 同步上游时整份采纳其模板，
+    // 上游用 2 空格缩进、本地规则要求 4 空格，逐行重排会在下次同步时产生数百行纯缩进冲突。
+    // 与上一块同理：只关掉缩进类排版规则，语义类规则继续生效。
+    files: [
+      'src/components/activity/gameplays/chuanshu/ChuanshuMemoryTab.vue',
+      'src/components/activity/gameplays/chuanshu/ChuanshuTripTab.vue',
+      // eslint-plugin-vue 把 <style> / <template> 拆成虚拟子文件（`X.vue/0_style.css`），
+      // 只写 .vue 本身匹配不到那些虚拟文件，CSS 里的 prettier 规则仍会报。
+      'src/components/activity/gameplays/chuanshu/ChuanshuMemoryTab.vue/**',
+      'src/components/activity/gameplays/chuanshu/ChuanshuTripTab.vue/**',
+    ],
+    rules: {
+      'vue/html-indent': 'off',
+      'vue/script-indent': 'off',
+      'vue/singleline-html-element-content-newline': 'off',
+      'vue/max-attributes-per-line': 'off',
+      'vue/multiline-html-element-content-newline': 'off',
+      'style/indent': 'off',
+      'format/prettier': 'off',
+    },
+  },
 )

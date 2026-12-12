@@ -1053,7 +1053,7 @@ function cancel() {
                   class="border-t border-gray-100 pt-3 space-y-3 dark:border-gray-700"
                 >
                   <div class="grid gap-3 sm:grid-cols-2">
-                    <BaseSwitch v-model="automation.automation.travel_auto_guard_swap" label="高加点狗在看护时自动收回并换岗" />
+                    <BaseSwitch v-model="automation.automation.travel_auto_guard_swap" label="守护中的狗先收回再出游，出发后自动补看护" />
                     <BaseSwitch v-model="automation.automation.travel_auto_buy_food" label="食物库存为 0 时自动购买" />
                   </div>
                   <div v-if="automation.automation.travel_auto_buy_food">
