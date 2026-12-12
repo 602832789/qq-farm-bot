@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 51,
-  "patch": 1,
-  "build": 353,
-  "version": "3.51.1",
-  "updatedAt": "2026-12-12T10:17:52.329Z",
+  "minor": 52,
+  "patch": 0,
+  "build": 355,
+  "version": "3.52.0",
+  "updatedAt": "2026-12-12T12:08:26.421Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.52.0",
+      "build": 355,
+      "date": "2026-12-12",
+      "summary": "重新设计川蜀纪行活动页：战令改单轨奖励、奖励图标接素材、新增季情概览与筛选",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.51.1",
       "build": 353,

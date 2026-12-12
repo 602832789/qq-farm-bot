@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.52.0 | #355 | 2026-12-12 | 重新设计川蜀纪行活动页：战令改单轨奖励、奖励图标接素材、新增季情概览与筛选 | — |
 | v3.51.1 | #353 | 2026-12-12 | 同步上游 li/main：宠物旅行选狗与结算重做、扫码 guid 激活链路、面板只读接口免排队 | — |
 | v3.51.0 | #352 | 2026-12-12 | 宠物旅行设置迁移与页面修复并新增川蜀纪行战令自动化 | — |
 | v3.50.26 | #351 | 2026-12-12 | 活动开关严格跟随目录往期状态并补齐牧歌以薯换福匹配 | — |
@@ -324,6 +325,65 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-12 · v3.52.0（#355） · 重新设计川蜀纪行活动页：战令改单轨奖励、奖励图标接素材、新增季情概览与筛选
+
+川蜀纪行活动页此前只有标题、剩余时间和一个按钮，正文把同一个奖励数组渲染成「免费 / 进阶」两条 lane，内容完全重复，110 张官方素材一张没用上。本轮重排整页结构，并把展示缺陷一次修掉。
+
+#### 一、协议勘误：战令只有单轨奖励
+
+- `GrowthFundTierView` 只有一个 `repeated corepb.Item reward = 3`，**协议里不存在「免费 / 进阶」两条奖励轨**。
+- 旧 `ChuanshuPassTab.vue` 把 `tier.rewards` 分别渲染成 `.lane--free` 与 `.lane--paid`，两处 `v-for` 遍历同一集合，界面上每档奖励都出现两遍，第二份还带「未解锁」遮罩。
+- 改为单轨：一档一条奖励行，`unlocked` 降级为页头解锁状态提示，不再复制奖励内容。
+
+#### 二、战令面板重排（`ChuanshuPassTab.vue`）
+
+- 顶部概览卡：纪行积分大数 + 已达成档位进度条 + 距下一档还差多少积分 + 一键领取按钮；底图用 `img_petTravelRecord_topBg` 官方场景图，靠 `linear-gradient` 遮罩压暗左侧留白，深色模式单独一套遮罩。
+- 统计条：可领取 / 已领取 / 未达成三个计数胶囊，右侧「全部 / 可领取 / 已领取」筛选，筛选项实时带数量。
+- 档位卡：档号徽标 + 积分门槛 + 状态文字 + 状态点；奖励行改为 `ul/li` 结构，图标 + 名称 + 数量三列对齐，未领取档位底部加档内进度细条（`current / target`）。
+- 三态配色分离：可领取走暖橙（`#c96a35`）描边 + 淡底，已领取走灰化去阴影，未达成保持中性。
+- 空态分情况：无数据 / 无可领取 / 无已领取各有独立文案，不再统一显示「暂无可领取」。
+
+#### 三、奖励图标接真实素材（`assets.ts`）
+
+- 服务端 `itemDto.image` 指向 `/game-config/seed_images_named/seed_images/<id>.png`，但这批战令道具（1001 金币 / 1004 钻石 / 1005 金豆豆 / 1010 卡牌碎片）不在种子贴图目录里，直接用必然裂图——旧实现因此退回首字占位。
+- 新增 `travelItemIcon(id, image)`：1001 / 1004 / 1005 映射到 `game-config/resource-icons` 的官方大图（与个人资源条、仪表盘同一套），1010 映射到川蜀素材 `icon_petTravel_cardChip`，其余沿用服务端路径。
+- 图标保留 `@error` 回落：加载失败才退成首字文字牌，不留裂图。
+
+#### 四、活动页重排（`ChuanShuActivityPage.vue`）
+
+- 页头改为横幅：`img_petTravelRecord_topBg` 右侧铺开、左侧压暗，标题取 `pass.title` 回退「川蜀纪行」，副标题说明档位总数；右侧剩余时间胶囊 + 刷新按钮。
+- 页头徽标行：可领取数 / 已领取数 / 「距 N 档还差 X 积分」三枚，与面板概览共用同一份派生数据。
+- 新增「本季纪行」季情概览：已发现城市、明信片收录、文创藏品、游历等级四格，各带进度细条，数据来自旅行活动快照；没有活动数据时整块不渲染，不留空壳。
+- 正文改为自身滚动容器（`overflow-y: auto` + `min-height: 0` + 子项 `flex: none`），修复活动详情态外层 `overflow: hidden` 导致内容被裁、滑不动的问题。
+- 底部补一行说明：纪行积分由宠物旅行与游历结算累积，出发与领取在「宠物 → 宠物旅行」里操作。
+
+#### 五、派生数据统一（新增 `pass-summary.ts`）
+
+- `summarizePass(pass)` 一次算出 total / reached / ready / claimed / reachedPct / progress / nextTier / nextGap / unlocked / costs / claimableIds。
+- `passTarget` / `passRatio` / `passStateLabel` 抽成纯函数，面板与页面共用同一口径，避免两处各算一遍再对不上。
+- 门槛判定沿用 `conditions` 里第一条 `target > 0` 的条件（`1000 × (tier_id - 1)`），无门槛档位显示「无门槛」。
+
+#### 六、验证
+
+```
+web npx vue-tsc -b                 → 干净
+web npx eslint src tests           → 0 error / 0 warning
+node --test web/tests/*.test.mjs   → 489 pass / 0 fail（基线 482 + 新增 7）
+vite build --outDir dist-verify    → ✓ built in 39.75s
+产物同步                            → 911 个文件，清理 44 个过期哈希
+```
+
+- 新增 `web/tests/chuanshu-pass-layout.test.mjs`（7 条）：锁住单轨奖励（`tier.rewards` 只允许渲染一次、禁止 `lane--free/lane--paid`）、派生函数复用、图标映射、素材底图注入、正文滚动归属、季情空态隐藏、活动页不重复渲染档位。
+- 产物内容级核对：`lane--free` / `lane--paid` / `lane__tag` 在 `ActivityCenter` 产物中已为 0，`tier__loot` / `tier__icon` / `tier__meter` / `bar__filter` / `season__tile` 全部存在。
+- 3007 实测 HTTP：入口 `assets/index-CldQBErv.js` 与 `index.html` 引用一致；`img_petTravelRecord_topBg.png`（602,302 字节）、`resource-icons/gold.png`、`diamond.png`、`gold-bean.png`、`icon_petTravel_cardChip.png` 全部 200。
+- 覆盖层素材同步前后不变：`game-config/plant_images` 285 个目录 / 1744 张 PNG，`activity-assets/chuanshu` 110 张 PNG。
+
+#### 七、运行状态
+
+- 3007 继续以 `FARM_AUTO_START_ACCOUNTS=0` 运行（PID 37008），未启动或操作账号，未触碰 3017。
+- 真实浏览器视觉与滚动验收因浏览器控制接口不可用仍未执行，本轮以产物内容核对与 HTTP 验收代替。
+
 
 ### 2026-12-12 · v3.51.1（#353） · 同步上游 li/main：宠物旅行选狗与结算重做、扫码 guid 激活链路、面板只读接口免排队
 
