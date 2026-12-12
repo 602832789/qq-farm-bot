@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 52,
-  "patch": 1,
-  "build": 356,
-  "version": "3.52.1",
-  "updatedAt": "2026-12-12T12:13:19.106Z",
+  "patch": 2,
+  "build": 357,
+  "version": "3.52.2",
+  "updatedAt": "2026-12-12T12:14:06.577Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.52.2",
+      "build": 357,
+      "date": "2026-12-12",
+      "summary": "川蜀纪行页切账号沿用旧季情数据修正并补回 v3.52.1 记录",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.52.1",
       "build": 356,
