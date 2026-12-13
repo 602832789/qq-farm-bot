@@ -9,8 +9,7 @@ const read = file => readFileSync(new URL(file, repo), 'utf8')
 const defaults = read('core/src/models/store/shared-state.ts')
 const config = read('core/src/types/config.ts')
 const settingTypes = read('web/src/stores/setting.ts')
-// AccountFeatureSettings 已删除，开关入口统一迁到 AutomationSettingsForm.vue。
-const modules = read('web/src/components/settings/AutomationSettingsForm.vue')
+const modules = read('web/src/components/settings/AccountFeatureSettings.vue')
 const panel = read('web/src/components/IllustratedPanel.vue')
 const switches = read('web/src/components/illustrated/IllustratedAutomationSwitches.vue')
 const service = read('core/src/services/illustrated-auto.ts')
@@ -26,25 +25,31 @@ test('三个图鉴开关进入配置白名单与类型定义', () => {
   assert.match(defaults, /illustrated_auto_buy_missing_seeds: false,/, '自动购买默认关闭，避免误花金币')
 })
 
-test('设置表单提供四个图鉴开关与两条链路的说明', () => {
-  assert.match(modules, /收藏图鉴|图鉴/)
+test('功能模块「日常与活动」提供四个开关与两条链路的说明', () => {
+  assert.match(modules, /收藏图鉴/)
+  assert.match(modules, /每天检查一次/)
   // 总开关：illustrated-automation.ts 只认 farm_illustrated，默认 true、每 5 分钟巡检一次。
-  assert.match(modules, /v-model="settings\.automation\.farm_illustrated" label="自动领取图鉴奖励"/)
-  assert.match(modules, /v-model="settings\.automation\.illustrated_auto_claim_rewards" label="每日自动领取图鉴奖励"/)
-  assert.match(modules, /v-model="settings\.automation\.illustrated_auto_buy_missing_seeds" label="自动购买未点亮种子"/)
-  assert.match(modules, /v-model="settings\.automation\.illustrated_buy_skip_bag" label="一键购买跳过背包已有"/)
+  // 它此前只挂在死代码 AutomationSettingsForm.vue，用户关不掉 —— 这里必须钉死它有真入口。
+  assert.match(modules, /v-model="automation\.automation\.farm_illustrated" label="自动领取图鉴奖励（每 5 分钟巡检）"/)
+  assert.match(modules, /v-model="automation\.automation\.illustrated_auto_claim_rewards" label="每日自动领取图鉴奖励"/)
+  assert.match(modules, /v-model="automation\.automation\.illustrated_auto_buy_missing_seeds" label="自动购买未点亮种子"/)
+  assert.match(modules, /v-model="automation\.automation\.illustrated_buy_skip_bag" label="一键购买跳过背包已有"/)
   // 两条链路必须分开呈现：高频巡检（farm_illustrated）≠ 每日一次性任务（illustrated_*）。
   assert.match(modules, /两条链路互不替代/)
 })
 
-test('图鉴开关挂在真渲染的设置表单里', () => {
+test('图鉴总开关只挂在真渲染的组件里，不再依赖死代码 AutomationSettingsForm', () => {
   const settings = read('web/src/views/Settings.vue')
   const ranchStrategy = read('web/src/views/RanchStrategy.vue')
-  // Settings.vue 引用 AutomationSettingsForm（上游架构：设置页自动化表单唯一入口）。
-  assert.match(settings, /AutomationSettingsForm/, 'Settings.vue 引用真渲染组件')
-  // RanchStrategy 调用时传 in-ranch；表单里 farm 区开关在 !inRanch 分支正常渲染。
+  // Settings.vue 必须引用 AccountFeatureSettings，且不引用 AutomationSettingsForm
+  assert.match(settings, /AccountFeatureSettings/, 'Settings.vue 引用真渲染组件')
+  assert.doesNotMatch(settings, /AutomationSettingsForm/, 'AutomationSettingsForm 已不被 Settings.vue 引用')
+  // 唯一调用方恒传 in-ranch ⇒ 组件内 v-if="!inRanch" 分区恒假，挂那里的开关永远不显示
   assert.match(ranchStrategy, /in-ranch/, 'RanchStrategy 调用时传 in-ranch')
-  assert.match(modules, /farm_illustrated/, '真渲染组件必须有图鉴总开关入口')
+  // farm_illustrated 不能只出现在死代码组件里充当唯一入口
+  const deadCode = read('web/src/components/settings/AutomationSettingsForm.vue')
+  assert.match(deadCode, /farm_illustrated/, '死代码组件里仍保留该字段（不影响，但要能识别）')
+  assert.match(modules, /farm_illustrated/, '真渲染组件必须有自己的入口')
 })
 
 test('奖励详情弹窗内也能直接切换开关，且改完立即保存', () => {

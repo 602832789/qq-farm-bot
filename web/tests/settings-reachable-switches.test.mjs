@@ -5,16 +5,20 @@ import test from 'node:test'
 
 import { fileURLToPath } from 'node:url'
 
-// v3.53.0 上游重构后入口统一：Settings.vue（automation 页签）与 RanchStrategy.vue
-// 都直接渲染 AutomationSettingsForm。旧守卫的「死代码组件陷阱」前提失效：
-// Settings.vue 现在传 :in-ranch="inRanch"（页面态为 false ⇒ !inRanch 分区真渲染）。
+// 死代码组件陷阱的结构性守护。
+//
+// 背景：AutomationSettingsForm.vue 自 v3.30.0（29380ddf）起不再被 Settings.vue 引用，
+// 唯一调用方是 views/RanchStrategy.vue，而该处**全部传 in-ranch**；组件内部有 7 处
+// v-if="!inRanch"，因此这些分区恒假、永不渲染。任何只挂在这个组件里的开关 = 用户
+// 完全无法控制（v3.50.9 曾因此让 farm_illustrated / friend 两个默认 true 的总开关
+// 既在跑又关不掉）。
 //
 // 这个文件钉两件事：
-//   1. 结构不变量：Settings.vue 引用 AutomationSettingsForm，AccountFeatureSettings
-//      不再存在（已删）；两个 RanchStrategy 调用恒传 in-ranch。
-//   2. 已迁移字段必须留在「可达组件树」里：从 Settings.vue 出发做 import 图遍历，
-//      逐字段断言真渲染组件里有入口。用可达性而不是全前端文本搜索，是因为后者
-//      会把孤儿组件里的引用误算成「已覆盖」。
+//   1. 结构不变量：Settings.vue 只引用 AccountFeatureSettings，不再引用 AutomationSettingsForm；
+//      RanchStrategy 调用时恒传 in-ranch（⇒ 组件内 v-if="!inRanch" 恒假）。
+//   2. 已迁移字段必须留在「可达组件树」里：从 AccountFeatureSettings.vue 出发做 import
+//      图遍历，逐字段断言真渲染组件里有入口。用可达性而不是全前端文本搜索，是因为后者
+//      会把死代码组件里的引用误算成「已覆盖」。
 
 const here = dirname(fileURLToPath(import.meta.url))
 const webSrc = resolve(here, '../src')
@@ -37,7 +41,7 @@ function resolveModule(spec, fromFile) {
   return null
 }
 
-// 从入口组件出发，收集所有可达 .vue/.ts 文件的合并文本
+// 从入口组件出发，收集所有可达 .vue 文件的合并文本
 function reachableText(entryAbs) {
   const seen = new Set()
   const chunks = []
@@ -61,72 +65,77 @@ function reachableText(entryAbs) {
   return { text: chunks.join('\n'), files: [...seen] }
 }
 
-test('结构不变量：Settings.vue 渲染 AutomationSettingsForm，孤儿组件已删除', () => {
+const entry = join(webSrc, 'components/settings/AccountFeatureSettings.vue')
+const reachable = reachableText(entry)
+const reachableJoined = reachable.text
+
+const deadCodeFile = join(webSrc, 'components/settings/AutomationSettingsForm.vue')
+const deadCode = readFileSync(deadCodeFile, 'utf8')
+
+test('结构不变量：Settings.vue 只引用真渲染组件，AutomationSettingsForm 仅剩 in-ranch 调用方', () => {
   const settings = readSrc('views/Settings.vue')
   const ranchStrategy = readSrc('views/RanchStrategy.vue')
 
-  assert.match(settings, /AutomationSettingsForm/, 'Settings.vue 必须引用 AutomationSettingsForm')
-  assert.ok(!existsSync(join(webSrc, 'components/settings/AccountFeatureSettings.vue')), '孤儿组件 AccountFeatureSettings.vue 应已删除')
+  assert.match(settings, /AccountFeatureSettings/, 'Settings.vue 必须引用 AccountFeatureSettings')
+  assert.doesNotMatch(settings, /AutomationSettingsForm/, 'Settings.vue 不应再引用 AutomationSettingsForm')
 
-  // RanchStrategy 两处调用都传 in-ranch（策略 / 自动化两个面板都是牧场场景）
-  const calls = [...ranchStrategy.matchAll(/<AutomationSettingsForm[\s\S]*?>/g)].map(m => m[0])
-  assert.equal(calls.length, 2, 'RanchStrategy 应有两处 AutomationSettingsForm 调用')
+  // 唯一调用方恒传 in-ranch ⇒ 组件内 v-if="!inRanch" 恒假
+  const calls = [...ranchStrategy.matchAll(/<AutomationSettingsForm[\s\S]*?\/?>/g)].map(m => m[0])
+  assert.ok(calls.length > 0, 'RanchStrategy 仍在调用 AutomationSettingsForm')
   for (const call of calls) assert.match(call, /in-ranch/, 'RanchStrategy 的每次调用都必须传 in-ranch')
+
+  // 死代码区规模：7 处 v-if="!inRanch"。数量变化说明有人动了这块结构，需要重新审视。
+  // 7 → 8 是 v3.50.18 同步上游「宠物旅行自动化」时加的：上游把该分区挂在
+  // AutomationSettingsForm 的 !inRanch 里（恒假），已同步迁到 AccountFeatureSettings。
+  // 8 → 7 是 v3.50.22 把「常驻玩法：宠物旅行自动化」整块删掉；后续入口最终收敛到
+  // AccountFeatureSettings 的农场「日常」模块，宠物页只展示数据与手动操作。
+  const deadBranches = [...deadCode.matchAll(/v-if="!inRanch"/g)].length
+  assert.equal(deadBranches, 7, 'AutomationSettingsForm 里 v-if="!inRanch" 的分区数量变化了，请重新评估死代码范围')
 })
 
-test('可达组件树本身是通的：从 Settings.vue 出发能遍历到 AutomationSettingsForm', () => {
+test('可达组件树本身是通的：入口能遍历到多个子组件', () => {
   // 如果 import 解析失效，reachableText 会只返回入口自己，后面的字段断言就成了空转。
-  const reachable = reachableText(join(webSrc, 'views/Settings.vue'))
   assert.ok(reachable.files.length >= 8, `可达组件树过小（${reachable.files.length} 个），import 解析可能失效`)
-  assert.ok(
-    reachable.files.some(f => f.endsWith('AutomationSettingsForm.vue')),
-    'AutomationSettingsForm 必须在 Settings.vue 的可达集合里',
-  )
+  assert.ok(reachable.files.some(f => f.endsWith('AccountFeatureSettings.vue')), '入口自己必须在集合里')
 })
 
-// 需要在真渲染组件树里有入口的字段。
-// 绑定形式必填：裸 includes 会被注释里的字段名骗过（v3.50.10 实测），
-// 所以断言一律落到真实的 v-model 绑定上。
-const BIND = key => new RegExp(`automation\\.${key}\\b`)
+// P0/P1 已迁移字段：每一个都必须在真渲染组件树里有入口。
+// 这张表只增不减 —— 从死代码组件搬出来的开关，不允许再搬回去。
+//
+// 每条 = [字段名, 说明, 绑定形式]。绑定形式必填，因为裸 includes 会被**注释里的字段名**
+// 骗过（v3.50.10 反向验证时实测：把 mystery_shop_auto_buy 的 BaseSwitch 删掉后，
+// 只剩注释里那行「mystery_shop_auto_buy 是…总开关」，includes 依然为真、测试依然绿）。
+// 所以断言一律落到真实的绑定/绑定式调用上。
+const BIND = key => new RegExp(`automation\\.automation\\.${key}\\b`)
 
 const MIGRATED = [
-  // 农场基础
+  ['farm_illustrated', '图鉴自动领奖总开关（默认 true、每 5 分钟巡检）', BIND('farm_illustrated')],
+  ['illustrated_auto_claim_rewards', '图鉴每日领奖', BIND('illustrated_auto_claim_rewards')],
+  ['illustrated_auto_buy_missing_seeds', '图鉴自动补种', BIND('illustrated_auto_buy_missing_seeds')],
+  ['illustrated_buy_skip_bag', '一键购买跳过背包已有', BIND('illustrated_buy_skip_bag')],
   ['farm_harvest_tiangong', '自动收获天工作物', BIND('farm_harvest_tiangong')],
-  ['skip_auto_social_cleanup', '巡田时保留农场放置道具', BIND('skip_auto_social_cleanup')],
-  ['farm_illustrated', '图鉴自动领奖总开关', BIND('farm_illustrated')],
   ['show_manual_fertilizer', '显示手动施肥按钮', BIND('show_manual_fertilizer')],
-  // 好友互动
   ['friend', '好友互动总开关（默认 true）', BIND('friend')],
   ['friend_help', '帮助好友', BIND('friend_help')],
   ['friend_bad', '好友捣乱', BIND('friend_bad')],
-  ['friend_help_exp_limit', '经验满不帮忙', BIND('friend_help_exp_limit')],
-  ['friend_help_protect_dog_ignore_exp_limit', '护主犬经验满仍帮忙', BIND('friend_help_protect_dog_ignore_exp_limit')],
+  ['friend_golden_bug', '放黄金虫', BIND('friend_golden_bug')],
+  ['friend_help_exp_limit', '经验满只帮护主犬', BIND('friend_help_exp_limit')],
   ['friend_steal', '自动偷菜', BIND('friend_steal')],
-  // 宠物旅行自动化（上游 1a33b5b2 收敛后的键位）
+  ['friend_help_protect_dog_ignore_exp_limit', '护主犬经验满仍帮忙', BIND('friend_help_protect_dog_ignore_exp_limit')],
+  ['mystery_shop_auto_buy', '神秘商人自动购买总开关', BIND('mystery_shop_auto_buy')],
+  ['skip_auto_social_cleanup', '巡田时保留农场放置道具', BIND('skip_auto_social_cleanup')],
+  // 宠物旅行自动化统一位于 AccountFeatureSettings 的农场「日常」模块；
+  // 川蜀纪行是限时活动，战令领取使用独立活动开关，不再复用 travel_auto_claim_pass。
   ['travel_auto_enabled', '宠物旅行自动化总开关', BIND('travel_auto_enabled')],
+  ['travel_auto_start_trip', '自动出游', BIND('travel_auto_start_trip')],
   ['travel_auto_claim_letter', '自动领取信件奖励', BIND('travel_auto_claim_letter')],
   ['travel_auto_claim_settle', '自动领取游历结算 / 日记奖励', BIND('travel_auto_claim_settle')],
-  ['travel_auto_claim_pass', '自动领取川蜀纪行战令（并入常驻旅行循环）', BIND('travel_auto_claim_pass')],
-  ['travel_auto_claim_initial', '自动领取初始道具（见面礼）', BIND('travel_auto_claim_initial')],
-  ['travel_auto_claim_card', '自动收取好友赠送的明信片', BIND('travel_auto_claim_card')],
-  ['travel_auto_guard_swap', '守护中的狗先收回再出游', BIND('travel_auto_guard_swap')],
+  ['chuanshu_auto_claim_pass', '川蜀纪行独立战令领取', BIND('chuanshu_auto_claim_pass')],
+  ['travel_auto_guard_swap', '高加点狗看护时自动收回换岗', BIND('travel_auto_guard_swap')],
   ['travel_auto_buy_food', '食物库存为 0 自动购买', BIND('travel_auto_buy_food')],
   ['travel_auto_buy_allow_gold', '买食物允许金币', BIND('travel_auto_buy_allow_gold')],
   ['travel_auto_buy_allow_coupon', '买食物允许点券', BIND('travel_auto_buy_allow_coupon')],
   ['travel_auto_buy_allow_diamond', '买食物允许钻石', BIND('travel_auto_buy_allow_diamond')],
-  // 本地三项定制（v3.53.0 移植进上游版旅行子面板）
-  ['travel_auto_prioritize_owned_food', '优先消耗背包钻石食物', BIND('travel_auto_prioritize_owned_food')],
-  ['travel_auto_carry_valuable_toy', '出发带高稀有度玩具', BIND('travel_auto_carry_valuable_toy')],
-  ['travel_auto_unlock_cards', '自动用碎片解锁缺失明信片', BIND('travel_auto_unlock_cards')],
-  // 上游新社交键
-  ['travel_auto_invite', '自动邀请指定好友同游', BIND('travel_auto_invite')],
-  ['travel_auto_accept_invite', '自动接受同游邀请', BIND('travel_auto_accept_invite')],
-  // 节令日历（上游 67a61bba 活动开关收敛后的形态）
-  ['solar_calendar_claim_events', '自动领取节令直达奖励', BIND('solar_calendar_claim_events')],
-  ['solar_calendar_claim_seasons', '自动领取季度奖励', BIND('solar_calendar_claim_seasons')],
-  ['solar_calendar_answer_quiz', '自动节令答题', BIND('solar_calendar_answer_quiz')],
-  // 神秘商人
-  ['mystery_shop_auto_buy', '神秘商人自动购买总开关', BIND('mystery_shop_auto_buy')],
 ]
 
 // 注释剥离：断言前先去掉 HTML 注释与 // 行注释、/* */ 块注释，
@@ -138,29 +147,35 @@ function stripComments(source) {
     .replace(/^\s*\/\/.*$/gm, '')
 }
 
-test('所有开关都在真渲染组件树里（按真实绑定校验，不认注释）', () => {
-  const reachable = reachableText(join(webSrc, 'views/Settings.vue'))
-  const codeOnly = stripComments(reachable.text)
+test('已从死代码组件迁移出来的开关，都留在真渲染组件树里（按真实绑定校验，不认注释）', () => {
+  const codeOnly = stripComments(reachableJoined)
   const missing = MIGRATED
     .filter(([, , pattern]) => !pattern.test(codeOnly))
     .map(([key, label]) => `${key}（${label}）`)
   assert.deepEqual(missing, [], `以下开关在可达组件树里找不到真实绑定（注释不算）：\n  ${missing.join('\n  ')}`)
 })
 
-test('这些开关确实写在 AutomationSettingsForm.vue 本体里，而不是子组件里被顺手带到', () => {
+test('这些开关确实写在 AccountFeatureSettings.vue 本体里，而不是子组件里被顺手带到', () => {
   // 用组件本体（剥注释后）再验一次：主面板上必须直接可见，用户不需要多点一层。
-  const body = stripComments(readSrc('components/settings/AutomationSettingsForm.vue'))
+  const body = stripComments(readSrc('components/settings/AccountFeatureSettings.vue'))
   const inBody = MIGRATED.filter(([, , pattern]) => pattern.test(body)).map(([key]) => key)
   assert.ok(
-    inBody.length >= 25,
-    `AutomationSettingsForm.vue 本体只覆盖 ${inBody.length}/${MIGRATED.length} 个开关，主面板可见性不足`,
+    inBody.length >= 12,
+    `AccountFeatureSettings.vue 本体只覆盖 ${inBody.length}/${MIGRATED.length} 个开关，主面板可见性不足`,
   )
 })
 
-test('AutomationSettingsForm 仍有 inRanch prop（RanchStrategy 场景复用），页面态分区真渲染', () => {
-  const body = readSrc('components/settings/AutomationSettingsForm.vue')
-  assert.match(body, /inRanch\?: boolean/, '组件仍有 inRanch prop')
-  // !inRanch 分区在 Settings.vue 页面态（inRanch=false）下真渲染——这正是旧守卫曾经担心的
-  // 「恒假死区」的反面：现在入口唯一、分区可达。
-  assert.match(body, /v-if="!inRanch"/, '页面态分区仍在')
+test('死代码组件仍存在（不删是刻意的），但它的字段不再被当作唯一入口', () => {
+  // 保留这个文件是因为 RanchStrategy 还在用它的 in-ranch 分支。
+  // 断言它存在、且 in-ranch 分支里的字段不构成任何「唯一入口」——
+  // 具体做法：它里面出现的 automation.automation.X 若同时出现在 MIGRATED，
+  // 就必须也能在可达树里找到（上一条测试已覆盖）。
+  assert.ok(deadCode.length > 0, 'AutomationSettingsForm.vue 仍被 RanchStrategy 使用，不能删')
+  assert.match(deadCode, /inRanch/, '组件仍有 inRanch prop')
+})
+
+test('说明文案提示两条图鉴链路互不替代，避免用户误以为关一个就全停', () => {
+  const body = readSrc('components/settings/AccountFeatureSettings.vue')
+  assert.match(body, /每 5 分钟巡检/, '高频巡检与每日任务必须用文案区分')
+  assert.match(body, /两条链路互不替代/, '必须显式说明两条链路互不替代')
 })

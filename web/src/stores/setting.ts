@@ -151,6 +151,9 @@ export interface AutomationConfig {
   travel_auto_enabled?: boolean
   travel_auto_claim_letter?: boolean
   travel_auto_claim_settle?: boolean
+  /** 川蜀纪行战令奖励领取：独立限时活动，只由本开关驱动。 */
+  chuanshu_auto_claim_pass?: boolean
+  /** 旧版旅行战令开关，仅为兼容历史存档保留。 */
   travel_auto_claim_pass?: boolean
   travel_auto_claim_initial?: boolean
   /** @deprecated 已合并进 travel_auto_enabled，旧配置保留字段但界面不再展示 */

@@ -14,39 +14,58 @@ function rule(source, selector) {
   return source.slice(match.index, source.indexOf('}', open) + 1)
 }
 
-// 新版设置页导航：窄屏是页首横向 pill 标签（settings-nav 横向滚动），
-// 宽屏（@container >= 1080px 且存在分区时）退化为左侧 sticky 侧栏。
-// 旧版「三列网格 + 图标盒」已被该设计有意取代，守护意图改为：
-// 窄屏标签必须横向滚动、单元格不伸缩换行，标签不被裁切。
+/** 取指定媒体查询的完整内容，用花括号配对避免被内层规则截断。 */
+function media(source, query) {
+  const start = source.indexOf(query)
+  assert.notEqual(start, -1, `媒体查询 ${query} 不存在`)
+  const open = source.indexOf('{', start)
+  let depth = 0
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '{')
+      depth++
+    else if (source[i] === '}' && --depth === 0)
+      return source.slice(open + 1, i)
+  }
+  assert.fail(`媒体查询 ${query} 未闭合`)
+}
 
-test('窄屏设置入口是横向滚动标签条，不换行不按内容挤爆布局', () => {
-  const nav = rule(settings, '.settings-nav')
-  assert.match(nav, /display:\s*flex/, '标签条用 flex 排布')
-  assert.match(nav, /overflow-x:\s*auto/, '窄屏必须横向滚动而不是换行堆叠')
-  assert.match(nav, /scrollbar-width:\s*none/, '滚动条视觉隐藏，滚动能力保留')
+// 手机端设置页顶部的入口网格：9 个入口必须是等宽三列，
+// 一旦退回「flex + 内容宽度」，每格宽度就跟标签字数走，三行立刻对不齐。
+const phone = media(settings, '@media (max-width: 767px)')
 
-  const item = rule(settings, '.settings-nav__item')
+test('手机端设置入口是等宽三列网格，不再由标签字数决定宽度', () => {
+  const nav = rule(phone, '.settings-categories')
+  assert.match(nav, /display:\s*grid/, '必须用 grid 固定列宽')
+  assert.match(nav, /grid-template-columns:\s*repeat\(\s*3\s*,\s*minmax\(\s*0\s*,\s*1fr\s*\)\s*\)/, '9 个入口 → 三行三列等宽')
+  assert.ok(!/flex-direction|flex-wrap/.test(nav), 'grid 容器上不该残留 flex 换行声明')
+
+  const item = rule(phone, '.settings-category')
   assert.match(item, /flex:\s*none/, '单元格不允许按内容伸缩')
-  assert.match(item, /white-space:\s*nowrap/, '标签不换行，配合横向滚动')
+  assert.match(item, /min-width:\s*0/, '没有 min-width:0 时长标签会把列撑开')
+  assert.ok(!/justify-content:\s*center/.test(item), '左对齐才和定宽图标配合成一条竖线')
 })
 
-test('滚动条隐藏配套 webkit 规则，Firefox 与 Chromium 行为一致', () => {
-  const scrollbar = rule(settings, '.settings-nav::-webkit-scrollbar')
-  assert.match(scrollbar, /display:\s*none/, 'webkit 内核同样隐藏滚动条')
+test('图标盒定宽，不同粗细的图标文字起点一致', () => {
+  const icon = rule(settings, '.settings-category-icon')
+  assert.match(icon, /width:\s*18px/)
+  assert.match(icon, /height:\s*18px/)
+  assert.match(icon, /justify-content:\s*center/, '图标在盒子里居中，视觉重量才均衡')
+
+  const label = rule(settings, '.settings-category-label')
+  assert.match(label, /text-overflow:\s*ellipsis/, '窄屏兜底：宁可省略号也不要撑破网格')
 })
 
-test('模板给标签套了单独的 span，标签文本与徽标分离', () => {
-  assert.match(settings, /<span class="settings-nav__label">\{\{ item\.label \}\}<\/span>/)
-  assert.match(settings, /class="settings-nav__badge"/, '徽标独立元素，可按分区条件渲染')
+test('模板给标签套了单独的 span，图标盒与文案分离', () => {
+  assert.match(settings, /class="settings-category-icon"\s+:class="tab\.icon"/)
+  assert.match(settings, /<span class="settings-category-label">\{\{ tab\.label \}\}<\/span>/)
 })
 
-test('宽屏目录退化为左侧 sticky 侧栏，当前分区用主色竖线标出', () => {
-  const block = settings.slice(settings.indexOf('@container (min-width: 1080px)'))
-  // 直接对整个 @container 块做断言：取块内从开头到版本更新注释前的内容。
-  const end = block.indexOf('/* ==================== 版本更新')
-  const containerBlock = block.slice(0, end)
-  assert.match(containerBlock, /grid-template-columns:\s*148px minmax\(0, 1fr\)/, '侧栏定宽 148px')
-  assert.match(containerBlock, /position:\s*sticky/, '目录贴顶跟随滚动')
-  assert.match(containerBlock, /border-left-color:\s*var\(--ui-primary\)/, '当前分区左侧主色竖线')
-  assert.ok(containerBlock.includes('settings-nav__item'), '断言对象包含导航条目样式')
+test('320px 窄屏收内边距与图标，五个字的标签不被裁成省略号', () => {
+  const narrow = media(settings, '@media (max-width: 359px)')
+  const item = rule(narrow, '.settings-category')
+  assert.match(item, /padding:\s*8px 4px/, '列宽只有 92px 时必须把横向内边距让出来')
+  assert.match(item, /font-size:\s*12px/)
+
+  const icon = rule(narrow, '.settings-category-icon')
+  assert.match(icon, /flex-basis:\s*16px/, '图标跟着缩，否则文字区拿不到 60px')
 })

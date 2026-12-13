@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.53.1 | #360 | 2026-12-14 | 恢复旧版设置页九页签结构，补回上游同步丢失的川蜀战令接线 | — |
 | v3.53.0 | #359 | 2026-12-14 | 同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路 | — |
 | v3.52.3 | #358 | 2026-12-12 | 修复首屏日志被实时订阅清空与账号未就绪时数据不加载 | — |
 | v3.52.2 | #357 | 2026-12-12 | 川蜀纪行页切账号沿用旧季情数据修正并补回 v3.52.1 记录 | — |
@@ -329,6 +330,103 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-14 · v3.53.1（#360） · 恢复旧版设置页九页签结构，补回上游同步丢失的川蜀战令接线
+
+v3.53.0 同步上游时把设置页整体换成了上游新结构（4 个页签 + 分区折叠），与本地长期使用的 9 页签形态差异过大，且旧 `localStorage` 缓存值会让整页渲染空白。本次按 `68b0f09f`（v3.52.3）回退设置页与账号功能面板，同时补回上游同步过程中被 `travel_auto_claim_pass` 顶替掉的 `chuanshu_auto_claim_pass` 全链路（前端类型 / 默认值 / 后端调度）。web 全量 494 绿、vue-tsc 0、eslint 0-0；后端 1451 绿。
+
+#### 一、现象与根因
+
+用户反馈「设置页的东西怎么都没了」，实际是两条问题叠加：
+
+1. **页签被收敛**：上游把 `account` / `friend-apply` / `farm-config` / `ranch-config` / `activity-config` / `notification` / `system-settings` / `system` / `system-update` 九个页签合并成四个，原本平铺的农场、牧场、活动、通知分区被折叠进「农场设置」「通知」两个入口，用户找不到原来的开关位置。
+2. **整页空白**：`useStorage` 里存着旧页签名（`farm-config` / `ranch-config` / `notification`），新版校验函数遇到非法值返回 `null`，但赋值语句仍然执行 —— `activeTab` 拿到非法值，模板里所有 `v-else-if` 全部落空，页面只剩顶部导航条。
+
+第 2 条是真正的功能性缺陷：只要浏览器缓存过旧页签名，新版设置页就永久空白，且没有任何提示。
+
+#### 二、恢复范围
+
+| 文件 | 处置 |
+| --- | --- |
+| `web/src/views/Settings.vue` | 从 `68b0f09f` 整份恢复（1500 行），9 页签结构回来 |
+| `web/src/components/settings/AccountFeatureSettings.vue` | 从 `68b0f09f` 整份恢复（1279 行），模块卡片体系回来 |
+| `web/src/components/settings/AutomationSettingsForm.vue` | 保留上游新版，只清掉本次误加的重复块（见第四节） |
+
+恢复后的页签归一化逻辑（**空白页根因防护，必须保留**）：
+
+```ts
+const LEGACY_TAB_ALIAS: Record<string, SettingsTab> = {
+  'strategy': 'farm-config',
+  'automation': 'farm-config',
+  'default-plan': 'farm-config',
+  'account-config': 'farm-config',
+  'user': 'notification',
+  'capture': 'system',
+}
+function normalizeTab(value: string): SettingsTab | null {
+  if (LEGACY_TAB_ALIAS[value])
+    return LEGACY_TAB_ALIAS[value]
+  return settingsTabKeys.includes(value as SettingsTab) ? value as SettingsTab : null
+}
+const initialTab = normalizeTab(queryTab) || normalizeTab(storedTab) || 'account'
+```
+
+三级兜底：地址栏 `?tab=` → `localStorage` 缓存 → 固定 `account`。任何非法值都折到有效页签，不会再出现空 `activeTab`。
+
+`Settings.vue` 恢复后同步接回 QQ 推送面板（v3.53.0 新增能力，插在 `SmtpSettings` 之后，与邮件/钉钉等渠道并列）：
+
+```vue
+<!-- QQ 机器人推送：与邮件/钉钉等渠道并列，独立开关、独立绑定。 -->
+<QQBotPushSettings class="mt-4" />
+```
+
+#### 三、`chuanshu_auto_claim_pass` 全链路补回
+
+上游 `67a61bba` 下线以薯换福时，把川蜀纪行的独立战令开关一并顶替成 `travel_auto_claim_pass`，导致前端开关写了但后端不认，调度器也不注册。`worker.ts` 的三处调用方（920 / 1016 / 1167 行）一直都在，被调函数却被删了 —— 运行时会直接 `undefined is not a function`。逐处补回：
+
+| 层 | 文件 | 补回内容 |
+| --- | --- | --- |
+| 默认值 | `core/src/models/store/shared-state.ts` | `chuanshu_auto_claim_pass: true` |
+| 后端类型 | `core/src/types/config.ts` | `chuanshu_auto_claim_pass: boolean` + 旧键注释 |
+| 前端类型 | `web/src/stores/setting.ts` | `chuanshu_auto_claim_pass?: boolean` |
+| 调度 | `core/src/services/travel-auto.ts` | `CHUANSHU_ACTIVITY_IDS` + 4 个函数 |
+| 渲染 | `web/src/components/settings/AccountFeatureSettings.vue` | `<BaseSwitch v-model="automation.automation.chuanshu_auto_claim_pass" />` |
+
+`travel-auto.ts` 恢复的 4 个函数：
+
+- `isChuanshuAutomationEnabled(automation)`：读 `chuanshu_auto_claim_pass`，与常驻旅行的 `travel_auto_*` 完全解耦。
+- `runChuanshuPassAutomation(automation, deps)`：`claimable` 为空直接 `skipped: 'no-claimable'`，非空才 `claimTravelPass()`。
+- `runChuanshuTick(isReady)`：账号就绪判定 + 单次领取。
+- `startChuanshuAutomationTimer(scheduler, isReady)`：注册独立调度器，`key: 'chuanshu'`、`kind: 'dedicated'`、`activityIds: ['2026122500', '2026122501']`。
+
+分工边界（不可再混）：常驻宠物旅行的 `travel_auto_*` 归「农场设置 → 日常」，进日常摘要与总开关；川蜀纪行是限时活动，只由 `chuanshu_auto_claim_pass` 驱动，`travel_auto_claim_pass` 仅为历史存档兼容保留、不再驱动任何领取。
+
+#### 四、重复死代码清理
+
+上一轮为适配上游新结构，把「稀有商店」分区重复加进了 `AutomationSettingsForm.vue` 的死代码区 —— 而 `AccountFeatureSettings.vue` 985-1003 行本来就有完整实现（四货币开关 + 执行时间）。删除 62 行重复块与随之 unused 的 `rareExecuteTimeOptions` computed。
+
+`AutomationSettingsForm.vue` 的 `v-if="!inRanch"` 死代码区回到 **7 个分区**（`auto-farm` / `auto-fertilizer` / `auto-friend` / `auto-solar` / `auto-travel` / `auto-close-friend` / `auto-mystery`）。该文件唯一调用方 `RanchStrategy.vue` 恒传 `in-ranch`，这 7 个分区恒假，数量由守护测试锁定，变化即报警。
+
+#### 五、重命名适配
+
+上游把 `createDefaultOfflineReminder` 重命名为 `normalizeOfflineConfig`（无参调用等价于返回默认值）。恢复旧版 `Settings.vue` 后 import 与两处调用点同步改名，`vite build` 不再报 `"createDefaultOfflineReminder" is not exported`。
+
+#### 六、守护测试恢复（16 个文件）
+
+恢复旧结构后，上一轮为适配新结构而改写的断言全部失效，批量按 `68b0f09f` 恢复：
+
+`ended-activity-switches`、`fertilizer-switch-spacing`、`first-paint-and-modals`、`illustrated-auto`、`milk-tea-switches`、`mystery-shop-history`、`mystery-shop-notify`、`ranch-automation-config`、`request-guard`、`settings-cleanup`、`settings-integrity`、`settings-nav-mobile`、`settings-reachable-switches`、`system-update-ui`、`version`、`yishu-activity-panel`。
+
+其中 `settings-nav-mobile` 恢复为「三列网格 + 图标盒」形态断言，`settings-reachable-switches` 恢复为按 `AccountFeatureSettings` 定位开关，`system-update-ui` 恢复为独立 `system-update` 页签断言。
+
+#### 七、验证
+
+- web：`node --test tests/*.test.mjs` **494 通过 / 0 失败**（恢复旧版测试后从 489 升至 494）；`npx vue-tsc --noEmit` EXIT=0；`npx eslint src tests` **0 error / 0 warning**。
+- core：`npm run build`（`tsc` + `tsc -p tsconfig.client.json`）EXIT=0；`node --test tests/*.test.js` **1451 通过 / 0 失败**。
+- 构建：`vite build --outDir dist-verify` 57.48s → 非破坏式合并进 `dist`（`cp -r` 覆盖+新增，再用脚本精确删除 13 个旧哈希文件）；`dist/assets` **102 : 102**，除热同步覆盖层 `plant_images` 外 **1019 个文件 0 差异**。
+- 素材闸门：植物 285 目录 / 1744 PNG、川蜀 110 张、全 dist 2596 PNG 同步前后完全不变。
+- 3007 冒烟：`buildId = 3.53.0-359-1797183941096`、入口 `index-BiJxR6Jt.js` 200、`/api/accounts` 200、`/api/settings` 返回全部开关（`chuanshu_auto_claim_pass: true`、`share_reward_share: true`、`yishu_auto_sell: true`、`task_after_farm: true`、`star_solar_claim: true`、`pet_feed_dog_food: true`）。
+- 真实浏览器视觉验收未执行（浏览器控制接口不可用），以产物核对与 HTTP 验收代替。
 
 ### 2026-12-13 · v3.53.0（#359） · 同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路
 

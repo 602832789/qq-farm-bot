@@ -5,6 +5,7 @@ import test from 'node:test'
 
 const read = file => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
 const panel = read('components/settings/YishuHuanfuActivityPanel.vue')
+const featureSettings = read('components/settings/AccountFeatureSettings.vue')
 const automationForm = read('components/settings/AutomationSettingsForm.vue')
 
 // 面板必须覆盖的键：少一个用户就没法在界面上改，后端默认值会永远生效。
@@ -33,20 +34,13 @@ const REMOVED_KEYS = [
   'yishu_scan_interval_hours',
 ]
 
-test('对齐上游后，自动化设置页除挂载点外不得再出现以薯换福开关', () => {
-  // 自动化表单里 yishu_* 只能出现在：面板挂载分区（id="auto-yishu"）与目录可见性判定里。
-  const mountStart = automationForm.indexOf('id="auto-yishu"')
-  assert.ok(mountStart > 0, '自动化设置页缺少以薯换福挂载分区')
-  const mountEnd = automationForm.indexOf('</SettingsSection>', mountStart)
-  const mount = automationForm.slice(mountStart, mountEnd)
-  assert.ok(mount.includes('<YishuHuanfuActivityPanel'), '以薯换福分区未挂面板')
+test('对齐上游后，自动化设置页同样不得再出现以薯换福开关', () => {
+  assert.doesNotMatch(automationForm, /yishu_/, '自动化设置页不应再出现以薯换福开关，避免同一份配置两处编辑')
 
-  // 挂载分区之外不应出现 yishu_ 键（可见性判定 yishuEnded 除外）。
-  const outside = automationForm.slice(0, mountStart) + automationForm.slice(mountEnd)
-  const violating = [...outside.matchAll(/yishu_\w+/g)]
-    .map(match => match[0])
-    .filter(key => !['yishuEnded'].includes(key))
-  assert.deepEqual(violating, [], `挂载分区外出现以薯换福开关：${[...new Set(violating)].join(', ')}`)
+  const eventsStart = featureSettings.indexOf(`<div v-else-if="activeModule === 'events'"`)
+  assert.ok(eventsStart > 0, '活动模块分支不存在')
+  const events = featureSettings.slice(eventsStart)
+  assert.ok(events.includes('<YishuHuanfuActivityPanel'), '活动面板缺少以薯换福卡片')
 })
 
 test('活动卡片里的以薯换福面板覆盖全部配置键', () => {
@@ -59,11 +53,13 @@ test('对齐上游后，已删除的开关不得再出现在面板里', () => {
     assert.ok(!panel.includes(key), `以薯换福面板不应再出现 ${key}（已按对齐上游删除）`)
 })
 
-test('目录可见性判定含以薯换福，结束自动隐藏分区', () => {
-  assert.match(automationForm, /const yishuEnded = computed\(/, 'yishuEnded 判定存在')
-  assert.match(automationForm, /'yishuhuanfu'/, '按目录玩法键判定')
-  assert.match(automationForm, /unknownIsEnded: true/, '目录匹配不到按已结束处理')
-  assert.match(automationForm, /v-if="!inRanch && !yishuEnded"/, '分区随判定隐藏')
+test('总开关计入活动项统计，模块状态与卡片标签保持一致', () => {
+  const keysStart = featureSettings.indexOf('const activityKeys = computed')
+  assert.ok(keysStart > 0)
+  const keysBlock = featureSettings.slice(keysStart, featureSettings.indexOf('function activityKeyVisible'))
+  for (const key of ['yishu_claim_seed', 'yishu_share', 'yishu_claim_commission', 'yishu_auto_sell'])
+    assert.ok(keysBlock.includes(key), `activityKeys 缺少 ${key}，子开关开了模块仍显示未开启`)
+  assert.ok(featureSettings.includes(`.some(key => automation.value.automation[key] === true) && '以薯换福'`), '活动卡片摘要缺少以薯换福标签')
 })
 
 test('面板自带开关行样式（父组件是 scoped，样式不会穿透）', () => {

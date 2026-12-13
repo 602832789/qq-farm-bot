@@ -243,6 +243,8 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_enabled: true,
         travel_auto_claim_letter: true,
         travel_auto_claim_settle: true,
+        // 川蜀纪行战令：独立限时活动，与常驻宠物旅行分开（旧 travel_auto_claim_pass 仅为存档兼容）
+        chuanshu_auto_claim_pass: true,
         travel_auto_claim_pass: true,
         // 出行初始道具（见面礼）：幂等领取，默认开
         travel_auto_claim_initial: true,

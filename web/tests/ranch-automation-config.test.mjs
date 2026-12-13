@@ -11,7 +11,7 @@ const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8'
 const configSource = read('../../core/src/config/ranch-automation.ts')
 const serviceSource = read('../../core/src/services/ranch/automation.ts') + read('../../core/src/config/ranch-automation.ts')
 const webSource = read('../src/utils/ranch.ts')
-const settingsSource = read('../src/components/settings/AutomationSettingsForm.vue')
+const settingsSource = read('../src/components/settings/AccountFeatureSettings.vue')
 
 function parseDefaults(source) {
   const block = source.match(/RANCH_AUTOMATION_DEFAULTS\s*=\s*\{([\s\S]*?)\n\}/)?.[1]
@@ -60,12 +60,10 @@ test('牧场开关清单与后端、前端两份默认值逐 key、逐值一致'
 test('牧场按分组拆卡：每张卡只动自己那批开关', () => {
   const defaultOn = Object.keys(backendDefaults).filter(key => backendDefaults[key] === true)
   assert.deepEqual(defaultOn.sort(), ['ranch_share', 'ranch_task'])
-  // 新表单用 ranchSwitches（本组开关）+ ranchFriendSwitches（好友组）两份常量分组渲染，
-  // v-for 直接绑定 settings.automation[key]，单卡只写自己的开关。
-  assert.match(settingsSource, /const ranchSwitches = \[/)
-  assert.match(settingsSource, /const ranchFriendSwitches = \[/)
-  assert.match(settingsSource, /v-for="\[key, label, stageKey\] in ranchSwitches"/)
-  assert.match(settingsSource, /v-model="settings\.automation\[key\]"/)
+  // 分组卡：开启只影响本组开关，关闭同样只清本组，不会波及其它模块。
+  assert.match(settingsSource, /const RANCH_MODULE_SWITCHES: Record<string, string\[\]>/)
+  assert.match(settingsSource, /for \(const switchKey of RANCH_MODULE_SWITCHES\[key\]!\)/)
+  assert.match(settingsSource, /automation\.value\.automation\[switchKey\] = enabled/)
 })
 
 test('分组覆盖全部开关且不重复，好友组与后端 FRIEND_CONTROLS 同一批开关', () => {
@@ -109,12 +107,12 @@ test('窝与棚的指定动物按后端 kind 判定', () => {
 })
 
 test('设置页与开关清单来自同一份常量，避免新增开关漏挂卡片', () => {
-  assert.match(settingsSource, /ranchSwitches/)
-  assert.match(settingsSource, /ranchFriendSwitches/)
-  assert.match(settingsSource, /v-model="settings\.automation\[key\]"/)
-  // 两个常量数组必须把全部开关都挂上，缺一个就说明新开关没进设置页。
-  const script = settingsSource.slice(0, settingsSource.indexOf('</script>'))
-  const covered = [...script.matchAll(/\['(ranch_[a-z_]+)'/g)].map(match => match[1])
+  assert.match(settingsSource, /RANCH_AUTOMATION_SWITCHES/)
+  assert.match(settingsSource, /RANCH_MODULE_SWITCHES/)
+  assert.match(settingsSource, /activeModule\.startsWith\('ranch_'\)/)
+  // 六个分组必须把全部开关都挂上，缺一个就说明新开关没进任何卡片。
+  const groups = settingsSource.match(/const RANCH_MODULE_SWITCHES[\s\S]*?\n\}/)?.[0] || ''
+  const covered = [...groups.matchAll(/'(ranch_[a-z_]+)'/g)].map(match => match[1])
   const missing = webSwitches.map(item => item.key).filter(key => !covered.includes(key))
   assert.deepEqual(missing, [], `这些开关没有挂进任何牧场卡片：${missing.join(', ')}`)
 })

@@ -3,27 +3,25 @@ import { readFileSync } from 'node:fs'
 
 import test from 'node:test'
 
-const featureSettings = readFileSync(new URL('../src/components/settings/AutomationSettingsForm.vue', import.meta.url), 'utf8')
+const featureSettings = readFileSync(new URL('../src/components/settings/AccountFeatureSettings.vue', import.meta.url), 'utf8')
 const milkPanel = readFileSync(new URL('../src/components/activity/MilkTeaActivityPanel.vue', import.meta.url), 'utf8')
 const teaCss = readFileSync(new URL('../src/styles/milk-tea-workbench.css', import.meta.url), 'utf8')
 
 test('功能模块「快乐不独享」去除旁边写死的活动日期', () => {
-  // 锚点用模板分区 id（script 常量数组在模板之前，不能用 share_reward_share 直接定位）。
-  const sectionStart = featureSettings.indexOf('id="auto-share-reward"')
-  const sectionEnd = featureSettings.indexOf('</SettingsSection>', sectionStart)
-  const section = sectionStart >= 0 && sectionEnd > sectionStart
-    ? featureSettings.slice(sectionStart, sectionEnd + '</SettingsSection>'.length)
+  const shareSwitchAt = featureSettings.indexOf('v-model="automation.automation.share_reward_share"')
+  const sectionStart = featureSettings.lastIndexOf('<section', shareSwitchAt)
+  const sectionEnd = featureSettings.indexOf('</section>', shareSwitchAt)
+  const section = shareSwitchAt >= 0 && sectionStart >= 0 && sectionEnd > shareSwitchAt
+    ? featureSettings.slice(sectionStart, sectionEnd + '</section>'.length)
     : ''
   assert.ok(section, '快乐不独享区块应存在')
   assert.match(section, /快乐不独享/, '标题保留')
   assert.match(section, /自动分享领取首次分享快乐值/, '说明文案保留')
   assert.doesNotMatch(section, /2026-09-24|2026-10-12/, '固定日期文本已移除')
   assert.doesNotMatch(section, /rounded-full bg-orange-100/, '日期徽标已移除')
-  // 开关由 shareRewardSettings 常量经 v-for 渲染，模板里锁 v-for 绑定与常量键。
-  assert.match(featureSettings, /\['share_reward_share', '自动分享'/, '自动分享开关保留')
-  assert.match(featureSettings, /\['share_reward_daily', '自动领取每日快乐值'/, '每日快乐值开关保留')
-  assert.match(featureSettings, /\['share_reward_milestones', '自动领取档位奖励'/, '档位奖励开关保留')
-  assert.match(section, /v-for="\[key, label\] in shareRewardSettings"/, '三个开关挂进分区')
+  assert.match(section, /share_reward_share/, '自动分享开关保留')
+  assert.match(section, /share_reward_daily/, '每日快乐值开关保留')
+  assert.match(section, /share_reward_milestones/, '档位奖励开关保留')
 })
 
 test('奶茶活动页去除侧栏按钮，头部只留一个文案为「活动中心」的入口', () => {

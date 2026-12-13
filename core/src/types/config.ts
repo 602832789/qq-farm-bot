@@ -115,7 +115,9 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_enabled: boolean;
   travel_auto_claim_letter: boolean;
   travel_auto_claim_settle: boolean;
-  /** 旅行战令开关：已并入常驻宠物旅行循环（travel_auto_enabled 启停）。 */
+  /** 川蜀纪行战令奖励领取：独立限时活动，只由本开关驱动。 */
+  chuanshu_auto_claim_pass: boolean;
+  /** 旧版旅行战令开关，仅为兼容历史存档保留；实际领取由 chuanshu_auto_claim_pass 独立控制。 */
   travel_auto_claim_pass: boolean;
   /** 出行初始道具（见面礼）：空请求、服务端幂等，重复调用不会重复发奖。 */
   travel_auto_claim_initial: boolean;

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 53,
-  "patch": 0,
-  "build": 359,
-  "version": "3.53.0",
-  "updatedAt": "2026-12-13T16:33:34.239Z",
+  "patch": 1,
+  "build": 360,
+  "version": "3.53.1",
+  "updatedAt": "2026-12-13T17:49:55.289Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.53.1",
+      "build": 360,
+      "date": "2026-12-14",
+      "summary": "恢复旧版设置页九页签结构，补回上游同步丢失的川蜀战令接线",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.53.0",
       "build": 359,

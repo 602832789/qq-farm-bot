@@ -38,6 +38,9 @@ const CURRENCY_SWITCH: Record<string, string> = {
     '1002': 'travel_auto_buy_allow_coupon',
     '1004': 'travel_auto_buy_allow_diamond',
 };
+/** 川蜀纪行活动 ID：战令领取只在活动开放窗口内运行。 */
+const CHUANSHU_ACTIVITY_IDS = ['2026122500', '2026122501'];
+
 const CURRENCY_NAME_SWITCH: Record<string, string> = {
     '金币': 'travel_auto_buy_allow_gold',
     '点券': 'travel_auto_buy_allow_coupon',
@@ -813,10 +816,89 @@ function startTravelTimer(scheduler: any, isReady: () => boolean): void {
     }, { phaseMs: TRAVEL_CHECK_PHASE_MS });
 }
 
+function isChuanshuAutomationEnabled(automation: any = {}): boolean {
+    return automation?.chuanshu_auto_claim_pass === true;
+}
+
+/**
+ * 川蜀纪行战令独立领取：只读活动战令并在有可领档位时发一次 Operate 76。
+ * 不读取常驻旅行状态，也不受 travel_auto_enabled / travel_auto_claim_pass 影响。
+ * 调度窗口由 activity-scheduler-registry 统一把关；本函数同时供单测直接注入依赖。
+ */
+async function runChuanshuPassAutomation(automation: any, deps: any): Promise<any> {
+    const summary = { claimed: 0, tiers: 0, errors: 0 };
+    if (!isChuanshuAutomationEnabled(automation))
+        return { ...summary, skipped: true, reason: 'disabled' };
+    const { getTravelPass, claimTravelPass, log } = deps;
+    const writeLog = (message: string, result: string, meta: any = {}) => {
+        log('活动', message, { module: 'activity', event: '川蜀纪行自动', result, ...meta });
+    };
+    let pass: any;
+    try {
+        pass = await getTravelPass();
+    } catch (error: any) {
+        writeLog(`川蜀纪行战令读取失败: ${error?.message || error}`, 'error', { action: 'read-pass' });
+        return { ...summary, errors: 1, skipped: true, reason: 'read-failed' };
+    }
+    const claimable = Array.isArray(pass?.claimable) ? pass.claimable : [];
+    if (!claimable.length)
+        return { ...summary, skipped: true, reason: 'no-claimable' };
+    try {
+        await claimTravelPass();
+        summary.claimed = 1;
+        summary.tiers = claimable.length;
+        writeLog(`已领取川蜀纪行战令奖励（${claimable.length} 个已达成档位）`, 'success', {
+            action: 'claim-pass', tiers: [...claimable],
+        });
+        return { ...summary, skipped: false };
+    } catch (error: any) {
+        writeLog(`川蜀纪行战令领取失败: ${error?.message || error}`, 'error', { action: 'claim-pass' });
+        return { ...summary, errors: 1, skipped: true, reason: 'claim-failed' };
+    }
+}
+
+async function runChuanshuTick(isReady: () => boolean): Promise<void> {
+    if (!isReady()) return;
+    const { getAutomation } = require('../models/store');
+    const automation = getAutomation() || {};
+    if (!isChuanshuAutomationEnabled(automation)) return;
+    const service = require('./activity-center');
+    await runChuanshuPassAutomation(automation, {
+        getTravelPass: () => service.getTravelPass(),
+        claimTravelPass: () => service.claimTravelPass(),
+        log: require('../utils/utils').log,
+    });
+}
+
+/** 注册并盘查川蜀纪行专属调度；登录预热与保存配置后都调用，开关变化即时生效。 */
+function startChuanshuAutomationTimer(scheduler: any, isReady: () => boolean): void {
+    const {
+        registerActivityScheduler,
+        reconcileActivitySchedulers,
+    } = require('./activity-scheduler-registry');
+    registerActivityScheduler({
+        key: 'chuanshu',
+        label: '川蜀纪行',
+        kind: 'dedicated',
+        activityIds: CHUANSHU_ACTIVITY_IDS,
+        intervalMs: TRAVEL_CHECK_INTERVAL_MS,
+        enabled: () => {
+            const { getAutomation } = require('../models/store');
+            return isChuanshuAutomationEnabled(getAutomation());
+        },
+        isReady,
+        run: () => runChuanshuTick(isReady),
+    });
+    reconcileActivitySchedulers(scheduler, 'chuanshu_register');
+}
+
 module.exports = {
     runTravelAutomation,
+    runChuanshuPassAutomation,
     startTravelTimer,
+    startChuanshuAutomationTimer,
     isTravelAutomationEnabled,
+    isChuanshuAutomationEnabled,
     rankTravelDogs,
     canTravel,
     canTravelIgnoringGuard,
@@ -829,5 +911,6 @@ module.exports = {
     TRAVEL_CHECK_INTERVAL_MS,
     TRAVEL_CHECK_PHASE_MS,
     TRAVEL_INITIAL_DELAY_MS,
+    CHUANSHU_ACTIVITY_IDS,
     CURRENCY_SWITCH,
 };
