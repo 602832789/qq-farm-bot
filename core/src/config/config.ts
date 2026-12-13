@@ -52,14 +52,13 @@ interface RuntimeConfig extends SystemConfig {
 // ============ 设备预设 ============
 
 // clientVersion 由 CONFIG.clientVersion 动态获取，不写死在预设中
-// 2026-12-11 客户端升到 1.18.1.14_20261210（QQ/微信同版，updatedAt 均 1796955780000，取自官方
-// wss://gate-obt.nqf.qq.com/prod/ws?ver=1.18.1.14_20261210）。
-// TSDK 两端各自独立构建：QQ v3.9.0.1796917688 / 微信 v3.9.0.1796916955（已同步换包）。
-// 已保存的旧版本号不用手动改：resolveClientVersion 只认 updatedAt 更大的值，会自动回落到新默认。
-const DEFAULT_CLIENT_VERSION = '1.18.1.14_20261210';
-const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1796955780000;
-const DEFAULT_WX_CLIENT_VERSION = '1.18.1.14_20261210';
-const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1796955780000;
+// Verified in the official QQ PlayerLogin and Handshake from the 2026-11-27/28 capture (session-1795793391966).
+// 2026-12-13: client updated to 1.18.1.20_20261210 (微信 95 包 config.version=1.18.1.20；QQ 与微信同版).
+const DEFAULT_CLIENT_VERSION = '1.18.1.20_20261210';
+const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1797156300000;
+// Same release (platform=wx) and WeChat package 95 / settings.e4e66.json (mainscene 0b732, plant 3d517, mcRes 01428).
+const DEFAULT_WX_CLIENT_VERSION = '1.18.1.20_20261210';
+const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1797156300000;
 const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 
 function resolveClientVersion(savedVersion: unknown, savedUpdatedAt: unknown, platform = 'qq'): { clientVersion: string; clientVersionUpdatedAt: number } {

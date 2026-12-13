@@ -8,10 +8,7 @@ const assert = require('node:assert/strict');
 const auto = require('../dist/services/travel-auto');
 const {
     runTravelAutomation,
-    runChuanshuPassAutomation,
     isTravelAutomationEnabled,
-    isChuanshuAutomationEnabled,
-    CHUANSHU_ACTIVITY_IDS,
     rankTravelDogs,
     canTravel,
     canTravelIgnoringGuard,
@@ -19,6 +16,7 @@ const {
     pickTravelFood,
     pickTravelToy,
     isTraveling,
+    travelWhiteList,
 } = auto;
 
 function dog(id, extra = {}) {
@@ -103,6 +101,13 @@ function harness(initial, hooks = {}) {
         placeTravelItem: async (input) => record('place-item', input),
         withdrawTravelDog: async () => record('withdraw-guard', { ok: true }),
         deployTravelDog: async (dogId) => record('deploy-guard', { dogId }),
+        getTravelCardInbox: async () => record('read-card-inbox', { messages: cur.inbox || [] }),
+        claimTravelCardGift: async (message) => record('claim-card-gift', { ok: true, message, name: '茶馆', fragments: false }),
+        getTravelInvites: async () => record('read-invites', hooks.invites ? hooks.invites() : {
+            sent: cur.sentInvites || [], received: cur.receivedInvites || [], degraded: false,
+        }),
+        sendTravelInvite: async (uid) => record('send-invite', { uid, status: 1 }),
+        acceptTravelInvite: async (uid) => record('accept-invite', { uid, status: 1 }),
         getServerTimeSec: () => 1796980000,
         log: (_module, message, meta) => logs.push({ message, meta }),
         sleep: async () => {},
@@ -116,6 +121,11 @@ function harness(initial, hooks = {}) {
             'place-item': 'placeTravelItem',
             'withdraw-guard': 'withdrawTravelDog',
             'deploy-guard': 'deployTravelDog',
+            'claim-card-gift': 'claimTravelCardGift',
+            'read-card-inbox': 'getTravelCardInbox',
+            'read-invites': 'getTravelInvites',
+            'send-invite': 'sendTravelInvite',
+            'accept-invite': 'acceptTravelInvite',
         };
         for (const name of hooks.fail) {
             const key = DEP_KEY[name] || name;
@@ -152,7 +162,9 @@ test('按旅行加点降序排狗；休息倒计时、守护、旅行中、疲�
     assert.equal(canTravel(dog(90099, { restRemainingSec: 300 })), false);
     assert.equal(canGuard(dogs[0], '90031'), true);
     assert.equal(canGuard(dogs[0], '90001'), false, '不能让出游狗自己看护');
-    assert.equal(canGuard(dogs[2], '90031'), false, '休息中的狗不能看护');
+    // 休息中的狗可以看家：2026-12-12 实网对休息 182 分钟的斑点狗发 DeployDog 服务端直接受理
+    assert.equal(canGuard(dogs[2], '90031'), true, '休息中也能看护');
+    assert.equal(canGuard(dogs[4], '90031'), false, '旅行中不能看护');
 
     assert.equal(isTraveling({ dogs: [dog(90031, { busy: true })], trip: {} }), true);
     assert.equal(isTraveling({ dogs: [dog(90031)], trip: { remainingSec: 1200 } }), true);
@@ -190,15 +202,14 @@ test('玩具只挑有库存且稀有度高的，全没库存返回 null', () => 
 test('总开关与功能开关', () => {
     assert.equal(isTravelAutomationEnabled(DEFAULT_FLAGS), true);
     assert.equal(isTravelAutomationEnabled({ ...DEFAULT_FLAGS, travel_auto_enabled: false }), false);
-    assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true }), false);
-    assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true, travel_auto_start_trip: true }), true);
-    assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true, travel_auto_claim_pass: true }), false,
-        '旧战令键不再让常驻旅行调度空转');
+    assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true }), true);
+    // 旧的自动出游开关只是兼容字段，不再参与判断
+    assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true, travel_auto_start_trip: false }), true);
 });
 
 // ===== 一轮自动化 =====
 
-test('默认全开：领信与结算 → 收回守护高加点狗 → 买食物 → 出发 → 换另一只狗看护；战令走独立活动调度', async () => {
+test('默认全开：领结算 → 领信 → 领战令 → 收回守护高加点狗 → 买食物 → 出发 → 换另一只狗看护', async () => {
     const state = baseState({
         settlePending: true,
         trip: { status: 1, endTime: 0, remainingSec: 0, settlePending: true },
@@ -227,11 +238,11 @@ test('默认全开：领信与结算 → 收回守护高加点狗 → 买食物 
     });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
     assert.deepEqual(h.names(), [
-        'claim-letter', 'claim-settle', 'withdraw-guard', 'buy-food', 'place-item', 'deploy-guard',
+        'claim-letter', 'claim-settle', 'claim-pass', 'withdraw-guard', 'buy-food', 'place-item', 'deploy-guard',
     ]);
     assert.equal(result.letters, 1);
     assert.equal(result.settle, 1);
-    assert.equal(result.pass, undefined, '常驻旅行循环不再重复领取川蜀纪行战令');
+    assert.equal(result.pass, 1);
     assert.equal(result.bought, 1);
     assert.equal(result.trip, 1);
     assert.equal(result.guard, 1);
@@ -254,7 +265,7 @@ test('已有旅行中的狗：跳过整个出发流程，领取照常执行', as
     });
     const h = harness(state, { 'claim-letter': cur => ({ ...cur, letters: [] }) });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.deepEqual(h.names(), ['claim-letter']);
+    assert.deepEqual(h.names(), ['claim-letter', 'claim-pass']);
     assert.equal(result.trip, 0);
     assert.equal(result.settle, 0, '旅行途中不能误领结算');
     assert.ok(h.logs.some(row => /已有宠物犬在旅行中/.test(row.message)));
@@ -370,7 +381,7 @@ test('购买后库存仍为 0 或出发失败时不继续发写请求', async ()
     assert.ok(two.errors > 0);
 });
 
-test('关闭总开关或自动出游开关：不发任何写请求', async () => {
+test('关闭总开关才不发写请求；旧自动出游开关不再生效', async () => {
     const h1 = harness(baseState());
     const off = await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_enabled: false }, h1.deps);
     assert.equal(off.skipped, true);
@@ -378,92 +389,7 @@ test('关闭总开关或自动出游开关：不发任何写请求', async () =>
 
     const h2 = harness(baseState(), { passState: () => ({ claimable: [] }) });
     await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_start_trip: false }, h2.deps);
-    assert.deepEqual(h2.names(), []);
-});
-
-// ===== 川蜀纪行独立战令自动化 =====
-
-function passHarness(options = {}) {
-    const calls = [];
-    const logs = [];
-    return {
-        calls,
-        logs,
-        deps: {
-            getTravelPass: async () => {
-                calls.push('read-pass');
-                if (options.failRead) throw new Error('活动目录读取失败');
-                return { claimable: options.claimable || [], endTime: 1799510399 };
-            },
-            claimTravelPass: async () => {
-                calls.push('claim-pass');
-                if (options.failClaim) throw new Error('领取被拒绝');
-                return { claimed: options.claimable || [], rewards: [] };
-            },
-            log: (_module, message, meta) => logs.push({ message, meta }),
-        },
-    };
-}
-
-test('川蜀纪行开关独立：关闭后不读活动；开启后即使常驻旅行全关也照常领取', async () => {
-    assert.equal(isChuanshuAutomationEnabled({ chuanshu_auto_claim_pass: true }), true);
-    assert.equal(isChuanshuAutomationEnabled({ travel_auto_enabled: true, travel_auto_claim_pass: true }), false);
-    assert.deepEqual(CHUANSHU_ACTIVITY_IDS, ['2026122500', '2026122501']);
-
-    const off = passHarness({ claimable: [1, 2] });
-    const offResult = await runChuanshuPassAutomation({
-        chuanshu_auto_claim_pass: false,
-        travel_auto_enabled: true,
-        travel_auto_claim_pass: true,
-    }, off.deps);
-    assert.equal(offResult.reason, 'disabled');
-    assert.deepEqual(off.calls, []);
-
-    const on = passHarness({ claimable: [3, 5, 8] });
-    const onResult = await runChuanshuPassAutomation({
-        chuanshu_auto_claim_pass: true,
-        travel_auto_enabled: false,
-        travel_auto_claim_pass: false,
-    }, on.deps);
-    assert.deepEqual(on.calls, ['read-pass', 'claim-pass']);
-    assert.equal(onResult.claimed, 1);
-    assert.equal(onResult.tiers, 3);
-    assert.ok(on.logs.some(row => /3 个已达成档位/.test(row.message)));
-});
-
-test('川蜀纪行没有可领档位时只读不写', async () => {
-    const h = passHarness({ claimable: [] });
-    const result = await runChuanshuPassAutomation({ chuanshu_auto_claim_pass: true }, h.deps);
-    assert.equal(result.reason, 'no-claimable');
-    assert.deepEqual(h.calls, ['read-pass']);
-});
-
-test('川蜀纪行读取或领取失败会返回错误并保留可读日志', async () => {
-    const readFailure = passHarness({ claimable: [1], failRead: true });
-    const readResult = await runChuanshuPassAutomation({ chuanshu_auto_claim_pass: true }, readFailure.deps);
-    assert.equal(readResult.reason, 'read-failed');
-    assert.equal(readResult.errors, 1);
-    assert.deepEqual(readFailure.calls, ['read-pass']);
-    assert.ok(readFailure.logs.some(row => /战令读取失败/.test(row.message)));
-
-    const claimFailure = passHarness({ claimable: [1], failClaim: true });
-    const claimResult = await runChuanshuPassAutomation({ chuanshu_auto_claim_pass: true }, claimFailure.deps);
-    assert.equal(claimResult.reason, 'claim-failed');
-    assert.equal(claimResult.errors, 1);
-    assert.deepEqual(claimFailure.calls, ['read-pass', 'claim-pass']);
-    assert.ok(claimFailure.logs.some(row => /战令领取失败/.test(row.message)));
-});
-
-test('worker 在登录预热与保存配置后都盘查川蜀纪行专属调度', () => {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const worker = fs.readFileSync(path.resolve(__dirname, '../src/core/worker.ts'), 'utf8');
-    const service = fs.readFileSync(path.resolve(__dirname, '../src/services/travel-auto.ts'), 'utf8');
-    assert.equal((worker.match(/startChuanshuAutomationTimer\(workerScheduler/g) || []).length, 2);
-    assert.match(service, /key: 'chuanshu'/);
-    assert.match(service, /kind: 'dedicated'/);
-    assert.match(service, /activityIds: CHUANSHU_ACTIVITY_IDS/);
-    assert.match(service, /reconcileActivitySchedulers\(scheduler, 'chuanshu_register'\)/);
+    assert.ok(h2.names().includes('place-item'), '总开关开启时仍应自动出游');
 });
 
 // ===== 选狗：守护中的狗循环到就收回，出发后补看护 =====
@@ -492,12 +418,13 @@ test('两只狗：高加点在休息、低加点在守护 → 收回守护狗让
         }),
     });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.deepEqual(h.names(), ['withdraw-guard', 'place-item']);
+    assert.deepEqual(h.names(), ['withdraw-guard', 'place-item', 'deploy-guard']);
     assert.equal(result.trip, 1);
     assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90003');
     assert.ok(h.logs.some(row => /已收回守护中的/.test(row.message)));
-    // 剩下的狗还在休息，补不了看护
-    assert.ok(h.logs.some(row => /没有另一条空闲宠物犬可看守/.test(row.message)));
+    // 剩下那只虽然在休息，但休息中的狗可以看家（实网已验证），所以守护位不空着
+    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
+    assert.equal(result.guard, 1);
 });
 
 test('守护狗加点高于后面的空闲狗：先收回守护狗出游，再让空闲狗看护', async () => {
@@ -526,7 +453,8 @@ test('守护狗加点高于后面的空闲狗：先收回守护狗出游，再�
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
     assert.deepEqual(h.names(), ['withdraw-guard', 'place-item', 'deploy-guard']);
     assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90021', '按加点优先，不是跳过守护狗用低加点');
-    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90003');
+    // 看护按加点降序挑：休息中的高加点狗也能看家，优先用它而不是低加点的空闲狗
+    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
     assert.equal(result.guard, 1);
 });
 
@@ -583,4 +511,308 @@ test('no-dog 日志列出每只狗的真实原因（休息 / 守护），不再�
     assert.ok(log, '应当留下 no-dog 日志');
     assert.match(log.message, /狗90031 休息剩余 477 分钟/);
     assert.match(log.message, /狗90003 守护中/);
+});
+
+test('收回后的狗休息没结束：按新快照跳过它，改用下一只出游', async () => {
+    // 实网现象：休息中的狗也能看护，所以「休息 + 守护」会同时出现；
+    // 收回只解除守护，休息倒计时没走完的狗收回后依旧是休息中。
+    const state = baseState({
+        guardDogId: '90031',
+        dogs: [
+            dog(90031, { speedBonus: 5, guarding: true }),
+            dog(90003, { speedBonus: 2 }),
+        ],
+        toys: [],
+    });
+    const h = harness(state, {
+        passState: () => ({ claimable: [] }),
+        'withdraw-guard': cur => ({
+            ...cur,
+            guardDogId: '',
+            dogs: cur.dogs.map(row => String(row.id) === '90031'
+                ? { ...row, guarding: false, resting: true, restRemainingSec: 3600 }
+                : row),
+        }),
+    });
+    await runTravelAutomation(DEFAULT_FLAGS, h.deps);
+    assert.deepEqual(h.names(), ['withdraw-guard', 'place-item', 'deploy-guard'],
+        '收回后它休息中不能出游，应换低加点的那只，再让它回去看护');
+    assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90003');
+    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
+    assert.ok(h.logs.some(row => /收回后仍不能出游（狗90031 休息剩余 60 分钟）/.test(row.message)));
+});
+
+test('收回后所有狗都不可出游：不出发，并把看守位恢复', async () => {
+    const state = baseState({
+        guardDogId: '90031',
+        dogs: [
+            dog(90031, { speedBonus: 5, guarding: true }),
+            dog(90003, { speedBonus: 2, resting: true, restRemainingSec: 7200 }),
+        ],
+        toys: [],
+    });
+    const h = harness(state, {
+        passState: () => ({ claimable: [] }),
+        'withdraw-guard': cur => ({
+            ...cur,
+            guardDogId: '',
+            dogs: cur.dogs.map(row => String(row.id) === '90031'
+                ? { ...row, guarding: false, resting: true, restRemainingSec: 3600 }
+                : row),
+        }),
+    });
+    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
+    assert.equal(result.trip, 0);
+    assert.deepEqual(h.names(), ['withdraw-guard', 'deploy-guard'], '收回后没狗可出游，要把守护位还回去');
+    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
+    assert.ok(h.logs.some(row => /已让「狗90031」恢复看护/.test(row.message)));
+    const log = h.logs.find(row => /没有可出游的宠物犬/.test(row.message));
+    assert.ok(log, '应当留下 no-dog 日志');
+    assert.match(log.message, /狗90031 休息剩余 60 分钟/);
+    assert.match(log.message, /狗90003 休息剩余 120 分钟/);
+});
+
+test('收回后另一只狗已变成旅行中：不拿收回前的旧快照出发', async () => {
+    // refresh 回来的新快照里 90003 已在路上；旧实现继续 for 旧数组，会拿它再发一次出发
+    const state = baseState({
+        guardDogId: '90031',
+        dogs: [
+            dog(90031, { speedBonus: 5, guarding: true }),
+            dog(90003, { speedBonus: 2 }),
+        ],
+        toys: [],
+    });
+    const h = harness(state, {
+        passState: () => ({ claimable: [] }),
+        'withdraw-guard': cur => ({
+            ...cur,
+            guardDogId: '',
+            dogs: cur.dogs.map(row => String(row.id) === '90031'
+                ? { ...row, guarding: false, resting: true, restRemainingSec: 3600 }
+                : { ...row, busy: true, state: 2 }),
+        }),
+    });
+    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
+    assert.equal(result.trip, 0);
+    assert.ok(!h.names().includes('place-item'), '不能拿过期快照里的空闲狗去出发');
+    assert.deepEqual(h.names(), ['withdraw-guard', 'deploy-guard']);
+});
+
+// ===== 初始道具（见面礼）=====
+
+/** 旅行中的状态：避免出发逻辑干扰初始道具的调用序列断言。 */
+function travelingState(extra = {}) {
+    return baseState({ dogs: [dog(90003, { busy: true, state: 2 })], ...extra });
+}
+function withInitialClaim(deps, claimState, impl) {
+    deps.claimTravelInitialItem = impl || (async () => {
+        deps.__calls.push({ name: 'claim-initial', value: {} });
+        return { ok: true };
+    });
+    deps.initialClaimState = claimState;
+    return deps;
+}
+
+test('自动领取初始道具：开关开时调 ClaimInitialItem 一次，进程内成功后不再重复', async () => {
+    const h = harness(travelingState());
+    h.deps.__calls = h.calls;
+    const claimState = { done: false };
+    withInitialClaim(h.deps, claimState);
+
+    const flags = { ...DEFAULT_FLAGS, travel_auto_claim_initial: true };
+    const first = await runTravelAutomation(flags, h.deps);
+    assert.equal(first.initial, 1);
+    assert.equal(claimState.done, true);
+    assert.equal(h.names().filter(n => n === 'claim-initial').length, 1);
+
+    // 同一进程第二轮：已完成标记生效，不再请求
+    const second = await runTravelAutomation(flags, h.deps);
+    assert.equal(second.initial, 0);
+    assert.equal(h.names().filter(n => n === 'claim-initial').length, 1);
+});
+
+test('初始道具领取失败不置位，下一轮重试；开关关闭时不请求', async () => {
+    const h = harness(travelingState());
+    h.deps.__calls = h.calls;
+    const claimState = { done: false };
+    let attempt = 0;
+    withInitialClaim(h.deps, claimState, async () => {
+        h.calls.push({ name: 'claim-initial', value: {} });
+        attempt++;
+        if (attempt === 1) throw new Error('ClaimInitialItem 网络繁忙');
+        return { ok: true };
+    });
+
+    await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_claim_initial: true }, h.deps);
+    assert.equal(claimState.done, false, '失败不得置位');
+    const result = await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_claim_initial: true }, h.deps);
+    assert.equal(result.initial, 1);
+    assert.equal(claimState.done, true);
+
+    // 开关关闭：即使没领过也不发请求
+    const h2 = harness(travelingState());
+    h2.deps.__calls = h2.calls;
+    withInitialClaim(h2.deps, { done: false });
+    await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_claim_initial: false }, h2.deps);
+    assert.ok(!h2.names().includes('claim-initial'));
+});
+
+// ===== 赠卡 / 同游邀请 =====
+
+/** 只开某一项的干净开关：其余步骤全关，调用序列好断言。 */
+const ONLY_TRAVEL_FLAGS = {
+    ...DEFAULT_FLAGS,
+    travel_auto_claim_letter: false,
+    travel_auto_claim_settle: false,
+    travel_auto_claim_pass: false,
+    travel_auto_buy_food: false,
+    travel_auto_guard_swap: false,
+};
+
+test('同游白名单只认合法 uid；空列表 / 非数组一律当「谁都不处理」', () => {
+    assert.deepEqual(
+        travelWhiteList(['1014343107', '1014343107', ' 1129379473 ', '', 'abc', '0', '12']),
+        ['1014343107', '1129379473'],
+        '去重 + 剔除非 uid',
+    );
+    assert.deepEqual(travelWhiteList([]), []);
+    assert.deepEqual(travelWhiteList(undefined), []);
+    assert.deepEqual(travelWhiteList('1014343107'), [], '非数组不能被当成「全部好友」');
+});
+
+test('自动收取赠卡：只收 kind=1，一件一收，收完再读确认空，kind=2 求卡不碰', async () => {
+    const h = harness(travelingState({
+        inbox: [
+            { message: 'm-1', kind: 1, uid: '1014343107', cardId: '1700001', nickname: '风筝有风' },
+            { message: 'm-2', kind: 1, uid: '1129379473', cardId: '1700002', nickname: '阿三' },
+            { message: 'm-3', kind: 2, uid: '1220537209', cardId: '1700006', nickname: '求卡的' },
+        ],
+    }), {
+        // 收掉一件就从服务端视角移除
+        'claim-card-gift': (cur, value) => ({
+            ...cur,
+            inbox: (cur.inbox || []).filter(row => row.message !== value.message),
+        }),
+    });
+
+    const result = await runTravelAutomation({ ...ONLY_TRAVEL_FLAGS, travel_auto_claim_card: true }, h.deps);
+    assert.equal(result.cards, 2);
+    assert.deepEqual(
+        h.calls.filter(call => call.name === 'claim-card-gift').map(call => call.value.message),
+        ['m-1', 'm-2'],
+    );
+    assert.ok(!h.calls.some(call => call.name === 'claim-card-gift' && call.value.message === 'm-3'),
+        '求卡要玩家自己决定送不送，不能自动处理');
+    assert.equal(h.names().filter(name => name === 'read-card-inbox').length, 3,
+        '收两件 + 收完后多读一次确认收件箱已空');
+});
+
+test('自动收取赠卡：开关关闭时不读收件箱；无一键收取时一个请求都不发', async () => {
+    const h = harness(travelingState({ inbox: [{ message: 'm-1', kind: 1, uid: '1014343107', cardId: '1700001' }] }));
+    await runTravelAutomation({ ...ONLY_TRAVEL_FLAGS, travel_auto_claim_card: false }, h.deps);
+    assert.ok(!h.names().includes('read-card-inbox'));
+    assert.ok(!h.names().includes('claim-card-gift'));
+
+    const empty = harness(travelingState({ inbox: [] }));
+    await runTravelAutomation({ ...ONLY_TRAVEL_FLAGS, travel_auto_claim_card: true }, empty.deps);
+    assert.equal(empty.names().filter(name => name === 'read-card-inbox').length, 1);
+    assert.ok(!empty.names().includes('claim-card-gift'));
+});
+
+test('自动接受同游邀请：只接受白名单好友，接受后本轮不再自己出发', async () => {
+    const h = harness(baseState({
+        invites: {
+            inviteOpen: false,
+            received: [
+                { uid: '1999999999', nickname: '陌生人', inviteCode: 'x' },
+                { uid: '1014343107', nickname: '风筝有风', inviteCode: 'y' },
+            ],
+        },
+    }), {
+        // 接受后进入对方行程：狗变成旅行中，出发步骤必须跳过
+        'accept-invite': cur => ({ ...cur, dogs: [dog(90031, { busy: true, state: 2 })] }),
+    });
+
+    const result = await runTravelAutomation({
+        ...ONLY_TRAVEL_FLAGS,
+        travel_auto_accept_invite: true,
+        travel_auto_accept_uids: ['1014343107'],
+    }, h.deps);
+
+    assert.equal(result.accepted, 1);
+    assert.deepEqual(h.calls.filter(call => call.name === 'accept-invite').map(call => call.value.uid), ['1014343107'],
+        '不认识的邀请一律不接');
+    assert.equal(result.trip, 0);
+    assert.ok(!h.names().includes('place-item'), '接受邀请后本轮不得再自己出发');
+});
+
+test('自动接受同游邀请：白名单为空或自己已在旅行时一个都不接', async () => {
+    const blank = harness(baseState({
+        invites: { inviteOpen: false, received: [{ uid: '1014343107', nickname: '风筝有风', inviteCode: 'y' }] },
+    }));
+    await runTravelAutomation({ ...ONLY_TRAVEL_FLAGS, travel_auto_accept_invite: true, travel_auto_accept_uids: [] }, blank.deps);
+    assert.ok(!blank.names().includes('accept-invite'), '空白名单=谁都不接受，不能当「全部」');
+
+    const traveling = harness(travelingState({
+        invites: { inviteOpen: false, received: [{ uid: '1014343107', nickname: '风筝有风', inviteCode: 'y' }] },
+    }));
+    await runTravelAutomation({
+        ...ONLY_TRAVEL_FLAGS, travel_auto_accept_invite: true, travel_auto_accept_uids: ['1014343107'],
+    }, traveling.deps);
+    assert.ok(!traveling.names().includes('accept-invite'), '自己已在旅行中不接受邀请');
+});
+
+test('自动邀请同游：只请白名单里「可邀请且没在等响应」的人，一轮最多 3 个', async () => {
+    const sent = [
+        { uid: '1014343107', state: 1, pending: false, nickname: 'A' }, // 命中
+        { uid: '1129379473', state: 1, pending: true, nickname: 'B' },  // 已发过等响应
+        { uid: '1220537209', state: 6, pending: false, nickname: 'C' }, // 已同行
+        { uid: '1238250224', state: 1, pending: false, nickname: 'D' }, // 命中
+        { uid: '1345678901', state: 1, pending: false, nickname: 'E' }, // 命中
+        { uid: '1456789012', state: 1, pending: false, nickname: 'F' }, // 命中但被一轮上限挡掉
+        { uid: '1999999999', state: 1, pending: false, nickname: 'G' }, // 不在白名单
+    ];
+    const h = harness(travelingState({ invites: { inviteOpen: true, sent: [], received: [] } }), {
+        invites: () => ({ sent, received: [], degraded: false }),
+    });
+
+    const result = await runTravelAutomation({
+        ...ONLY_TRAVEL_FLAGS,
+        travel_auto_invite: true,
+        travel_auto_invite_uids: ['1014343107', '1129379473', '1220537209', '1238250224', '1345678901', '1456789012'],
+    }, h.deps);
+
+    assert.equal(result.invited, 3, '一轮最多 3 个，避免撞网关限流');
+    assert.deepEqual(
+        h.calls.filter(call => call.name === 'send-invite').map(call => call.value.uid),
+        ['1014343107', '1238250224', '1345678901'],
+    );
+});
+
+test('自动邀请同游：窗口未开 / 名单降级 / 白名单为空都不发邀请', async () => {
+    // 窗口未开：已出发超过 60 分钟
+    const closed = harness(travelingState({ invites: { inviteOpen: false } }), {
+        invites: () => ({ sent: [{ uid: '1014343107', state: 1, pending: false }], received: [], degraded: false }),
+    });
+    await runTravelAutomation({
+        ...ONLY_TRAVEL_FLAGS, travel_auto_invite: true, travel_auto_invite_uids: ['1014343107'],
+    }, closed.deps);
+    assert.ok(!closed.names().includes('send-invite'));
+    assert.ok(!closed.names().includes('read-invites'), '窗口没开就不该去读名单');
+
+    // 名单降级：看不到 pending 就不发，避免重复邀请
+    const degraded = harness(travelingState({ invites: { inviteOpen: true } }), {
+        invites: () => ({ sent: [{ uid: '1014343107', state: 1, pending: false }], received: [], degraded: true }),
+    });
+    await runTravelAutomation({
+        ...ONLY_TRAVEL_FLAGS, travel_auto_invite: true, travel_auto_invite_uids: ['1014343107'],
+    }, degraded.deps);
+    assert.ok(!degraded.names().includes('send-invite'));
+
+    // 空白名单
+    const blank = harness(travelingState({ invites: { inviteOpen: true } }), {
+        invites: () => ({ sent: [{ uid: '1014343107', state: 1, pending: false }], received: [], degraded: false }),
+    });
+    await runTravelAutomation({ ...ONLY_TRAVEL_FLAGS, travel_auto_invite: true, travel_auto_invite_uids: [] }, blank.deps);
+    assert.ok(!blank.names().includes('send-invite'));
 });

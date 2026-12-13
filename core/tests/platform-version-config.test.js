@@ -1,6 +1,3 @@
-// 数据目录指向临时区：否则测试会通过真实 logger 往 core/data/logs 里追加日志。
-require('./helpers/isolate-data');
-
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -102,11 +99,6 @@ test('configuration snapshots and worker starts carry both versions with each ac
 });
 
 test('parallel QQ and WeChat workers select their own protocol, App ID and WASM', async () => {
-    // worker_threads 有独立的模块注册表，主线程改写 runtime-paths 的 require.cache
-    // 对它们无效 —— 这两个 worker 会把「加载 Protobuf」之类的 info 日志写进
-    // core/data 的真实日志。用 LOG_LEVEL 压掉即可（本用例不校验日志内容）。
-    const previousLogLevel = process.env.LOG_LEVEL;
-    process.env.LOG_LEVEL = 'error';
     const result = await Promise.all(['qq', 'wx'].map(platform => new Promise((resolve, reject) => {
         const worker = new Worker(`
             const { parentPort, workerData } = require('node:worker_threads');
@@ -125,7 +117,7 @@ test('parallel QQ and WeChat workers select their own protocol, App ID and WASM'
         `, { eval: true, workerData: { root: path.resolve(__dirname, '../dist'), platform } });
         worker.once('message', resolve);
         worker.once('error', reject);
-        worker.once('exit', code => { if (code) reject(new Error(`Worker failed: ${code}`)); });
+        worker.once('exit', code => { if (code) reject(new Error('Worker failed: ' + code)); });
     })));
     for (const item of result) {
         assert.equal(item.version, `1.15.0.2_${item.platform}`);
@@ -141,13 +133,10 @@ test('parallel QQ and WeChat workers select their own protocol, App ID and WASM'
     // 2026-12-01 起 QQ 与微信各自下发独立构建：文件不同，哈希与版本号也不同。
     // 断言钉死两端各自的构建，避免以后误把某一端换成另一端的 wasm。
     assert.notEqual(result[0].build.file, result[1].build.file);
-    assert.equal(result[0].build.version, 'v3.9.0.1796917688');
-    assert.equal(result[1].build.version, 'v3.9.0.1796916955');
-    assert.equal(result[0].build.sha256, '6094f7e60df3b227856eab5ed4f170a9d4795d0206734aa91d22afcd8034b688');
-    assert.equal(result[1].build.sha256, 'ead752be8a7393704c8adc0f5c2ca442399966f33e69e87bc4e6b93fe6f320b1');
-    // worker 线程的日志级别在这里恢复（本用例不校验日志内容）。
-    if (previousLogLevel === undefined) delete process.env.LOG_LEVEL;
-    else process.env.LOG_LEVEL = previousLogLevel;
+    assert.equal(result[0].build.version, 'v3.9.0.1797075610');
+    assert.equal(result[1].build.version, 'v3.9.0.1797074874');
+    assert.equal(result[0].build.sha256, '661c420379be59ff9b73602e3451e262b53203505f8be04c3127d363dcc0e68c');
+    assert.equal(result[1].build.sha256, '0032b0db35e643ba3bd1c14484f0161a0cc5c177a5b9e40ec9f49cae2d5e89c4');
 });
 
 test('saving or resetting connection settings never restarts live QQ or WeChat accounts', () => {

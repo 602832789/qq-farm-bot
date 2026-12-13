@@ -22,11 +22,13 @@ const api = read('src/api/system-update.ts')
 const viteConfig = read('vite.config.ts')
 
 test('设置页挂了「版本与更新」入口', () => {
-  assert.match(settings, /key: 'system-update'/, '标签列表里要有 system-update')
-  assert.match(settings, /VersionUpdatePanel/, '要引入并渲染面板组件')
-  assert.match(settings, /activeTab === 'system-update'/, '要按 activeTab 渲染')
-  // 类型与 key 列表必须同步，否则 storage 里存过的旧值会被当成非法标签丢掉。
-  assert.match(settings, /'system-update'/, 'SettingsTab 类型要包含新标签')
+  // 上游重写后入口从独立 tab（system-update）改为 system tab 内的 settings-update 分区：
+  // 分区自带更新工作台（状态 / 拉取 / 作业进度）+ ReleaseRollbackPanel，不再走 VersionUpdatePanel。
+  assert.match(settings, /id="settings-update"/, 'system tab 里要有版本更新分区')
+  assert.match(settings, /data-nav="版本更新"/, '分区要出现在目录导航里')
+  assert.match(settings, /ReleaseRollbackPanel/, '要渲染回滚面板组件')
+  assert.match(settings, /activeTab === 'system'/, '分区挂在 system tab 下渲染')
+  assert.match(settings, /'system'/, 'SettingsTab 类型要包含 system 标签')
 })
 
 test('面板区分「服务重启中」与「请求失败」', () => {

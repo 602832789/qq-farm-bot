@@ -58,6 +58,11 @@ export const useStatusStore = defineStore('status', () => {
   const realtimeConnected = ref(false)
   const realtimeLogsEnabled = ref(true)
   const currentRealtimeAccountId = ref('')
+  // 重连观察（上游 li/main 同款）：App.vue 拿这两个值喂给 app-update store 的版本监控，
+  // 重连成功后核对构建号，服务端换了前端就提示/自动刷新。
+  const realtimeReconnecting = ref(false)
+  const realtimeReconnectCount = ref(0)
+  const serverWebBuildId = ref('')
   const tokenRef = useStorage('admin_token', '')
 
   const currentAccountConnected = computed(() => {
@@ -74,6 +79,8 @@ export const useStatusStore = defineStore('status', () => {
   // 已订阅的账号房间：同一账号不重复 subscribe，
   // 服务端每次 subscribe 都会全量重推 status + logs 快照，重复订阅会让前端数据周期性整体重建。
   let lastSubscribedAccount: string | null = null
+  // 「是否经历过一次成功连接」：connect 事件区分首连与重连用（首连不计数）。
+  let hasRealtimeConnectedFlag = false
 
   function normalizeStatusPayload(input: any) {
     return (input && typeof input === 'object') ? { ...input } : {}
@@ -227,9 +234,25 @@ export const useStatusStore = defineStore('status', () => {
     })
 
     socket.on('connect', () => {
-      realtimeConnected.value = true
+      const wasConnected = hasRealtimeConnectedFlag
+      hasRealtimeConnectedFlag = true
+      if (wasConnected && !realtimeConnected.value)
+        realtimeReconnectCount.value++
+      realtimeReconnecting.value = false
       lastSubscribedAccount = currentRealtimeAccountId.value || 'all'
       socket?.emit('subscribe', { accountId: lastSubscribedAccount })
+    })
+
+    socket.on('ready', (payload: any) => {
+      const id = String(payload?.webBuildId || '').trim()
+      if (id)
+        serverWebBuildId.value = id
+    })
+
+    socket.on('panel:version', (payload: any) => {
+      const id = String(payload?.webBuildId || '').trim()
+      if (id)
+        serverWebBuildId.value = id
     })
 
     socket.on('disconnect', () => {
@@ -316,6 +339,8 @@ export const useStatusStore = defineStore('status', () => {
     if (!socket)
       return
     socket.off('connect')
+    socket.off('ready')
+    socket.off('panel:version')
     socket.off('disconnect')
     socket.off('connect_error')
     socket.off('status:update', handleRealtimeStatus)
@@ -326,6 +351,9 @@ export const useStatusStore = defineStore('status', () => {
     socket = null
     lastSubscribedAccount = null
     realtimeConnected.value = false
+    dropPendingLogs()
+    hasRealtimeConnectedFlag = false
+    realtimeReconnecting.value = false
   }
 
   async function fetchStatus(accountId: string) {
@@ -457,6 +485,9 @@ export const useStatusStore = defineStore('status', () => {
     realtimeConnected,
     currentAccountConnected,
     realtimeLogsEnabled,
+    realtimeReconnecting,
+    realtimeReconnectCount,
+    serverWebBuildId,
     fetchStatus,
     fetchDiamond,
     fetchLogs,

@@ -1,6 +1,7 @@
 import type { AccountConfig, AutomationConfig, BagSeedFallbackStrategy, CapitalModeConfig, FertilizerLandType, FertilizerMode, GlobalConfig, IntervalConfig, LoginSettings, OfflineReminder, PlantingStrategy, QuietHoursConfig } from '../../types/config';
 import { normalizeNotificationTypes } from '../../config/notification-types';
 import { PUSHOO_CHANNELS } from '../../config/push-channels';
+import { defaultQqBotPushConfig } from '../../config/qq-bot-push';
 export {};
 
 const { DEFAULT_TIME_ZONE, normalizeAutoCodeRefresh, normalizeTimeZone, resolveClientVersion } = require('../../config/config');
@@ -101,27 +102,6 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         // 默认等到 23:00 再卖：此时好友当天基本都分享过、暴击加成已经加上。
         // 留空表示不限时段（旧行为），填 "HH:MM" 就是过了这个点才卖。
         yishu_sell_after_time: '23:00',
-        // 好友互动 / 密友自动化默认关闭；开启后也只对用户显式选定的好友放道具。
-        close_friend_auto_enabled: false,
-        close_friend_auto_interval_minutes: 30,
-        close_friend_auto_gids: [],
-        close_friend_auto_place_item: true,
-        close_friend_auto_claim_reward: true,
-        // 宠物旅行自动化：常驻玩法，功能开关默认全开；
-        // 买食物默认只花金币，点券 / 钻石要用户显式打开（1001/1002/1004）。
-        travel_auto_enabled: true,
-        travel_auto_claim_letter: true,
-        travel_auto_claim_settle: true,
-        // 旧键只保留存档兼容，不再驱动领取；战令归入限时活动独立调度。
-        travel_auto_claim_pass: true,
-        chuanshu_auto_claim_pass: true,
-        travel_auto_start_trip: true,
-        travel_auto_buy_food: true,
-        travel_auto_buy_allow_gold: true,
-        travel_auto_buy_allow_coupon: false,
-        travel_auto_buy_allow_diamond: false,
-        /** 高加点狗在看守时先收回，出发后让另一条狗接替看护 */
-        travel_auto_guard_swap: true,
         farm: true,
         farm_harvest_tiangong: true,
         farm_push: true,
@@ -249,6 +229,44 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         muge_handbook_claim: false,
         muge_personality_settle: false,
         muge_auto_answer: false,
+        solar_calendar_claim_events: true,
+        solar_calendar_claim_seasons: true,
+        solar_calendar_answer_quiz: true,
+        // 密友自动化默认关闭；开启后也只对用户显式选定的密友放道具。
+        close_friend_auto_enabled: false,
+        close_friend_auto_interval_minutes: 30,
+        close_friend_auto_gids: [],
+        close_friend_auto_place_item: true,
+        close_friend_auto_claim_reward: true,
+        // 宠物旅行自动化：常驻玩法，功能开关默认全开；
+        // 买食物默认只花金币，点券 / 钻石要用户显式打开（1001/1002/1004）。
+        travel_auto_enabled: true,
+        travel_auto_claim_letter: true,
+        travel_auto_claim_settle: true,
+        travel_auto_claim_pass: true,
+        // 出行初始道具（见面礼）：幂等领取，默认开
+        travel_auto_claim_initial: true,
+        // 旧字段保留给已有配置；自动出游现在只由 travel_auto_enabled 控制
+        travel_auto_start_trip: true,
+        travel_auto_buy_food: true,
+        travel_auto_buy_allow_gold: true,
+        travel_auto_buy_allow_coupon: false,
+        travel_auto_buy_allow_diamond: false,
+        /** 高加点狗在看守时先收回，出发后让另一条狗接替看护 */
+        travel_auto_guard_swap: true,
+        /** 收件箱里的好友赠卡（含重复卡折成的碎片）默认自动收下 */
+        travel_auto_claim_card: true,
+        /** 本地定制：自动用碎片解锁缺失明信片（读取异常时停止） */
+        travel_auto_unlock_cards: false,
+        /** 本地定制：优先消耗背包里的钻石食物（不放宽钻石购买权限） */
+        travel_auto_prioritize_owned_food: true,
+        /** 本地定制：出发带高稀有度玩具（关闭时带低稀有度） */
+        travel_auto_carry_valuable_toy: true,
+        /** 同游邀请 / 接受默认关：必须先勾白名单，否则等于给全部好友发邀请 */
+        travel_auto_invite: false,
+        travel_auto_accept_invite: false,
+        travel_auto_invite_uids: [],
+        travel_auto_accept_uids: [],
     },
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
@@ -315,12 +333,6 @@ const ALLOWED_AUTOMATION_KEYS: Set<string> = new Set(Object.keys(DEFAULT_ACCOUNT
 
 // 化肥模式白名单：必须包含「只催熟」两种（normal_ripen / organic_ripen），
 // 否则前端保存这两个模式时会被静默重置回默认值，功能等于不可用。
-const FERTILIZER_MODES = new Set<FertilizerMode>(['both', 'normal', 'organic', 'smart', 'none', 'normal_ripen', 'organic_ripen']);
-
-function normalizeFertilizerMode(value: unknown, fallback: FertilizerMode): FertilizerMode {
-    return FERTILIZER_MODES.has(value as FertilizerMode) ? value as FertilizerMode : fallback;
-}
-
 // 活动自动化里不是布尔的字段：数值、好友优先列表、奶茶策略对象。
 // 归一化时必须保留原类型，否则会被 !!v 压成 true/false。
 const AUTOMATION_NUMBER_KEYS: Set<string> = new Set([
@@ -528,23 +540,6 @@ const YISHU_NUMERIC_RANGES: Record<string, [number, number]> = {
     yishu_sell_keep_count: [0, 100000],
 };
 
-/**
- * 自动化里的时间项 "HH:MM"（卖薯开始时间、稀有商店执行时段）。
- * 空串 / 非法值一律当「不限时段」，避免把界面输错的东西变成「永远不做」；
- * 历史存档中被 `!!value` 折成 false 的值也必须还原成空串，否则下拉框会显示 "false"。
- */
-function normalizeAutomationTime(value: unknown): string {
-    const raw = String(value ?? '').trim();
-    if (!raw) return '';
-    const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
-    if (!match) return '';
-    const hour = Number(match[1]);
-    const minute = Number(match[2]);
-    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return '';
-    const clampedHour = Math.max(0, Math.min(23, hour));
-    const clampedMinute = Math.max(0, Math.min(59, minute));
-    return `${String(clampedHour).padStart(2, '0')}:${String(clampedMinute).padStart(2, '0')}`;
-}
 
 function clampYishuNumber(value: unknown, range: [number, number]): number {
     const parsed = Number.parseInt(String(value), 10);
@@ -594,10 +589,6 @@ function isTypedAutomationKey(key: string): boolean {
  * `applyConfigSnapshot` 保存设置页）都走这一份，否则类型化键会被另一处的 `!!v` 布尔化。
  * `current` 是该键归一前的现值；布尔键的非法值回到它而不是硬编码默认。
  */
-function normalizeAutomationValue(key: string, value: unknown, current: any): any {
-    if (isTypedAutomationKey(key)) return normalizeYishuAutomationValue(key, value);
-    return typeof current === 'boolean' ? (value === true || value === 'true') : current;
-}
 
 /** 老版本「参与比价的好友数」默认值：用来识别「没被人动过的存量配置」。 */
 const LEGACY_YISHU_SCAN_FRIEND_LIMIT = 20;
@@ -725,6 +716,77 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
         autoAcceptHarvestStealHarvest: normalizeAutoAcceptHarvestStealHarvest(base.autoAcceptHarvestStealHarvest, DEFAULT_ACCOUNT_CONFIG.autoAcceptHarvestStealHarvest),
         autoAcceptHarvestStealSteal: normalizeAutoAcceptHarvestStealSteal(base.autoAcceptHarvestStealSteal, DEFAULT_ACCOUNT_CONFIG.autoAcceptHarvestStealSteal),
     };
+}
+
+const FERTILIZER_MODES = new Set<FertilizerMode>(['both', 'normal', 'organic', 'smart', 'none', 'normal_ripen', 'organic_ripen']);
+
+function normalizeFertilizerMode(value: unknown, fallback: FertilizerMode): FertilizerMode {
+    return FERTILIZER_MODES.has(value as FertilizerMode) ? value as FertilizerMode : fallback;
+}
+
+/**
+ * 自动化里的时间项 "HH:MM"（卖薯开始时间、稀有商店执行时段）。
+ * 空串 / 非法值一律当「不限时段」，避免把界面输错的东西变成「永远不做」；
+ * 历史存档中被 `!!value` 折成 false 的值也必须还原成空串，否则下拉框会显示 "false"。
+ */
+function normalizeAutomationTime(value: unknown): string {
+    const raw = String(value ?? '').trim();
+    if (!raw) return '';
+    const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
+    if (!match) return '';
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return '';
+    const clampedHour = Math.max(0, Math.min(23, hour));
+    const clampedMinute = Math.max(0, Math.min(59, minute));
+    return `${String(clampedHour).padStart(2, '0')}:${String(clampedMinute).padStart(2, '0')}`;
+}
+
+/**
+ * 单个 automation 键的归一。两处写入路径（`normalizeAccountConfig` 读账号存档、
+ * `applyConfigSnapshot` 保存设置页）必须共用这一份，否则选法配置会被另一处 `!!v` 布尔化：
+ * 2026-10-19 的 bug 就是雇佣班次/特长在保存时被折成 true，再读回来落回默认档。
+ * `current` 是该键归一前的现值，非法值一律回到它而不是硬编码默认。
+ */
+function normalizeAutomationValue(key: string, value: unknown, current: any): any {
+    // 本地 yishu_* 数值项有自己的范围表（比上游布尔/字符串闸门更细）。
+    if (isTypedAutomationKey(key)) return normalizeYishuAutomationValue(key, value);
+    if (key === 'fertilizer') {
+        return normalizeFertilizerMode(value, current);
+    }
+    if (key === 'fertilizer_land_types') {
+        return normalizeFertilizerLandTypes(value, current);
+    }
+    if (key.startsWith('ranch_')) {
+        return normalizeRanchSetting(key, value);
+    }
+    if (key === 'fertilizer_smart_seconds') {
+        return Math.max(30, Math.min(3600, Number(value) || 300));
+    }
+    // "HH:MM" 是字符串项，不夹取就会被折成 true，闸门直接失效。
+    if (key === 'rare_shop_execute_time') {
+        return normalizeAutomationTime(value);
+    }
+    // 稀有商店错峰是数字项，0 不能折成 false；false 读回来会在输入框里显示异常。
+    if (key === 'rare_shop_stagger_minutes') {
+        return Math.max(0, Math.min(59, Math.floor(Number(value) || 0)));
+    }
+    // 密友自动化的间隔与多选 GID 同理：不显式归一会被下面的 `!!value` 折成 true。
+    if (key === 'close_friend_auto_interval_minutes') {
+        return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || 30));
+    }
+    if (key === 'close_friend_auto_gids') {
+        return Array.isArray(value)
+            ? [...new Set(value.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d*$/.test(gid)))]
+            : [];
+    }
+    // 同游邀请 / 接受白名单同理：数组项显式归一，别被末尾的 `!!value` 折成 true。
+    if (key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
+        return Array.isArray(value)
+            ? [...new Set(value.map(uid => String(uid).trim()).filter(uid => /^[1-9]\d{4,19}$/.test(uid)))]
+            : [];
+    }
+    return !!value;
 }
 
 function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accountFallbackConfig): AccountConfig {
@@ -948,6 +1010,7 @@ const globalConfig: GlobalConfig = {
         fromName: process.env.BOT_SMTP_FROM_NAME || 'QQ农场 Bot',
     },
     systemConfig: null,
+    qqBotPush: defaultQqBotPushConfig(),
 };
 
 function resolveAccountId(accountId: unknown): string {

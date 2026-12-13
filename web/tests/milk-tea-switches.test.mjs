@@ -20,7 +20,7 @@ function loadActivityWindows() {
 }
 
 const { MILK_TEA_AUTOMATION_OPTIONS: options } = loadActivityWindows()
-const featureSettings = read('components/settings/AccountFeatureSettings.vue')
+const featureSettings = read('components/settings/AutomationSettingsForm.vue')
 const milkTeaPanel = read('components/settings/MilkTeaActivityPanel.vue')
 
 test('四个新开关都登记在奶茶自动化选项表', () => {
@@ -54,15 +54,19 @@ test('设置面板随主开关禁用附加开关，推荐全自动也不默认�
   assert.match(milkTeaPanel, /互相独立，也不受购种开关影响/)
 })
 
-test('新开关落在「功能模块 → 活动 → 奶茶活动」分类下', () => {
-  assert.match(featureSettings, /events: \{ title: '活动'/)
+test('新开关落在设置表单「奶茶活动」分区（目录判定可见）下', () => {
+  // AccountFeatureSettings 已删除；奶茶分区挂在 AutomationSettingsForm 的「限时活动」区，
+  // 由活动目录真实 endTime 决定显隐（v3.50.26 决策），面板本体保持复用。
+  assert.match(featureSettings, /auto-milk-tea/)
   assert.match(featureSettings, /<MilkTeaActivityPanel/)
   assert.match(featureSettings, /MILK_TEA_AUTOMATION_OPTIONS/)
+  assert.match(featureSettings, /milkTeaEnded/)
+  assert.match(featureSettings, /isActivityGameplayEnded/)
   assert.match(milkTeaPanel, /aria-label="奶茶活动自动化"/)
   assert.match(milkTeaPanel, /v-for="option in businessOptions"/)
 })
 
 test('主开关未开启时，附加开关不计入活动已开启数', () => {
   assert.match(featureSettings, /milkTeaOptionEffective/)
-  assert.match(featureSettings, /milkTeaSettings\.value\.filter\(milkTeaOptionEffective\)/)
+  assert.match(featureSettings, /milkTeaSettings\.filter\(setting => milkTeaOptionEffective\(setting\)/)
 })

@@ -282,8 +282,11 @@ test('已发布记录都带版本号，提交前允许最新一条待打版本�
   const rows = changelog.split('\n').filter(line => /^\| v\d/.test(line))
   const meta = JSON.parse(read('version.json'))
   const versionedTitle = /^###\s+\d{4}-\d{2}-\d{2}\s*·\s*v\d+\.\d+\.\d+（#\d+）\s*·\s*/
-  // 写更新日志时最新一条还没提交，版本号与总览表行由 prepare-commit-msg hook 在提交时补上。
-  const pendingTitle = titles.length > 0 && !versionedTitle.test(titles[0])
+  // 提交前允许最新记录预写下一版本；总览表仍由提交钩子生成，不能手插历史行。
+  const firstTitle = /^###\s+\d{4}-\d{2}-\d{2}\s*·\s*v(\d+\.\d+\.\d+)（#(\d+)）\s*·\s*/.exec(titles[0] || '')
+  const nextMeta = bumpVersion(meta, classifyUpdate(summarizeTitle(titles[0] || '')))
+  const pendingVersion = firstTitle && firstTitle[1] === nextMeta.version && Number(firstTitle[2]) === nextMeta.build
+  const pendingTitle = titles.length > 0 && (!versionedTitle.test(titles[0]) || pendingVersion)
   const publishedTitles = pendingTitle ? titles.slice(1) : titles
   assert.ok(titles.length >= 72, '全量重排后的历史记录全部保留')
   assert.ok(rows.length >= publishedTitles.length, '版本总览表覆盖全部已发布记录')
@@ -518,8 +521,8 @@ test('基础镜像默认走全限定地址，失效 mirror 下无需改环境配
 })
 
 test('快成熟判定默认值恢复为 300 秒', () => {
-  assert.match(read('web/src/components/settings/AccountFeatureSettings.vue'), /fertilizer_smart_seconds \?\? 300/)
-  assert.match(read('web/src/components/settings/AccountFeatureSettings.vue'), /默认 300 秒/)
+  assert.match(read('web/src/components/settings/AutomationSettingsForm.vue'), /fertilizer_smart_seconds \|\| 300/)
+  assert.match(read('web/src/components/settings/AutomationSettingsForm.vue'), /默认 300 秒/)
   assert.match(read('web/src/views/Settings.vue'), /fertilizer_smart_seconds: 300,/)
 })
 

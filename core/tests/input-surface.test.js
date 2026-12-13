@@ -221,6 +221,10 @@ const INPUT_SURFACE = [
     // 好友持卡查询只读，用的是 has() 判定，解锁用的是 get() 拿整条卡定义。
     ['activity-center/travel-routes.ts', 'cardId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', 'cardById.get(cardId)']],
     ['activity-center/travel-routes.ts', 'cardId', 'query', 'text', 'service', ['src/services/activity-center/travel.ts', 'cardById.has(cardId)']],
+    // 明信片社交：message 是收件箱消息 id（uuid），cardMessageId 用 8~192 位 [\w-] 正则收敛；
+    // ids 是「标已读」的 card_id 列表，service 里逐项过 cardById.has() 白名单。
+    ['activity-center/travel-routes.ts', 'message', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', 'cardMessageId(messageInput)']],
+    ['activity-center/travel-routes.ts', 'ids', 'body', 'text-list', 'service', ['src/services/activity-center/travel.ts', 'cardById.has(id)']],
     // 食物购买：goodsId 必须是某条食物配置里真实存在的 shop.goods_id（找不到直接拒），
     // count 走 Math.floor + 1~one_buy_count 区间校验，所以按 int 登记。
     ['activity-center/travel-routes.ts', 'goodsId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '商品不存在或已下架']],

@@ -25,7 +25,8 @@ const { checkDailyShareStatus, getShareDailyState } = require('../services/share
 const { refreshActivityWindows } = require('../services/activity-windows');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { startPetFeedCheckTimer, stopPetFeedCheckTimer } = require('../services/pet-feed');
-const { startYishuTimer } = require('../services/yishuhuanfu-auto');
+const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
+const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
 const { startCloseFriendTimer } = require('../services/close-friend-auto');
 const { startTravelTimer, startChuanshuAutomationTimer } = require('../services/travel-auto');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
@@ -58,6 +59,12 @@ interface WorkerRuntimeConfig {
 
 const workerConfig = CONFIG as WorkerRuntimeConfig;
 
+
+// 偏移取对 30min 互不重合的分钟数（19 / 37 ≡ 19 / 7），之后任何一秒都只有一个任务到期。
+const SOLAR_CALENDAR_CHECK_PHASE_MS = 19 * 60 * 1000;
+const MYSTERY_SHOP_CHECK_PHASE_MS = 37 * 60 * 1000;
+// 稀有商店 30 分钟一轮，相位取 7 分钟，避开节令(19)/神秘商人(37)。
+const RARE_SHOP_CHECK_PHASE_MS = 7 * 60 * 1000;
 
 if (parentPort && workerData && workerData.accountId && !process.env.FARM_ACCOUNT_ID) {
     process.env.FARM_ACCOUNT_ID = String(workerData.accountId);
@@ -905,9 +912,9 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
             startDailyRoutineTimer(false);
             startMysteryShopTimer();
             startRareShopTimer();
+            startSolarCalendarTimer();
             startActivityAutomationTimer();
             startMugeAutomationTimer();
-            startYishuTimer(workerScheduler, () => loginReady);
             startCloseFriendTimer(workerScheduler, () => loginReady);
             startTravelTimer(workerScheduler, () => loginReady);
             startChuanshuAutomationTimer(workerScheduler, () => loginReady);
@@ -916,6 +923,50 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
     } catch (e: any) {
         log('系统', `登录启动序列执行失败: ${e.message}`, { module: 'system', event: '启动序列', result: 'error' });
     }
+}
+
+// ============ 节令日历自动任务（上游 solar-calendar-auto） ============
+let solarCalendarAutomation: ReturnType<typeof createSolarCalendarAutomation> | null = null;
+
+async function runSolarCalendarTick(): Promise<void> {
+    const automation = getAutomation() || {};
+    if (!isSolarCalendarAutomationEnabled(automation)) return;
+    if (!solarCalendarAutomation) {
+        const { getSolarCalendar, operateSolarCalendar } = require('../services/solar-calendar');
+        const { getServerTimeSec } = require('../utils/utils');
+        solarCalendarAutomation = createSolarCalendarAutomation({
+            getSolarCalendar,
+            operateSolarCalendar,
+            getServerTimeSec,
+            log,
+        });
+    }
+    try {
+        await solarCalendarAutomation.runSolarCalendarAutomation({
+            claimEvents: automation.solar_calendar_claim_events === true,
+            claimSeasons: automation.solar_calendar_claim_seasons === true,
+            answerQuiz: automation.solar_calendar_answer_quiz === true,
+        });
+    } catch (e: any) {
+        log('活动', `节令日历自动任务失败: ${e.message}`, { module: 'activity', event: '节令日历自动', result: 'error' });
+    }
+}
+
+function stopSolarCalendarTimer(): void {
+    workerScheduler.clear('solar_calendar_initial');
+    workerScheduler.clear('solar_calendar_interval');
+}
+
+function startSolarCalendarTimer(): void {
+    stopSolarCalendarTimer();
+    if (!loginReady || !isSolarCalendarAutomationEnabled(getAutomation())) return;
+    // 150s 而不是和奶茶一样的 90s：两个首跑同秒会一起抢锁，把登录后第一次读取挤成一波突发。
+    workerScheduler.setTimeoutTask('solar_calendar_initial', 150000, () => {
+        runExclusiveAutomationTask('solar_calendar_initial', runSolarCalendarTick).catch(() => null);
+    });
+    workerScheduler.setIntervalTask('solar_calendar_interval', SOLAR_CALENDAR_CHECK_INTERVAL_MS, () => {
+        runExclusiveAutomationTask('solar_calendar_interval', runSolarCalendarTick).catch(() => null);
+    }, { phaseMs: SOLAR_CALENDAR_CHECK_PHASE_MS });
 }
 
 function stopRareShopTimer(): void {
@@ -947,7 +998,23 @@ function startRareShopTimer(): void {
     // 30 分钟一轮，相位取 7 分钟，避开神秘商人（本地 10 分钟无相位）在 30 分钟整点撞车。
     workerScheduler.setIntervalTask('rare_shop_interval', RARE_SHOP_CHECK_INTERVAL_MS, () => {
         runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
-    });
+    }, { phaseMs: RARE_SHOP_CHECK_PHASE_MS });
+}
+
+function startBusinessLoops(): void {
+    startFarmCheckLoop({ externalScheduler: true });
+    startFriendCheckLoop({ externalScheduler: true });
+    startUnifiedScheduler();
+    startDailyRoutineTimer(false);
+    startMysteryShopTimer();
+    startRareShopTimer();
+    startSolarCalendarTimer();
+    startActivityAutomationTimer();
+    startMugeAutomationTimer();
+    startCloseFriendTimer(workerScheduler, () => loginReady);
+    startTravelTimer(workerScheduler, () => loginReady);
+    startChuanshuAutomationTimer(workerScheduler, () => loginReady);
+    startPetFeedCheckTimer();
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -1092,9 +1159,9 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
                     runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
                 });
             }
+            startSolarCalendarTimer();
             startActivityAutomationTimer();
             startMugeAutomationTimer();
-            startYishuTimer(workerScheduler, () => loginReady);
             startCloseFriendTimer(workerScheduler, () => loginReady);
             startTravelTimer(workerScheduler, () => loginReady);
             startChuanshuAutomationTimer(workerScheduler, () => loginReady);
@@ -1582,10 +1649,14 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getPetDiaryRecords',
     'getPetDiaryFriend',
     'getTravelActivity',
+    'getTravelTrip',
+    'getTravelMemory',
+    'getTravelInvites',
     'getTravelMap',
     'getTravelDiaries',
     'getTravelPass',
     'getTravelCardHolders',
+    'getTravelCardInbox',
     'getWeatherFriends',
     'getAutumnActivity',
     'getMugeActivity',
@@ -1972,6 +2043,15 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'getTravelActivity':
                     result = await require('../services/activity-center').getTravelActivity();
                     break;
+                case 'getTravelTrip':
+                    result = await require('../services/activity-center').getTravelTrip();
+                    break;
+                case 'getTravelMemory':
+                    result = await require('../services/activity-center').getTravelMemory();
+                    break;
+                case 'getTravelInvites':
+                    result = await require('../services/activity-center').getTravelInvites();
+                    break;
                 case 'getTravelMap':
                     result = await require('../services/activity-center').getTravelMap();
                     break;
@@ -1992,9 +2072,6 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'acceptTravelInvite':
                     result = await require('../services/activity-center').acceptTravelInvite(undefined, args[0]);
-                    break;
-                case 'refuseTravelInvite':
-                    result = await require('../services/activity-center').refuseTravelInvite(undefined, args[0]);
                     break;
                 case 'claimTravelInitialItem':
                     result = await require('../services/activity-center').claimTravelInitialItem();
@@ -2021,6 +2098,28 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'getTravelCardHolders':
                     result = await require('../services/activity-center').getTravelCardHolders(args[0]);
+                    break;
+                case 'getTravelCardInbox':
+                    result = await require('../services/activity-center').getTravelCardInbox();
+                    break;
+                // 明信片社交：赠卡 / 求卡 / 收取赠卡 / 同意 / 谢绝 / 标已读（CardBookService）
+                case 'giftTravelCard':
+                    result = await require('../services/activity-center').giftTravelCard(undefined, args[0], args[1]);
+                    break;
+                case 'requestTravelCard':
+                    result = await require('../services/activity-center').requestTravelCard(undefined, args[0], args[1]);
+                    break;
+                case 'claimTravelCardGift':
+                    result = await require('../services/activity-center').claimTravelCardGift(undefined, args[0]);
+                    break;
+                case 'agreeTravelCardRequest':
+                    result = await require('../services/activity-center').agreeTravelCardRequest(undefined, args[0]);
+                    break;
+                case 'declineTravelCardRequest':
+                    result = await require('../services/activity-center').declineTravelCardRequest(undefined, args[0]);
+                    break;
+                case 'markTravelCardsRead':
+                    result = await require('../services/activity-center').markTravelCardsRead(undefined, args[0]);
                     break;
                 case 'redeemGiftCode':
                     result = await require('../services/giftcode').redeemGiftCode(args[0]);

@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 52,
-  "patch": 3,
-  "build": 358,
-  "version": "3.52.3",
-  "updatedAt": "2026-12-12T12:49:44.167Z",
+  "minor": 53,
+  "patch": 0,
+  "build": 359,
+  "version": "3.53.0",
+  "updatedAt": "2026-12-13T16:33:34.239Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.53.0",
+      "build": 359,
+      "date": "2026-12-14",
+      "summary": "同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.52.3",
       "build": 358,

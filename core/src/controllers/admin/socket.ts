@@ -4,9 +4,12 @@
 import type { AdminContext } from './context';
 export {};
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { Server } = require('socket.io');
 const SocketIOServer = Server;
 const { createRealtimeLogBatcher } = require('../../services/realtime-log-batcher');
+const { getActiveWebBuildId } = require('./web-version');
 
 /** 日志合并窗口：单条日志最多晚这么久到达面板，换取广播次数下降一个量级。 */
 const LOG_BATCH_INTERVAL_MS = 300;
@@ -97,7 +100,7 @@ function setupSocketIO(ctx: AdminContext): void {
             || (socket.handshake.query && socket.handshake.query.accountId)
             || '';
         applySocketSubscription(ctx, socket, initialAccountRef);
-        socket.emit('ready', { ok: true, ts: Date.now() });
+        socket.emit('ready', { ok: true, ts: Date.now(), webBuildId: getActiveWebBuildId() });
 
         socket.on('subscribe', (payload: any) => {
             const body = (payload && typeof payload === 'object') ? payload : {};
@@ -105,9 +108,53 @@ function setupSocketIO(ctx: AdminContext): void {
         });
     });
 
+    // 面板版本观察：web/dist/version.json 换了构建号就把新 ID 广播给全部面板，
+    // 前端拿 bundle 里烘焙的指纹一比，自动刷新或提示刷新（上游 li/main 同款机制）。
+    let lastNotifiedBuildId = getActiveWebBuildId();
+    let webWatchTimer: ReturnType<typeof setTimeout> | null = null;
+    let webWatcher: any = null;
+
+    const notifyIfWebChanged = () => {
+        const nextBuildId = getActiveWebBuildId();
+        if (nextBuildId && nextBuildId !== lastNotifiedBuildId) {
+            lastNotifiedBuildId = nextBuildId;
+            ctx.io?.emit('panel:version', { webBuildId: nextBuildId, ts: Date.now() });
+        }
+    };
+
+    try {
+        const versionFile = path.join(path.resolve(require('../../config/runtime-paths').getWebDistRoot()), 'version.json');
+        const watchDir = path.dirname(versionFile);
+        const watchName = path.basename(versionFile);
+        if (fs.existsSync(watchDir)) {
+            webWatcher = fs.watch(watchDir, (_eventType: string, filename: string | Buffer | null) => {
+                if (filename && String(filename) !== watchName) return;
+                if (webWatchTimer) clearTimeout(webWatchTimer);
+                webWatchTimer = setTimeout(notifyIfWebChanged, 150);
+                webWatchTimer.unref?.();
+            });
+            webWatcher.unref?.();
+            webWatcher.on?.('error', () => {
+                // 临时文件系统上的 watcher 错误直接忽略
+            });
+        }
+    } catch {
+        // ignore fs.watch unsupported environments
+    }
+
     ctx.server?.once('close', () => {
         // 面板关掉时丢掉未发出的日志批次，别留一个定时器吊住进程。
         realtimeLogBatcher.reset();
+        if (webWatchTimer) {
+            clearTimeout(webWatchTimer);
+            webWatchTimer = null;
+        }
+        try {
+            webWatcher?.close?.();
+        } catch {
+            // ignore close error
+        }
+        webWatcher = null;
     });
 }
 

@@ -2,8 +2,6 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/api'
 
-// 川蜀纪行的四个子页（出行 / 通行证 / 地图 / 图鉴）各自是独立 tab，
-// 但共享同一份 travel store，所以 detailTarget 要能区分到子页。
 export type ActivityTabKey = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu' | 'trip' | 'pass' | 'map' | 'memory'
 export type ActivityGameplayKey = 'stellar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu' | 'chuanshu'
 export type ActivityVariant = 'blue' | 'violet' | 'gold' | 'green'
@@ -1205,8 +1203,7 @@ function yshfBalanceCache(): Record<string, YshfBalanceCacheEntry> {
     const raw = store ? store.getItem(YSHF_BALANCE_CACHE_KEY) : null
     const parsed = raw ? JSON.parse(raw) : null
     return isRecord(parsed) ? parsed as Record<string, YshfBalanceCacheEntry> : {}
-  }
-  catch {
+  } catch {
     return {}
   }
 }
@@ -1221,8 +1218,7 @@ function writeYshfBalanceCache(key: string, entry: YshfBalanceCacheEntry) {
     const cache = yshfBalanceCache()
     cache[key] = entry
     store.setItem(YSHF_BALANCE_CACHE_KEY, JSON.stringify(cache))
-  }
-  catch {
+  } catch {
     // localStorage 不可用（隐私模式 / 配额满）时忽略，不影响主流程。
   }
 }
@@ -1375,8 +1371,7 @@ function keepCatalogOnRefresh(previous: Record<string, unknown>, incoming: unkno
   return { ...next, catalog: previousCatalog, catalogLoaded: true }
 }
 
-function normalizeQingMei(value: unknown): QingMeiActivityDto | null {
-  if (!isRecord(value))
+function normalizeQingMei(value: unknown): QingMeiActivityDto | null {  if (!isRecord(value))
     return null
   const raw = value
   const actions = record(raw.actions)
@@ -2075,6 +2070,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
   const actionError = ref('')
   const notice = ref('')
   const loadedAccountId = ref('')
+  /** 当前打开的活动详情 tab：写操作没回快照时只重读它，不重拉整份活动目录 */
+  const activeDetail = ref<{ accountId: string, gameplayKey: ActivityGameplayKey } | null>(null)
   const serverClockOffset = ref(0)
   const requestVersion = ref(0)
   const pendingLoads = new Map<string, Promise<boolean>>()
@@ -2100,8 +2097,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     summonWeatherRain: false,
     claimYishuHuanfuSeed: false,
     exchangeYishuHuanfuGoods: false,
-    importYishuHuanfuShareKey: false,
-    forgetYishuHuanfuShareKey: false,
+  importYishuHuanfuShareKey: false,
+  forgetYishuHuanfuShareKey: false,
     sellYishuHuanfuSweetPotato: false,
     shareYishuHuanfuShop: false,
     refreshYishuHuanfuQuote: false,
@@ -2214,6 +2211,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     const clientStartedAt = Date.now()
     loading.value = true
     error.value = ''
+    activeDetail.value = { accountId: requestedAccountId, gameplayKey }
     try {
       let detail: unknown
       let detailKey: 'season' | 'qixi' | 'qingMei' | 'charity' | 'weather' | 'yishuHuanfu' | null = null
@@ -2286,6 +2284,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
       loadedAccountId.value = ''
       serverClockOffset.value = 0
       clearWeatherFriends()
+      // 好友比价池是后端汇总的面板全账号好友、报价与当前账号无关；收购记录则由
+      // loadYishuHuanfuRecords() 内部的 accountId 守卫在换号时清理并重拉，这里无需清空。
     }
 
     try {
@@ -2392,26 +2392,31 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         }
       }
       else {
-        // 这类写操作的接口不回快照，只能重拉活动目录（/activities）。
-        // 但目录里**没有**当前打开活动的详情（qixi / yishuHuanfu / charity …），
-        // 而 applySnapshot 是整份替换 —— 直接 load 会把详情清成 null，
-        // 页面就变成「目标单价 0、可用蜜薯 --、兑换商店未加载」的空壳。
-        // 所以先把已有的详情留一份，load 完再把丢掉的补回去。
-        const before = snapshot.value
-        const kept: Record<string, unknown> = {}
-        for (const key of DETAIL_SNAPSHOT_KEYS) {
-          const previous = (before as unknown as Record<string, unknown>)[key]
-          if (previous)
-            kept[key] = previous
+        // 这类写操作的接口不回快照。优先只重读当前活动详情；loadDetails 是合并式更新，
+        // 不会把别的 tab 数据清掉，也不必重拉整份 /activities 目录。
+        const detail = activeDetail.value
+        if (detail && detail.accountId === requestedAccountId) {
+          await loadDetails(requestedAccountId, detail.gameplayKey)
         }
-        await load(requestedAccountId, true)
-        const after = snapshot.value as unknown as Record<string, unknown>
-        const missing = Object.keys(kept).filter(key => !after[key])
-        if (missing.length > 0) {
-          const restored: Record<string, unknown> = { ...after }
-          for (const key of missing)
-            restored[key] = kept[key]
-          snapshot.value = restored as unknown as ActivityCenterSnapshotDto
+        else {
+          // 没有详情上下文时（例如从列表直接操作）才退回目录刷新，
+          // 并保留已有详情，避免 applySnapshot 整份替换后页面变空壳。
+          const before = snapshot.value
+          const kept: Record<string, unknown> = {}
+          for (const key of DETAIL_SNAPSHOT_KEYS) {
+            const previous = (before as unknown as Record<string, unknown>)[key]
+            if (previous)
+              kept[key] = previous
+          }
+          await load(requestedAccountId, true)
+          const after = snapshot.value as unknown as Record<string, unknown>
+          const missing = Object.keys(kept).filter(key => !after[key])
+          if (missing.length > 0) {
+            const restored: Record<string, unknown> = { ...after }
+            for (const key of missing)
+              restored[key] = kept[key]
+            snapshot.value = restored as unknown as ActivityCenterSnapshotDto
+          }
         }
       }
       if (key === 'claimCharityProgress') {
@@ -2526,13 +2531,11 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
       yishuHuanfuRecordsNote.value = text(payload.message)
       yishuHuanfuRecordsLoaded.value = true
       return true
-    }
-    catch (error) {
+    } catch (error) {
       if (yishuHuanfuRecordsAccountId.value === requestedAccountId)
         yishuHuanfuRecordsNote.value = errorMessage(error, '收购记录加载失败')
       return false
-    }
-    finally {
+    } finally {
       // 只有仍然属于这个账号时才关掉 loading，避免旧请求把新账号的加载态提前结束。
       if (yishuHuanfuRecordsAccountId.value === requestedAccountId)
         yishuHuanfuRecordsLoading.value = false
@@ -2612,8 +2615,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         },
       })
       return true
-    }
-    catch {
+    } catch {
       return false
     }
   }
@@ -2701,8 +2703,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         },
       })
       return true
-    }
-    catch {
+    } catch {
       return false
     }
   }
@@ -2785,20 +2786,18 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         || (failed > 0 && scanError
           ? `已扫描 ${scanned} 个铺子，${failed} 个查询失败：${scanError}`
           : (scanned === 0
-              ? (blockedCount ? `本账号查价被服务端限了（${blockedCount} 家回「分享链接已失效」），换账号再扫一次` : '没有可查询的铺子')
-              : `已扫描 ${yishuHuanfuFriendShops.value.length} 个铺子`
-                + `${panelFriendCount ? `（含其它账号 ${panelFriendCount} 个）` : ''}`
-                + `${blockedCount ? `，本账号被限 ${blockedCount} 家没查到（标识都还在，换账号可查）` : ''}`
-                + `${failed ? `，${failed} 个查询失败` : ''}`
-                + `${pendingCount ? `，还有 ${pendingCount} 个候选待下一轮轮换` : ''}`))
+            ? (blockedCount ? `本账号查价被服务端限了（${blockedCount} 家回「分享链接已失效」），换账号再扫一次` : '没有可查询的铺子')
+            : `已扫描 ${yishuHuanfuFriendShops.value.length} 个铺子`
+              + `${panelFriendCount ? `（含其它账号 ${panelFriendCount} 个）` : ''}`
+              + `${blockedCount ? `，本账号被限 ${blockedCount} 家没查到（标识都还在，换账号可查）` : ''}`
+              + `${failed ? `，${failed} 个查询失败` : ''}`
+              + `${pendingCount ? `，还有 ${pendingCount} 个候选待下一轮轮换` : ''}`))
       return true
-    }
-    catch (scanError) {
+    } catch (scanError) {
       if (yishuHuanfuFriendShopsAccountId.value === requestedAccountId)
         yishuHuanfuFriendScanNote.value = errorMessage(scanError, '好友铺子比价失败')
       return false
-    }
-    finally {
+    } finally {
       if (yishuHuanfuFriendShopsAccountId.value === requestedAccountId)
         yishuHuanfuFriendShopsLoading.value = false
     }

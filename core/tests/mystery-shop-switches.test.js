@@ -55,7 +55,7 @@ test('开关从 UI 到 worker 的完整链路都有消费点', () => {
     const sharedState = read('src/models/store/shared-state.ts');
     const autoSrc = read('src/services/mystery-shop-auto.ts');
     const workerSrc = read('src/core/worker.ts');
-    const settings = read('../web/src/components/settings/AccountFeatureSettings.vue');
+    const settings = read('../web/src/components/settings/AutomationSettingsForm.vue');
 
     for (const key of [
         'mystery_shop_auto_buy',

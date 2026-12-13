@@ -18,9 +18,9 @@ const { createStellarActivityService } = require('./activity-center/stellar');
 const { createCharityActivityService } = require('./activity-center/charity');
 const { createQixiActivityService } = require('./activity-center/qixi');
 const { createQingMeiActivityService } = require('./activity-center/qingmei');
+const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
 const { createPetDiaryService } = require('./activity-center/pet-diary');
 const { createTravelService } = require('./activity-center/travel');
-const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
 const {
     createEmptyCharityRedFlowerState,
     loadCharityRedFlowerState,
@@ -431,16 +431,16 @@ async function buildActivityCenterSnapshot(shopOverride: any = null) {
     const qixiResult = await settleRequest(getCurrentQixiActivity);
     const qingMeiResult = await settleRequest(getCurrentQingMeiActivity);
     const charityResult = await settleRequest(getCurrentCharityRedFlowerActivity);
-    const weatherResult = await settleRequest(weatherActivityService.getCurrentWeatherActivity);
     const yishuHuanfuResult = await settleRequest(getCurrentYishuHuanfuActivity);
+    const weatherResult = await settleRequest(weatherActivityService.getCurrentWeatherActivity);
     const rawSeason = settledValue(seasonResult);
     const season = rawSeason ? normalizeSeason(rawSeason) : null;
     const solarTerms = solarResult.status === 'fulfilled' ? normalizeSolarTerms(solarResult.value) : null;
     const qixi = settledValue(qixiResult);
     const qingMei = settledValue(qingMeiResult);
     const charity = settledValue(charityResult);
-    const weather = settledValue(weatherResult);
     const yishuHuanfu = settledValue(yishuHuanfuResult);
+    const weather = settledValue(weatherResult);
 
     let shopResult: SettledEntry;
     if (shopOverride) {
@@ -461,6 +461,10 @@ async function buildActivityCenterSnapshot(shopOverride: any = null) {
         charityDonateLove: charity?.actions?.donateLove || { enabled: false, available: false, availabilityKnown: false },
         charityClaimDailyGift: charity?.actions?.claimDailyGift || { enabled: false, available: false, availabilityKnown: false },
         weatherResearch: weather?.actions?.advanceResearch || weather?.actions?.research || { enabled: false, available: false, availabilityKnown: false },
+        yishuHuanfuClaimSeed: yishuHuanfu?.actions?.claimSeed || { enabled: false, available: false, availabilityKnown: false },
+        yishuHuanfuSell: yishuHuanfu?.actions?.sell || { enabled: false, available: false, availabilityKnown: false },
+        yishuHuanfuShare: yishuHuanfu?.actions?.share || { enabled: false, available: false, availabilityKnown: false },
+        yishuHuanfuExchange: yishuHuanfu?.actions?.exchange || { enabled: false, available: false, availabilityKnown: false },
     };
     const activityWindows = settledValue(activityListResult) || [];
     return {
@@ -490,6 +494,10 @@ async function buildActivityCenterSnapshot(shopOverride: any = null) {
             charityClaimDailyGift: !!charity,
             weatherResearch: !!weather,
             yishuHuanfu: !!yishuHuanfu,
+            yishuHuanfuClaimSeed: !!yishuHuanfu,
+            yishuHuanfuSell: !!yishuHuanfu,
+            yishuHuanfuShare: !!yishuHuanfu,
+            yishuHuanfuExchange: !!yishuHuanfu,
         },
         actions,
         errors: {
@@ -520,24 +528,24 @@ function getActivityCenterSnapshot(shopOverride: any = null) {
     return request;
 }
 
+async function getRanchActivityDirectorySnapshot() {
+    const body = types.ActivityListRequest.encode({ game_scene_id: 2 }).finish();
+    const response = await sendMsgAsync('gamepb.activitypb.ActivityService', 'List', body);
+    const reply = types.ActivityListReply.decode(response.body);
+    // all_activities 是两边共用的时间目录；牧场只展示场景 2 实际下发的活动组。
+    const windows = reply.activities.flatMap((group: any) => [group, ...group.children]).map((entry: any) => ({
+        id: String(entry.activity.activity_id), name: entry.activity.name,
+        beginTime: int64Number(entry.activity.begin_time), endTime: int64Number(entry.activity.end_time),
+    }));
+    return { serverTime: getServerTimeSec(), activities: buildActivityDirectory(windows, null, null, null, null) };
+}
+
 async function getActivityDirectorySnapshot() {
     const activityWindows = await getActivityWindows();
     return {
         serverTime: getServerTimeSec(),
         activities: buildActivityDirectory(activityWindows, null, null, null, null, null, null, null),
     };
-}
-
-/** 牧场（场景 2）活动目录快照：与农场目录共用时间结构，只展示场景 2 实际下发的活动组。 */
-async function getRanchActivityDirectorySnapshot() {
-    const body = types.ActivityListRequest.encode({ game_scene_id: 2 }).finish();
-    const response = await sendMsgAsync('gamepb.activitypb.ActivityService', 'List', body);
-    const reply = types.ActivityListReply.decode(response.body);
-    const windows = reply.activities.flatMap((group: any) => [group, ...group.children]).map((entry: any) => ({
-        id: String(entry.activity.activity_id), name: entry.activity.name,
-        beginTime: int64Number(entry.activity.begin_time), endTime: int64Number(entry.activity.end_time),
-    }));
-    return { serverTime: getServerTimeSec(), activities: buildActivityDirectory(windows, null, null, null, null, null, null, null, null) };
 }
 
 const petDiaryService = createPetDiaryService({
@@ -588,6 +596,11 @@ const travelService = createTravelService({
     itemDto,
     businessError,
     serializeMutation,
+    // 明信片持卡回包（GetFriendCardCounts）只有 uid，没有昵称：缺名字时回退到好友列表。
+    // 好友列表自己会合并同优先级请求，这里按低优先级取，不抢巡田/活动的通道。
+    getFriendList: (forceSync: boolean, priority: 'low' | 'normal') => (
+        require('./friend/api').getAllFriends(forceSync, priority)
+    ),
 });
 
 module.exports = {
@@ -649,10 +662,12 @@ module.exports = {
     importYishuHuanfuShareKey: yishuHuanfuService.importYishuHuanfuShareKey,
     forgetYishuHuanfuShareKey: yishuHuanfuService.forgetYishuHuanfuShareKey,
     getTravelActivity: travelService.getTravelActivity,
+    getTravelTrip: travelService.getTravelTrip,
+    getTravelMemory: travelService.getTravelMemory,
+    getTravelInvites: travelService.getTravelInvites,
     placeTravelItem: travelService.placeTravelItem,
     sendTravelInvite: travelService.sendTravelInvite,
     acceptTravelInvite: travelService.acceptTravelInvite,
-    refuseTravelInvite: travelService.refuseTravelInvite,
     claimTravelInitialItem: travelService.claimTravelInitialItem,
     claimTravelLetter: travelService.claimTravelLetter,
     claimTravelSettle: travelService.claimTravelSettle,
@@ -661,6 +676,14 @@ module.exports = {
     /** 明信片：碎片解锁 + 好友持卡查询（CardBookService） */
     unlockTravelCard: travelService.unlockTravelCard,
     getTravelCardHolders: travelService.getTravelCardHolders,
+    /** 明信片社交：收件箱 / 赠卡 / 求卡 / 收赠卡 / 同意 / 谢绝 / 标已读 */
+    getTravelCardInbox: travelService.getTravelCardInbox,
+    giftTravelCard: travelService.giftTravelCard,
+    requestTravelCard: travelService.requestTravelCard,
+    claimTravelCardGift: travelService.claimTravelCardGift,
+    agreeTravelCardRequest: travelService.agreeTravelCardRequest,
+    declineTravelCardRequest: travelService.declineTravelCardRequest,
+    markTravelCardsRead: travelService.markTravelCardsRead,
     withdrawTravelDog: travelService.withdrawTravelDog,
     deployTravelDog: travelService.deployTravelDog,
     getTravelMap: travelService.getTravelMap,

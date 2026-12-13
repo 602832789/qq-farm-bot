@@ -100,6 +100,10 @@ export interface AutomationConfig extends RanchAutomationConfig {
 
   // ---- 好友互动 / 密友自动化 ----
   /** 总开关：默认关闭；开启后也只对用户显式选定的好友放道具。 */
+  solar_calendar_claim_events: boolean;
+  solar_calendar_claim_seasons: boolean;
+  solar_calendar_answer_quiz: boolean;
+  // 密友自动化：对选定密友放农场级互动道具、领取互动/等级奖励；间隔由用户自定。
   close_friend_auto_enabled: boolean;
   /** 执行间隔（分钟），5 ~ 1440，默认 30。 */
   close_friend_auto_interval_minutes: number;
@@ -111,10 +115,11 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_enabled: boolean;
   travel_auto_claim_letter: boolean;
   travel_auto_claim_settle: boolean;
-  /** 旧版旅行战令开关，仅为兼容历史存档保留；实际领取由 chuanshu_auto_claim_pass 独立控制。 */
+  /** 旅行战令开关：已并入常驻宠物旅行循环（travel_auto_enabled 启停）。 */
   travel_auto_claim_pass: boolean;
-  /** 川蜀纪行限时活动：独立领取已达成战令档位，不随常驻宠物旅行总开关启停。 */
-  chuanshu_auto_claim_pass: boolean;
+  /** 出行初始道具（见面礼）：空请求、服务端幂等，重复调用不会重复发奖。 */
+  travel_auto_claim_initial: boolean;
+  /** @deprecated 旧的自动出游开关，已合并进 travel_auto_enabled；保留字段只为兼容旧配置。 */
   travel_auto_start_trip: boolean;
   travel_auto_buy_food: boolean;
   /** 库存为 0 时允许用来买食物的货币：默认只开金币 */
@@ -217,6 +222,16 @@ export interface AutomationConfig extends RanchAutomationConfig {
   muge_handbook_claim: boolean;
   muge_personality_settle: boolean;
   muge_auto_answer: boolean;
+  /** 自动收取好友赠来的明信片（重复卡会由服务端折成碎片，一并收下） */
+  travel_auto_claim_card: boolean;
+  /** 自动邀请同游：只在出发后 60 分钟窗口内、且只邀请白名单里的好友 */
+  travel_auto_invite: boolean;
+  /** 自动接受同游邀请：只接受白名单里的好友，自己已在旅行中时不接受 */
+  travel_auto_accept_invite: boolean;
+  /** 自动邀请白名单（好友 uid；空列表=一个都不邀请，不是「全部」） */
+  travel_auto_invite_uids: string[];
+  /** 自动接受白名单（好友 uid；空列表=一个都不接受） */
+  travel_auto_accept_uids: string[];
 }
 
 export interface IntervalConfig {
@@ -311,6 +326,35 @@ export interface OfflineReminder {
   offlineDeleteSec: number;
 }
 
+/** QQ 机器人单聊推送（重要日志）配置 */
+export interface QqBotPushUser {
+  openid: string;
+  nickname: string;
+  avatar: string;
+  lastSeenAt: number;
+}
+
+export interface QqBotPushConfig {
+  /** 推送渠道里的总开关：关闭时卡片隐藏、服务不启动（默认关闭） */
+  channelEnabled: boolean;
+  enabled: boolean;
+  appId: string;
+  appSecret: string;
+  openid: string;
+  eventKeys: string[];
+  batchWindowSec: number;
+  dailyLimit: number;
+  minuteLimit: number;
+  includeIcons: boolean;
+  includeAvatars: boolean;
+  showAccount: boolean;
+  offlineNotify: boolean;
+  reloginEnabled: boolean;
+  /** 账号ID -> 接收用户 openid 列表；未配置的账号用默认 openid */
+  accountRoutes?: Record<string, string[]>;
+  discoveredUsers?: QqBotPushUser[];
+}
+
 export interface UIConfig {
   theme: 'light' | 'dark';
 }
@@ -379,4 +423,6 @@ export interface GlobalConfig {
   offlineReminder: OfflineReminder;
   smtp: SmtpConfig;
   systemConfig: SystemConfig | null;
+  /** QQ 机器人单聊推送（重要日志聚合）。 */
+  qqBotPush: QqBotPushConfig;
 }

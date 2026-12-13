@@ -76,22 +76,6 @@ async function loadProto(): Promise<void> {
     for (const name of ['MugeListReply', 'MugeOperateRequest', 'MugeOperateReply']) {
         types[name] = root.lookupType(`gamepb.activitypb.${name}`);
     }
-    // 以薯换福：请求类型走 Operate 的 cmd 槽位，状态槽在 ActivityData.field 130。
-    for (const name of [
-        'ActivityData',
-        'YshfState',
-        'YshfCatalog',
-        'YshfClaimSeedRequest',
-        'YshfShopQueryRequest',
-        'YshfSellRequest',
-        'YshfExchangeRequest',
-        'YshfRecordRequest',
-        'YshfClaimCommissionRequest',
-        'YshfCatalogRequest',
-        'YshfShareRequest',
-    ]) {
-        types[name] = root.lookupType(`gamepb.activitypb.${name}`);
-    }
 
     types.MilkTeaOperateReply = root.lookupType('gamepb.activitypb.MilkTeaOperateReply');
     types.MilkTeaGetGroupReply = root.lookupType('gamepb.activitypb.MilkTeaGetGroupReply');
@@ -132,6 +116,19 @@ async function loadProto(): Promise<void> {
         'GetFriendCardCountsReply',
         'UnlockCardByFragmentRequest',
         'UnlockCardByFragmentReply',
+        'GetCardInboxRequest',
+        'GetCardInboxReply',
+        'CardOrderRequest',
+        'GiftCardReply',
+        'RequestCardReply',
+        'ClaimCardGiftRequest',
+        'ClaimCardGiftReply',
+        'AgreeCardRequestRequest',
+        'AgreeCardRequestReply',
+        'RejectCardRequestRequest',
+        'RejectCardRequestReply',
+        'ClearNewCardsRequest',
+        'ClearNewCardsReply',
     ]) {
         types[`CardBook${name}`] = root.lookupType(`gamepb.cardbookpb.${name}`);
     }

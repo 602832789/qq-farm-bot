@@ -16,7 +16,7 @@ const read = rel => fs.readFileSync(path.join(webRoot, rel), 'utf8').replace(/\r
 
 const panel = read('src/components/RunLogPanel.vue')
 const layout = read('src/layouts/DefaultLayout.vue')
-const featureSettings = read('src/components/settings/AccountFeatureSettings.vue')
+// AccountFeatureSettings 已删除，设置页计数胶囊改锁全局样式与 SettingsSection 体系。
 const pushManager = read('src/components/settings/PushChannelsManager.vue')
 const globalCss = read('src/style.css')
 
@@ -41,9 +41,7 @@ test('活动详情布局同时覆盖农场与牧场路由', () => {
   assert.match(layout, /is-activity-detail/, '布局类仍要挂到内容区')
 })
 
-test('设置页计数文本用统一高对比胶囊，同类型计数全部复用', () => {
-  assert.match(featureSettings, /class="settings-count-badge ml-auto"[\s\S]{0,120}已开启/, '已开启计数要用胶囊样式')
-  assert.match(featureSettings, /class="settings-count-badge ml-auto"[\s\S]{0,80}个模块/, '同类型的模块数也要复用')
+test('设置页计数胶囊样式保留在全局样式里（组件删除后供复用）', () => {
   assert.match(globalCss, /\.settings-count-badge \{/, '胶囊样式必须定义在全局样式里')
   const start = globalCss.indexOf('.settings-count-badge {')
   const block = globalCss.slice(start, globalCss.indexOf('}', start))

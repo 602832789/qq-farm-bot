@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.53.0 | #359 | 2026-12-14 | 同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路 | — |
 | v3.52.3 | #358 | 2026-12-12 | 修复首屏日志被实时订阅清空与账号未就绪时数据不加载 | — |
 | v3.52.2 | #357 | 2026-12-12 | 川蜀纪行页切账号沿用旧季情数据修正并补回 v3.52.1 记录 | — |
 | v3.52.1 | #356 | 2026-12-12 | 常规更新 | — |
@@ -328,6 +329,118 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-13 · v3.53.0（#359） · 同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路
+
+同步点 `95bc1a86` → `d54d72dd`（8 个提交）→ `b7265229`（1 个提交，宠物旅行页重做 + 账号切换数据隔离），共两批 9 个提交。上游把设置页整体重写（设置分区 `SettingsSection` + `AutomationSettingsForm` 单表单、删除 `AccountFeatureSettings` 模块卡片体系），本地在这套新结构上完成 QQ 推送前端接线与面板版本监控，并保留全部本地定制。web 全量 489 绿、vue-tsc 0、eslint 0-0；后端基线 1477 绿未动。
+
+#### 一、上游增量范围与取舍
+
+| 提交 | 内容 | 处置 |
+| --- | --- | --- |
+| `336f3d68` | 同游邀请列表撞网关限流时不再把好友清零 | 采纳 |
+| `5ef05422` | 换岗收回后按新快照重判，收不回来就恢复守护位 | 采纳 |
+| `00d77470` | 不可选卡统一灰阶，出发不再无条件弹收回确认 | 采纳 |
+| `1a33b5b2` | 旅行回包兼容与分区刷新，精简同游邀请和自动化开关 | 采纳 |
+| `67a61bba` | 明信片社交与旅行自动化三项，下线以薯换福 | 部分采纳（见第三节） |
+| `e45b0e11` | 明信片选人面板改用持卡回包并补齐昵称 | 采纳 |
+| `1d201ddb` | 对齐客户端 1.18.1.20_20261210 | 采纳 |
+| `d54d72dd` | tsdk 升级 v3.9.0.1797075610 / v3.9.0.1797074874 | 采纳 |
+
+`AccountFeatureSettings.vue` 上游已删除（本地 `git rm`）；上游重写后的 `Settings.vue` / `AutomationSettingsForm.vue` 整体吸收，本地定制按第四节逐项迁回。
+
+#### 二、QQ 推送前端接线（新增功能）
+
+- `web/src/components/settings/QQBotPushSettings.vue`：网关状态、用户绑定（头像/选择/手动填 openid）、事件勾选、文案与图片消息编辑（`PushMessageCard.vue` 解析「名字 #Npx #Npx」图标记）。
+- `web/src/stores/qqBotPush.ts`：`config/status` 拉取与保存、5s 轮询、脏标记与 `syncing` 防回写环。
+- 后端配套 `core/src/config/qq-bot-push.ts` 与 `core/src/services/qq-bot-push.ts`（网关连接与事件采集），设置页「推送渠道」分区挂载。
+
+#### 三、以薯换福：上游下线，本地按目录可见性保留
+
+上游 `67a61bba` 删除以薯换福自动化入口；本地 `YishuHuanfuActivityPanel`（12 个配置键的完整面板）与目录可见性判定保留——`yishuEnded` 按 gameplayKey `yishuhuanfu` + 活动 ID `20261117xx` + 名称「以薯换福」匹配，`unknownIsEnded: true`，目录未加载先显示。守护测试 `yishu-activity-panel.test.mjs` 改写为「挂载分区外不得出现 `yishu_` 键」的负向锁。
+
+#### 四、设置页重写吸收与守护测试改写（9 个）
+
+上游删除 `AccountFeatureSettings` 后，9 个守护测试的意图逐个迁到新结构：
+
+- `fertilizer-switch-spacing`：`automation-grid` 容器 + 本地独有的 `fertilizer_2x2_ripen` 开关。
+- `mystery-shop-history`：四货币开关同组断言改为子面板逐键定位；「已开启货币汇总」在 `AutomationSettingsForm` 补 `mysteryShopEnabledCurrencies` computed + 汇总行。
+- `mystery-shop-notify`：补「消息与外部推送」说明文案与总开关清空联动 watch（关闭自动购买时清两个提醒）。
+- `ranch-automation-config`：`RANCH_MODULE_SWITCHES` 分组卡守护改锁 `ranchSwitches` / `ranchFriendSwitches` 两常量数组 v-for 渲染；顺带修复 `ranch_market_organic` 总开关漏挂（上游新表单 23 键只有 22）。
+- `settings-cleanup`：快乐不独享三开关在新表单补分区（`shareRewardEnded` 目录可见性）。
+- `settings-nav-mobile`：旧「三列网格 + 图标盒」被上游新导航（窄屏横向滚动 pill + 宽屏 sticky 侧栏）有意取代，改锁新形态的滚动/不换行/侧栏竖线。
+- `yishu-activity-panel`：见第三节。
+- `settings-integrity`：补回「切页签不覆盖资本模式草稿」测试（`petPage` 断言），下线提醒草稿保护改锁 `syncLocalOfflineSettings` 内部分支。
+- `version.test`：快成熟默认 300 秒断言迁到新表单（`|| 300` + 文案）。
+
+#### 五、面板版本监控全链路（本地新写，对齐上游机制）
+
+- `core/src/controllers/admin/web-version.ts`：读 `getWebDistRoot()/version.json`，mtime+size 缓存，暴露 `getActiveWebBuildId()`（不依赖上游已删的 session-contract 包）。
+- `socket.ts`：`ready` 事件带 `webBuildId`；`fs.watch(web/dist)` 150ms 防抖广播 `panel:version`。
+- `web/src/utils/panel-update.ts` + `stores/app-update.ts`：`evaluateWebBuildChange` 三态判定（none / auto_reload / prompt_refresh）、`editGuards` 未保存编辑拦截、30s 轮询 + visibilitychange/focus 监控。
+- `stores/status.ts`：`realtimeReconnecting` / `realtimeReconnectCount` / `serverWebBuildId`，区分首连与重连。
+- `PanelStatusBanner.vue` + `App.vue`：重连警示 pill 与「刷新面板」提示。
+
+#### 六、上游同步弄丢的本地防护，逐项恢复
+
+- `stores/setting.ts`：`fetchSettings` 回到 `createRequestGuard` 统一守卫（上游版手写 `fetchRevision` 被 request-guard 闸门拦下）。
+- `stores/activity-center.ts` `reset()`：补回 `pendingLoads.clear()`（切号在途 loadDetails 作废）。
+- `stores/activity-center.ts` 好友比价提示：补回 `payload.errorMessage` 透传（有失败时显示「N 个查询失败：<真实原因>」）。
+- `views/Settings.vue`：`emailClaimHour` 校验链（`parseHourOfDay` + 前端拦截在请求之前）在 `saveAutomationSettings` 与 `saveStrategySettings` 双入口恢复。
+- `settings-reachable-switches` / `ended-activity-switches` / `api-contract` / `code-health`：4 条路径收敛（`/api/system/update/*` → `/api/system-update/*`）、`deployBusy` → `jobBusy`（本地后端字段）、Code 自动监听按 v3.25.16 决策剥离。
+
+#### 七、request-guard 闸门豁免说明
+
+上游重写的 `Settings.vue` 自带 5 处手写序号计数器（strategyLoad / seedOptions / bagSeeds / bagSort / preview），每处叠加 `accountId !== currentAccountId.value` 校验，语义与守卫等价；上游不携带该闸门测试，本地在 `request-guard.test.mjs` 对 `views/Settings.vue` 加白名单注释豁免，新增文件仍一律走 `createRequestGuard`。
+
+#### 八、构建与验证
+
+- web：`node --test tests/*.test.mjs` 489 绿；`vue-tsc --noEmit` 0；`npx eslint src tests` 0-0。
+- core：`tsc` EXIT=0；基线 1477 绿未受影响。
+- 构建：`vite build` 33.6s → `dist-verify` → 覆盖 `dist`，热同步覆盖层 `plant_images`（285 目录 / 1744 PNG）、川蜀 10 张、resource-icons 9 张同步前后不变，全 dist 2596 PNG 一致；`version.json` buildId 刷新。
+- 3007 冒烟：admin 页 200、`version.json` 已是新 buildId、新入口 `index-BUBA0ojj.js` 200（40865B，与磁盘一致）。
+- 真实浏览器视觉验收未执行（浏览器控制接口不可用），以产物核对与 HTTP 验收代替。
+
+
+#### 九、第二轮上游同步：`d54d72dd` → `b7265229`（宠物旅行页重做 + 账号切换隔离）
+
+上游第二批只有一个提交 `b7265229`（2026-12-13 22:14「优化宠物旅行页面并修复账号切换数据隔离」），源码侧 5 个文件、553 增 172 删。这 5 个文件全部落在本地已重写过的宠物旅行链路上，逐文件处置如下。
+
+| 文件 | 上游改动 | 本地改动 | 处置 |
+| --- | --- | --- | --- |
+| `web/src/stores/travel.ts` | 79 行：账号世代号 + 分区串行队列 + 各处 `version` 校验 | 40 行：仅 lint 形态（`catch` 换行、`SECTION_FIELDS` 逐行、非捕获组正则、删未用 `label`） | 全量采纳上游，`eslint --fix` 复原本地格式 |
+| `web/src/components/pet/PetTravelPanel.vue` | 7 行：切号 watch 改 `travelStore.load(nextId, true)` + `flush: 'sync'` | 210 行：宠物小屋版重设计 | 保留本地设计，只把切号 watch 换成上游版本 |
+| `.../chuanshu/ChuanshuMemoryTab.vue` | 69 行：删死代码 + 明信片双栏与日记卡样式 | 11 行：删同一批死代码 | 直接采用上游（两处改动完全重合） |
+| `.../chuanshu/ChuanshuMapTab.vue` | 61 行：纯 CSS（board 栅格、舞台 `min(62vh, 560px)`、侧栏滚动、560px 断点、主色替换硬编码橙） | 15 行：非空断言改显式兜底 + CSS 多行格式化 | 采用上游，重新落回本地那处 JS 兜底 |
+| `.../chuanshu/ChuanshuTripTab.vue` | 509 行：**全部在 style 块**（atlas 深绿头图、picker 卡片化、ask/buy 主题化弹窗、reduced-motion） | 601 行：**全部在 script + template**（折叠式「准备出发」头、倒计时/待结算标签、等级条前缀、`hero__facts` 条件渲染、文案） | 本地 script+template 原样 + 上游 style 整块吸收 + 末尾只补本地新增结构所需规则 |
+
+**travel.ts 采纳的具体防护**（都是本地缺的账号隔离缺口）：
+
+- 新增 `resetForAccount(id)`：`sequence++` 后清 `activity` / `pass` / `letterLog` / `cardHolders` / `error` / `loading` / `passLoading` / `pending`，再按新账号重读信件存档。
+- `load()` 空账号时若已有快照则 `resetForAccount('')`；账号变化时先 `resetForAccount(id)` 再拉取，杜绝上一个账号的旅行面板残留。
+- `loadPass` / `loadInvites` / `loadSection` / `loadCardHolders` 全部加 `const version = sequence` + 写回前 `version !== sequence` 判定，旧账号迟到的响应直接丢弃。
+- `loadSection` 新增 `sectionQueue` 串行链 + `SECTION_REQUEST_GAP_MS = 650` 节流：快速切 tab 不再形成分区 GET 突发（此前会撞网关限流）。
+- `loadCardHolders` 的 mutate key 从 `'cardHolders'` 改为 `cardHolders:${key}`，不同卡片的在途请求不再互相顶掉。
+- `loadInvites` / `loadSection` 额外要求 `loadedAccountId === id`，写回前还要确认 `activity` 仍在。
+
+**ChuanshuTripTab.vue 的合成口径**：上游把整页视觉换成「旅行地图册」（深绿遮罩 + 金色点缀 + `backdrop-filter`），本地那套「宠物小屋紧凑版」覆盖块（451 行，把 hero 压成浅色小卡）整体作废，只保留新结构独有的 8 组规则并改按深色头图调色：
+
+- `.hero__status`：待领取结算胶囊（原「领取游历结算」按钮已收进下方 settle 分区，头图只留状态）。
+- `.hero__countdown` / `small`：归家与恢复倒计时竖排标签。
+- `.levelbar__label`：等级条前缀「游历等级」，深色底用半透明白。
+- `.picker > button.picker__head`（含 `:hover` / `:focus-visible`）：折叠头从 `header` 换成 `button`，上游的 `header` 外观要按按钮重写。
+- `.picker__heading` / `.picker__eyebrow` / `.picker__heading strong` / `.picker__heading small` / `.picker__toggle` / `.picker__chevron`（含 `--up`）：上游 `.picker__head span` 会把嵌套 span 一起压成 12px，这里按结构逐个纠正。
+- 保留本地 `.pick:hover:not(:disabled)` 修正：真正不可点的卡不该有 hover 抬升。
+
+**验证**：
+
+- web：`node --test tests/*.test.mjs` 489 pass / 0 fail；`npx vue-tsc --noEmit` EXIT=0；`npx eslint src tests` 0 error / 0 warning。
+- core：`node --test tests/*.test.js` 1451 pass / 0 fail（上游本批未动后端）。
+- 构建：`vite build --outDir dist-verify --emptyOutDir` 28.9s；覆盖 `dist` 后 `dist/assets` 与产物 101 : 101 完全一致，并清掉上一版遗留的 49 个哈希文件；除热同步覆盖层外全 dist 1018 个文件与产物逐一相同（0 差异）。
+- 素材闸门：`plant_images` 285 目录 / 1744 PNG、`activity-assets/chuanshu` 110 PNG、`resource-icons` 9 张、全 dist 2596 PNG —— 同步前后完全不变。
+- 3007 冒烟：`/` 200、`version.json` buildId `3.52.3-358-1797178449994`、新入口 `assets/index-D6tuYyFV.js` 200（40865B，与磁盘一致）、`game-config/plant_images/Crop_1/1.png` 200、`activity-assets/chuanshu/collectIcon/icon_collect_6_1.png` 200。
+- 样式特异性修正：上游 `.picker__head span`（0,1,1）会压过本地 `.picker__eyebrow`（0,1,0），本地新增的 `picker__heading` / `picker__eyebrow` / `picker__toggle` 三条规则改写为 `.picker__head .xxx`（0,2,0）。
+
 
 ### 2026-12-12 · v3.52.3（#358） · 修复首屏日志被实时订阅清空与账号未就绪时数据不加载
 

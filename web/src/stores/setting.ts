@@ -2,7 +2,6 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import { parseHourOfDay } from '@/utils/hour-of-day'
-import { normalizeNotificationTemplates } from '@/utils/notification-template'
 import { createRequestGuard } from '@/utils/request-guard'
 
 export interface MilkTeaSeedPolicy {
@@ -23,8 +22,39 @@ export interface MilkTeaHirePolicy {
 type RanchFeedStage = 'any' | 'longest' | 'to_production' | 'near_harvest'
 
 export interface AutomationConfig {
-  /** 牧场等后续新增的开关按 key 直接读写，字段随后端配置扩展。 */
-  [key: string]: any
+  ranch_harvest?: boolean
+  ranch_buy?: boolean
+  ranch_upgrade?: boolean
+  ranch_activate_shed?: boolean
+  ranch_sell?: boolean
+  ranch_market_organic?: boolean
+  ranch_market_organic_poop?: boolean
+  ranch_market_organic_pinecone?: boolean
+  ranch_grass?: boolean
+  ranch_grass_buy?: boolean
+  ranch_grass_threshold_percent?: number
+  ranch_fill_cans?: boolean
+  ranch_feed_normal?: boolean
+  ranch_feed_normal_stage?: RanchFeedStage
+  ranch_feed_organic?: boolean
+  ranch_feed_organic_stage?: RanchFeedStage
+  ranch_clean?: boolean
+  ranch_stroke?: boolean
+  ranch_friend_steal?: boolean
+  ranch_friend_produce?: boolean
+  ranch_friend_clean?: boolean
+  ranch_friend_mosquito?: boolean
+  ranch_task?: boolean
+  ranch_illustrated?: boolean
+  ranch_share?: boolean
+  ranch_daily_benefit?: boolean
+  ranch_check_minutes?: number
+  ranch_strategy?: string
+  ranch_bag_fallback?: string
+  ranch_coop_animal?: number
+  ranch_shed_animal?: number
+  ranch_coop_cub_priority?: number[]
+  ranch_shed_cub_priority?: number[]
   farm?: boolean
   farm_harvest_tiangong?: boolean
   farm_push?: boolean
@@ -37,12 +67,10 @@ export interface AutomationConfig {
   sell?: boolean
   fertilizer?: string
   fertilizer_multi_season?: boolean
+  /** 2×2 作物快成熟判定秒数（本地增强：300 秒保持 100% 催熟命中）。 */
   fertilizer_2x2_ripen?: boolean
   fertilizer_land_types?: string[]
   fertilizer_smart_seconds?: number
-  /** 罐头使用时机（上游 PR #177）：普通与有机可分别设置。 */
-  ranch_feed_normal_stage?: RanchFeedStage
-  ranch_feed_organic_stage?: RanchFeedStage
   illustrated_auto_claim_rewards?: boolean
   illustrated_auto_buy_missing_seeds?: boolean
   illustrated_buy_skip_bag?: boolean
@@ -83,7 +111,6 @@ export interface AutomationConfig {
   star_solar_claim?: boolean
   star_solar_quiz_claim?: boolean
   star_record_claim?: boolean
-  // 牧歌初启
   // 牧歌初启自动化（BUGDey 版；muge_personality_settle 由自动答题流程内部驱动）
   muge_task_claim?: boolean
   muge_celebration_claim?: boolean
@@ -94,9 +121,7 @@ export interface AutomationConfig {
   // 青莓酒馆
   qingmei_seed_claim?: boolean
   qingmei_wine_brew?: boolean
-  // 以薯换福
-  // 开关只为对齐上游：上游只有 4 个子开关（任一为真即视为启用），没有总开关、
-  // 「定时比价」与「高价立即卖出」—— 这三项本地加过，已按「完全对齐上游」删除。
+  // 以薯换福（上游 67a61bba 已下线自动化，键仅为历史存档兼容保留）
   yishu_claim_seed?: boolean
   yishu_share?: boolean
   yishu_auto_sell?: boolean
@@ -105,7 +130,7 @@ export interface AutomationConfig {
   yishu_commission_interval_hours?: number
   yishu_sell_fallback_own?: boolean
   yishu_scan_friend_limit?: number
-  /** 两次比价之间的最小间隔（分钟）。对齐上游字段。 */
+  /** 两次比价之间的最小间隔（分钟）。 */
   yishu_scan_interval_minutes?: number
   yishu_sell_min_count?: number
   /** 好友收购价至少要高于自家这么多才卖。 */
@@ -114,12 +139,11 @@ export interface AutomationConfig {
   yishu_sell_keep_count?: number
   /** 到点之后才开始卖薯（"HH:MM"，空串 = 不限时段） */
   yishu_sell_after_time?: string
-  // 好友互动 / 密友自动化
-  /** 总开关；开启后只对选定好友放道具、领取密友互动与等级奖励。 */
+  solar_calendar_claim_events?: boolean
+  solar_calendar_claim_seasons?: boolean
+  solar_calendar_answer_quiz?: boolean
   close_friend_auto_enabled?: boolean
-  /** 执行间隔（分钟），5 ~ 1440，默认 30。 */
   close_friend_auto_interval_minutes?: number
-  /** 选定好友 GID；留空表示只领奖、不对任何好友放道具。 */
   close_friend_auto_gids?: string[]
   close_friend_auto_place_item?: boolean
   close_friend_auto_claim_reward?: boolean
@@ -127,15 +151,31 @@ export interface AutomationConfig {
   travel_auto_enabled?: boolean
   travel_auto_claim_letter?: boolean
   travel_auto_claim_settle?: boolean
-  /** 历史存档兼容；战令实际由下方川蜀纪行独立开关控制。 */
   travel_auto_claim_pass?: boolean
-  chuanshu_auto_claim_pass?: boolean
+  travel_auto_claim_initial?: boolean
+  /** @deprecated 已合并进 travel_auto_enabled，旧配置保留字段但界面不再展示 */
   travel_auto_start_trip?: boolean
   travel_auto_buy_food?: boolean
   travel_auto_buy_allow_gold?: boolean
   travel_auto_buy_allow_coupon?: boolean
   travel_auto_buy_allow_diamond?: boolean
   travel_auto_guard_swap?: boolean
+  /** 自动用碎片解锁缺失明信片（读取异常时停止） */
+  travel_auto_unlock_cards?: boolean
+  /** 优先消耗背包钻石食物 */
+  travel_auto_prioritize_owned_food?: boolean
+  /** 自动携带高价值玩具 */
+  travel_auto_carry_valuable_toy?: boolean
+  /** 自动收取好友赠来的明信片（重复卡折成的碎片一并收下） */
+  travel_auto_claim_card?: boolean
+  /** 自动邀请同游：只邀请白名单里的好友，出发后 60 分钟窗口内有效 */
+  travel_auto_invite?: boolean
+  /** 自动接受同游邀请：只接受白名单里的好友 */
+  travel_auto_accept_invite?: boolean
+  /** 自动邀请白名单（好友 uid；空 = 一个都不邀请） */
+  travel_auto_invite_uids?: string[]
+  /** 自动接受白名单（好友 uid；空 = 一个都不接受） */
+  travel_auto_accept_uids?: string[]
   // 七夕
   qixi_dew_use?: boolean
   qixi_bridge_build?: boolean
@@ -217,7 +257,6 @@ export interface FriendQuietHoursConfig {
   start?: string
   end?: string
   continueFarm?: boolean
-  harvestOnly?: boolean
 }
 
 export interface PushChannelOption {
@@ -262,21 +301,6 @@ export interface OfflineChannelConfig {
 export type PushChannelChange = Pick<OfflineChannelConfig, 'channel' | 'enabled'> & Partial<OfflineChannelConfig>
 
 export interface OfflineConfig {
-  templates?: import('@/utils/notification-template').NotificationTemplates
-  events?: Record<'account_offline' | 'friend_crop_forecast' | 'friend_crop_mature', string[]>
-  smtpEnabled?: boolean
-  barkEnabled?: boolean
-  barkAccountKeys?: Record<string, string>
-  barkLevels?: Record<import('@/utils/notification-template').NotificationEvent, string>
-  barkTestKey?: string
-  reloginUrlMode?: string
-  smtpHost?: string
-  smtpPort?: number
-  smtpUser?: string
-  smtpPass?: string
-  senderName?: string
-  recipientEmail?: string
-  emailContent?: string
   notificationTypes?: {
     offline: boolean
     mysteryArrival: boolean
@@ -286,32 +310,11 @@ export interface OfflineConfig {
   channel: string
   endpoint: string
   token: string
-  secret?: string
+  secret: string
   channels: OfflineChannelConfig[]
   title: string
   msg: string
   offlineDeleteSec: number
-}
-
-export interface AutoCodeRefreshConfig {
-  offlineEnabled: boolean
-  offlineDelaySeconds: number
-}
-
-export interface FriendMonitorConfig {
-  enabled: boolean
-  friendGids: number[]
-  barkKeys: Record<string, string>
-  intervalMinSec: number
-  intervalMaxSec: number
-  leadSeconds: number
-  forecastEnabled: boolean
-  matureEnabled: boolean
-  protectFriends: boolean
-}
-
-export function createDefaultFriendMonitor(): FriendMonitorConfig {
-  return { enabled: false, friendGids: [], barkKeys: {}, intervalMinSec: 180, intervalMaxSec: 300, leadSeconds: 120, forecastEnabled: true, matureEnabled: true, protectFriends: true }
 }
 
 const VALID_PUSH_CHANNELS = new Set(PUSH_CHANNEL_OPTIONS.map(item => item.value))
@@ -395,12 +398,13 @@ export function normalizeChannelEntry(raw: Partial<OfflineChannelConfig> | null 
   }
 }
 
-/**
- * 兼容上游命名：以本地这套更全的归一化（模板 / 邮件 / Bark / 好友监控字段）为底，
- * 再叠一层多渠道路由——channels 归一后回填主渠道字段，旧的单渠道字段继续可用。
- */
 export function normalizeOfflineConfig(config?: Partial<OfflineConfig>): OfflineConfig {
-  const base = normalizeOfflineReminder(config)
+  const rawChannel = String(config?.channel || 'webhook').trim().toLowerCase()
+  let channel = VALID_PUSH_CHANNELS.has(rawChannel) ? rawChannel : 'webhook'
+  let endpoint = String(config?.endpoint ?? '').trim()
+  let token = String(config?.token ?? '').trim()
+  let secret = String(config?.secret ?? '').trim()
+
   const hasExplicitChannels = Array.isArray(config?.channels)
   const channels: OfflineChannelConfig[] = []
   if (hasExplicitChannels) {
@@ -409,33 +413,43 @@ export function normalizeOfflineConfig(config?: Partial<OfflineConfig>): Offline
       const normalized = normalizeChannelEntry(item)
       if (!normalized)
         continue
-      // 同渠道只保留最后一条，保持配置里后写的覆盖先写的。
-      map.delete(normalized.channel)
+      if (map.has(normalized.channel))
+        map.delete(normalized.channel)
       map.set(normalized.channel, normalized)
     }
     channels.push(...map.values())
   }
   else {
-    const migrated = normalizeChannelEntry({
-      channel: base.channel,
-      endpoint: base.endpoint,
-      token: base.token,
-      secret: base.secret,
-      enabled: true,
-    })
+    const migrated = normalizeChannelEntry({ channel, endpoint, token, secret, enabled: true })
     if (migrated && isPushChannelConfigured(migrated))
       channels.push(migrated)
   }
 
   const primary = channels.find(c => c.enabled)
+  if (primary) {
+    channel = primary.channel
+    endpoint = primary.endpoint
+    token = primary.token
+    secret = primary.secret
+  }
+  else if (hasExplicitChannels) {
+    channel = 'webhook'
+    endpoint = ''
+    token = ''
+    secret = ''
+  }
+
+  const parsedDeleteSec = Number.parseInt(String(config?.offlineDeleteSec ?? 0), 10)
   return {
-    ...base,
-    channel: primary ? primary.channel : (hasExplicitChannels ? 'webhook' : base.channel),
-    endpoint: primary ? primary.endpoint : (hasExplicitChannels ? '' : base.endpoint),
-    token: primary ? primary.token : (hasExplicitChannels ? '' : base.token),
-    secret: primary ? primary.secret : (hasExplicitChannels ? '' : base.secret),
+    channel,
+    endpoint,
+    token,
+    secret,
     channels,
-    notificationTypes: config?.notificationTypes ? { ...config.notificationTypes } : base.notificationTypes,
+    notificationTypes: config?.notificationTypes ? { ...config.notificationTypes } : undefined,
+    title: typeof config?.title === 'string' ? config.title : '账号下线提醒',
+    msg: typeof config?.msg === 'string' ? config.msg : '账号下线',
+    offlineDeleteSec: Number.isFinite(parsedDeleteSec) && parsedDeleteSec >= 0 ? parsedDeleteSec : 0,
   }
 }
 
@@ -455,8 +469,6 @@ export interface SettingsState {
   intervals: IntervalsConfig
   friendQuietHours: FriendQuietHoursConfig
   automation: AutomationConfig
-  autoCodeRefresh: AutoCodeRefreshConfig
-  friendMonitor: FriendMonitorConfig
   ui: UIConfig
   offlineReminder: OfflineConfig
   stealDelaySeconds: number
@@ -536,55 +548,6 @@ const SAVEABLE_SETTINGS_KEYS: SaveableSettingsKey[] = [
   'autoAcceptHarvestStealSteal',
 ]
 
-export function createDefaultOfflineReminder(): OfflineConfig {
-  return {
-    templates: normalizeNotificationTemplates(),
-    events: {
-      account_offline: ['smtp', 'bark'],
-      friend_crop_forecast: ['smtp', 'bark'],
-      friend_crop_mature: ['smtp', 'bark'],
-    },
-    channel: 'webhook',
-    smtpEnabled: false,
-    barkEnabled: false,
-    barkAccountKeys: {},
-    barkLevels: {
-      account_offline: 'timeSensitive',
-      friend_crop_forecast: 'timeSensitive',
-      friend_crop_mature: 'critical',
-    },
-    reloginUrlMode: 'none',
-    endpoint: '',
-    token: '',
-    secret: '',
-    title: '账号下线提醒',
-    msg: '账号下线',
-    offlineDeleteSec: 0,
-    smtpHost: '',
-    smtpPort: 465,
-    smtpUser: '',
-    smtpPass: '',
-    senderName: '',
-    recipientEmail: '',
-    emailContent: '',
-    // 多渠道：旧配置只有单组 channel/endpoint/token，读盘时由 normalizeOfflineConfig 迁移成 channels。
-    channels: [],
-    notificationTypes: { offline: true, mysteryArrival: true, mysteryPurchase: true, rareShopPurchase: true },
-  }
-}
-
-function normalizeOfflineReminder(input: Partial<OfflineConfig> | null | undefined): OfflineConfig {
-  const base = createDefaultOfflineReminder()
-  return {
-    ...base,
-    ...(input || {}),
-    events: { ...base.events, ...input?.events } as OfflineConfig['events'],
-    templates: normalizeNotificationTemplates(input?.templates),
-    barkAccountKeys: { ...input?.barkAccountKeys },
-    barkLevels: { ...base.barkLevels, ...input?.barkLevels } as OfflineConfig['barkLevels'],
-  }
-}
-
 function createDefaultSettings(): SettingsState {
   return {
     plantingStrategy: 'max_exp',
@@ -595,10 +558,8 @@ function createDefaultSettings(): SettingsState {
     bagSeedFallbackStrategy: 'level',
     prioritize2x2Crops: true,
     intervals: {},
-    friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true, harvestOnly: true },
+    friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true },
     automation: {},
-    autoCodeRefresh: { offlineEnabled: true, offlineDelaySeconds: 60 },
-    friendMonitor: createDefaultFriendMonitor(),
     ui: {},
     offlineReminder: normalizeOfflineConfig(),
     stealDelaySeconds: 0,
@@ -656,15 +617,13 @@ export const useSettingStore = defineStore('setting', () => {
       bagSeedMultiLandReservationEnabled: data.bagSeedMultiLandReservationEnabled ?? defaults.bagSeedMultiLandReservationEnabled,
       bagSeedLandTypes: cloneValue(data.bagSeedLandTypes ?? defaults.bagSeedLandTypes),
       bagSeedFallbackStrategy: data.bagSeedFallbackStrategy ?? defaults.bagSeedFallbackStrategy,
-      prioritize2x2Crops: !!data.prioritize2x2Crops,
+      prioritize2x2Crops: data.prioritize2x2Crops ?? defaults.prioritize2x2Crops,
       intervals: cloneValue(data.intervals || defaults.intervals),
       friendQuietHours: {
         ...defaults.friendQuietHours,
         ...(cloneValue(data.friendQuietHours) || {}),
       },
       automation: cloneValue(data.automation || defaults.automation),
-      autoCodeRefresh: { ...defaults.autoCodeRefresh, ...(cloneValue(data.autoCodeRefresh) || {}) },
-      friendMonitor: { ...defaults.friendMonitor, ...(cloneValue(data.friendMonitor) || {}) },
       ui: cloneValue(data.ui || defaults.ui),
       offlineReminder: normalizeOfflineConfig(data.offlineReminder),
       stealDelaySeconds: data.stealDelaySeconds ?? defaults.stealDelaySeconds,

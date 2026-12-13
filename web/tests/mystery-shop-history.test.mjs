@@ -7,7 +7,7 @@ const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8'
 const solar = read('../src/views/SolarCalendar.vue')
 const panel = read('../src/components/commerce/MysteryShopPanel.vue')
 const store = read('../src/stores/commerce.ts')
-const settings = read('../src/components/settings/AccountFeatureSettings.vue')
+const settings = read('../src/components/settings/AutomationSettingsForm.vue')
 
 /** 取某个样式规则块（到第一个右花括号为止）。 */
 function rule(source, selector) {
@@ -42,7 +42,15 @@ test('store 暴露购买历史并在购买成功后自动刷新', () => {
 })
 
 test('功能模块神秘商人补齐钻石货币开关', () => {
-  assert.match(settings, /v-model="automation\.automation\.mystery_shop_allow_diamond" label="钻石"/)
-  assert.match(settings, /mystery_shop_allow_diamond && '钻石'/)
-  assert.match(settings, /grid gap-3 lg:grid-cols-4 sm:grid-cols-2/, '四种货币同组展示')
+  assert.match(settings, /v-model="settings\.automation\.mystery_shop_allow_diamond" label="钻石"/)
+  assert.match(settings, /mysteryShopEnabledCurrencies/, '已允许货币汇总随开关变化')
+  assert.match(settings, /mystery_shop_allow_diamond && '钻石'|'mystery_shop_allow_diamond', '钻石'/, '钻石参与货币汇总')
+  const subpanelStart = settings.indexOf('<div v-if="settings.automation.mystery_shop_auto_buy" class="automation-subpanel">')
+  assert.notEqual(subpanelStart, -1, '自动购买子面板存在')
+  const gridStart = settings.indexOf('class="automation-grid"', subpanelStart)
+  assert.notEqual(gridStart, -1, '货币开关组容器存在')
+  for (const key of ['mystery_shop_allow_gold', 'mystery_shop_allow_coupon', 'mystery_shop_allow_gold_bean', 'mystery_shop_allow_diamond']) {
+    const switchAt = settings.indexOf(`v-model="settings.automation.${key}"`, gridStart)
+    assert.notEqual(switchAt, -1, `${key} 与其余货币同组展示`)
+  }
 })

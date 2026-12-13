@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TravelActivityDto, TravelDogDto, TravelFoodDto, TravelInviteDto, TravelLetterLogDto } from '@/stores/travel'
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { GRAY_FILTER, travelAsset } from './assets'
+import { travelAsset } from './assets'
 
 const props = defineProps<{
   activity: TravelActivityDto | null
@@ -29,7 +29,6 @@ const emit = defineEmits<{
   'buy-food': [{ goodsId: string, count: number }]
   'invite': [uid: string]
   'accept': [uid: string]
-  'reject': [uid: string]
   'initial': []
   'join': [{ uid: string, inviteCode: string, nickname: string }]
   'unjoin': []
@@ -43,6 +42,8 @@ const foodId = ref('')
 const foodCount = ref(1)
 const toyId = ref('')
 const dogId = ref('')
+/** 行程中默认收起下次出发的配置，状态看板保持为首要信息。 */
+const prepareOpen = ref(true)
 const inviteUid = ref('')
 const nowTick = ref(Date.now())
 
@@ -274,7 +275,10 @@ function dogTone(dog: TravelDogDto): DogTone {
  * 能否给这只狗启用看护。
  *
  * 抓包「看护和收回.har」：收回后 current_dog_id 清空，此时即使另一只狗在旅行中，
- * 也可以对空闲的这只调用 DeployDog 启用看护 —— 守护与旅行只对同一只狗互斥。
+ * 也可以对另一只狗 DeployDog 启用看护 —— 守护与旅行只对同一只狗互斥。
+ * 2026-12-12 实网验证：**休息中的狗也能启用看护**（对非仙的斑点狗 state=0、
+ * 休息剩余 182 分钟时发 DeployDog，服务端 200，current_dog_id 变成它）。
+ * 所以「不能出游」不等于「不能看家」，这里只排除旅行中、已在守护、疲劳中。
  * 已有守护狗时不再显示其它狗的入口，避免误切守护位。
  */
 const guardDog = computed(() => {
@@ -285,7 +289,7 @@ const guardDog = computed(() => {
 function canGuard(dog: TravelDogDto): boolean {
   if (!dog || !dog.unlocked)
     return false
-  if (dog.guarding || dog.busy || isResting(dog) || dog.fatigued)
+  if (dog.guarding || dog.busy || dog.fatigued)
     return false
   return !guardDog.value
 }
@@ -440,10 +444,8 @@ const inviteCode = computed(() => props.activity?.invites.inviteCode ?? '')
 const busy = computed(() => props.pending ?? {})
 
 const friendKeyword = ref('')
-const expanded = ref(false)
 const uidOpen = ref(false)
 const failedAvatars = ref(new Set<string>())
-const VISIBLE_LIMIT = 8
 
 /**
  * 好友状态位：实测 ListSentInvites 的 entry.field 5。
@@ -510,10 +512,7 @@ const filteredRows = computed<TravelInviteDto[]>(() => {
     (row.nickname || '').toLowerCase().includes(keyword) || String(row.uid).includes(keyword)
   ))
 })
-const visibleRows = computed<TravelInviteDto[]>(() => (
-  expanded.value ? filteredRows.value : filteredRows.value.slice(0, VISIBLE_LIMIT)
-))
-const hiddenCount = computed(() => Math.max(0, filteredRows.value.length - visibleRows.value.length))
+const visibleRows = computed<TravelInviteDto[]>(() => filteredRows.value)
 
 function markAvatarFailed(uid: string) {
   failedAvatars.value = new Set(failedAvatars.value).add(uid)
@@ -547,8 +546,11 @@ function submitPlace() {
   // 玩具是可选行囊位：没库存时允许不带玩具出发（与自动化的选法一致）
   if (!foodId.value || !dogId.value || running.value || settlePending.value)
     return
-  // 守护与旅行互斥：有狗在看家时必须先收回，否则服务端会直接拒绝
-  if (guardDog.value) {
+  // 守护与旅行只对**同一只狗**互斥（抓包「看护和收回.har」：另一只狗在旅行时
+  // 仍可对空闲狗 DeployDog）。所以只有选中的正好是看家那只时才需要先收回；
+  // 选了别的空闲狗就直接出发，不必打断用户去问「是否收回看家的狗狗」。
+  // 保留这个分支是给数据陈旧兜底：刚启用了看护、界面还没刷到时下拉里可能仍选中它。
+  if (guardDog.value && guardDog.value.id === dogId.value) {
     recallAsk.value = true
     return
   }
@@ -595,16 +597,11 @@ function submitInvite() {
             <p>{{ heroSubtitle }}</p>
           </div>
         </div>
-        <button
-          v-if="settlePending"
-          type="button"
-          class="hero__settle"
-          :disabled="busy.claimSettle"
-          @click="emit('claim-settle')"
-        >
-          {{ busy.claimSettle ? '领取中…' : '领取游历结算' }}
-        </button>
-        <span v-else-if="heroClock" class="hero__clock">{{ heroClock }}</span>
+        <span v-if="settlePending" class="hero__status">待领取结算</span>
+        <div v-else-if="heroClock" class="hero__countdown">
+          <small>{{ running ? '距离归家' : '距离恢复' }}</small>
+          <span class="hero__clock">{{ heroClock }}</span>
+        </div>
         <button v-else type="button" class="hero__ghost" :disabled="busy.initial" @click="emit('initial')">
           {{ busy.initial ? '领取中…' : '领初始道具' }}
         </button>
@@ -636,6 +633,7 @@ function submitInvite() {
       </div>
 
       <div class="levelbar">
+        <span class="levelbar__label">游历等级</span>
         <span class="levelbar__lv">Lv.{{ level }}</span>
         <div class="levelbar__meter">
           <i :style="{ width: `${expPercent}%` }" />
@@ -648,7 +646,7 @@ function submitInvite() {
         </span>
       </div>
 
-      <dl class="hero__facts">
+      <dl v-if="running || settlePending" class="hero__facts">
         <div>
           <dt>宠物</dt>
           <dd class="hero__dog">
@@ -732,12 +730,25 @@ function submitInvite() {
       </ul>
     </section>
 
-    <section v-if="section !== 'coop'" class="picker">
-      <header class="picker__head">
-        <h3>准备出发</h3>
-        <span>食物决定去向，玩具影响事件</span>
-      </header>
+    <section v-if="section !== 'coop'" class="picker" :class="{ 'picker--collapsed': running || settlePending || !prepareOpen }">
+      <button
+        type="button"
+        class="picker__head"
+        :aria-expanded="!running && !settlePending && prepareOpen"
+        @click="!running && !settlePending && (prepareOpen = !prepareOpen)"
+      >
+        <span class="picker__heading">
+          <span class="picker__eyebrow">下一段旅程</span>
+          <strong>{{ running ? '宠物正在旅行' : settlePending ? '先领取本次结算' : '准备出发' }}</strong>
+          <small>{{ running ? '归家后即可再次安排旅行' : settlePending ? '结算完成后可重新选择行程' : '选择食物、玩具和宠物，安排一段旅程' }}</small>
+        </span>
+        <span v-if="!running && !settlePending" class="picker__toggle">
+          {{ prepareOpen ? '收起配置' : '展开配置' }}
+          <i :class="prepareOpen ? 'picker__chevron picker__chevron--up' : 'picker__chevron'" />
+        </span>
+      </button>
 
+      <template v-if="!running && !settlePending && prepareOpen">
       <div v-if="companion" class="coop">
         <span class="coop__dot" />
         <span class="coop__text">与 <b>{{ companion.nickname }}</b> 结伴出发（须在邀请窗口内）</span>
@@ -850,14 +861,14 @@ function submitInvite() {
       <div class="field">
         <div class="field__head">
           <span class="field__title">宠物犬<em>必选</em></span>
-          <span class="field__hint">空闲狗可点「看护」启用；守护中要先收回才能出游</span>
+          <span class="field__hint">休息中的狗也能点「看护」；选中守护中的狗出游前需先收回</span>
         </div>
 
         <div v-if="guardDog" class="guardbar">
           <img class="guardbar__art" :src="travelAsset(guardDog.image)" alt="">
           <div class="guardbar__text">
             <b>{{ guardDog.name }} 正在农场守护</b>
-            <small>收回后这只狗就能出门旅行</small>
+            <small>收回后重新检查状态；仍在休息的狗恢复后才能出游</small>
           </div>
           <button type="button" class="guardbar__btn" :disabled="busy.withdrawDog" @click="emit('withdraw-dog')">
             {{ busy.withdrawDog ? '收回中…' : '收回宠物' }}
@@ -871,7 +882,10 @@ function submitInvite() {
             class="pick pick--dog"
             :class="[
               `pick--${dogTone(dog)}`,
-              { 'pick--on': dogId === dog.id && !dogBlocked(dog).value },
+              {
+                'pick--on': dogId === dog.id && !dogBlocked(dog).value,
+                'pick--action': dog.guarding || canGuard(dog),
+              },
             ]"
             role="button"
             :tabindex="dogBlocked(dog).value ? -1 : 0"
@@ -884,7 +898,6 @@ function submitInvite() {
                 :src="travelAsset(dog.image)"
                 alt=""
                 loading="lazy"
-                :style="dog.unlocked ? null : { filter: GRAY_FILTER }"
               >
               <span v-else class="pick__art-text">{{ dog.name.slice(0, 1) }}</span>
             </span>
@@ -958,6 +971,7 @@ function submitInvite() {
           {{ running ? `${runningDogName}旅途中，等待归家` : settlePending ? '先领取游历结算' : busy.place ? '出发中…' : '出发旅行' }}
         </button>
       </div>
+      </template>
     </section>
 
     <section v-if="section === 'coop'" class="company">
@@ -1002,9 +1016,6 @@ function submitInvite() {
                   @click="emit('join', { uid: String(row.uid), inviteCode: row.inviteCode, nickname: row.nickname || String(row.uid) }); emit('accept', String(row.uid))"
                 >
                   {{ running ? '行程中' : '去准备' }}
-                </button>
-                <button type="button" class="mini" :disabled="busy.refuse" @click="emit('reject', String(row.uid))">
-                  忽略
                 </button>
               </div>
             </li>
@@ -1136,15 +1147,6 @@ function submitInvite() {
             <p v-else class="empty-line">
               好友列表为空，可用右上角「按 uid」邀请
             </p>
-
-            <button
-              v-if="!expanded && hiddenCount > 0"
-              type="button"
-              class="company__more"
-              @click="expanded = true"
-            >
-              展开其余 {{ hiddenCount }} 位
-            </button>
           </template>
         </div>
       </div>
@@ -1242,34 +1244,174 @@ function submitInvite() {
   --chuanshu-accent-soft: #fbeee2;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 .hero {
-  /* 纸色遮罩：把底图压成水印，保证浅/深色主题下文字都读得清 */
-  --hero-veil-top: rgb(255 253 246 / 82%);
-  --hero-veil-mid: rgb(255 253 246 / 86%);
-  --hero-veil-bottom: rgb(255 253 246 / 93%);
-  --hero-track: #eee4d2;
-  padding: 16px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background-color: var(--ui-surface-solid);
-  /* 顶部留出一点画的暖意，中下部文字密集处遮得更实 */
+  /* Travel atlas: the game artwork becomes a visible landscape, not a faint watermark. */
+  --hero-veil-top: rgb(25 52 41 / 72%);
+  --hero-veil-mid: rgb(25 52 41 / 50%);
+  --hero-veil-bottom: rgb(25 52 41 / 20%);
+  --hero-track: rgb(255 255 255 / 24%);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 190px;
+  padding: clamp(18px, 3vw, 28px);
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 30%, transparent);
+  border-radius: calc(var(--ui-radius-card) + 4px);
+  color: #fff;
+  background-color: #315a43;
   background-image:
-    linear-gradient(180deg, var(--hero-veil-top) 0%, var(--hero-veil-mid) 58%, var(--hero-veil-bottom) 100%),
+    linear-gradient(105deg, var(--hero-veil-top) 0%, var(--hero-veil-mid) 48%, var(--hero-veil-bottom) 100%),
     var(--hero-art);
-  background-position:
-    center,
-    center 58%;
-  background-size: auto, cover;
-  background-repeat: no-repeat, no-repeat;
-  box-shadow: var(--ui-shadow-sm);
+  background-position: center, center 55%;
+  background-size: cover, cover;
+  background-repeat: no-repeat;
+  box-shadow: 0 14px 34px color-mix(in srgb, var(--ui-primary) 16%, transparent);
+}
+.hero__top,
+.hero__progress,
+.hero__facts,
+.hero .levelbar,
+.hero .crew {
+  position: relative;
+  z-index: 1;
+}
+.hero__top {
+  align-items: flex-start;
+}
+.hero__who b,
+.hero__who p,
+.hero__facts dt,
+.hero__facts dd,
+.hero__clock,
+.hero .levelbar__exp {
+  color: #fff;
+}
+.hero__who b {
+  font-size: clamp(18px, 2vw, 25px);
+  letter-spacing: -0.025em;
+}
+.hero__who p {
+  max-width: 48ch;
+  margin-top: 6px;
+  color: rgb(255 255 255 / 84%);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.hero__avatar {
+  width: 54px;
+  height: 54px;
+  border: 1px solid rgb(255 255 255 / 42%);
+  border-radius: 17px;
+  color: #fff;
+  background: rgb(255 255 255 / 18%);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  backdrop-filter: blur(8px);
+}
+.hero__clock {
+  padding: 8px 13px;
+  border: 1px solid rgb(255 255 255 / 32%);
+  border-radius: 12px;
+  font-size: clamp(18px, 2vw, 25px);
+  background: rgb(13 34 25 / 28%);
+  backdrop-filter: blur(8px);
+}
+.hero__ghost {
+  border-color: rgb(255 255 255 / 38%);
+  color: #fff;
+  background: rgb(13 34 25 / 28%);
+}
+.hero__ghost:hover:not(:disabled) {
+  border-color: rgb(255 255 255 / 72%);
+  color: #fff;
+  background: rgb(13 34 25 / 42%);
+}
+.hero__settle {
+  min-height: 42px;
+  padding: 8px 16px;
+  border: 1px solid rgb(255 255 255 / 40%);
+  color: #244331;
+  background: #f7d98a;
+}
+.hero__progress {
+  height: 5px;
+  margin-top: 18px;
+  border-radius: 999px;
+  background: var(--hero-track);
+}
+.hero__progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #f7d98a;
+  box-shadow: 0 0 14px rgb(247 217 138 / 50%);
+}
+.hero .levelbar {
+  max-width: 640px;
+  margin-top: 16px;
+}
+.hero .levelbar__lv {
+  color: #294735;
+  background: #f7d98a;
+}
+.hero .levelbar__meter {
+  background: rgb(255 255 255 / 30%);
+}
+.hero .levelbar__meter i {
+  background: #fff;
+}
+.hero .levelbar__skills em {
+  color: #fff;
+  background: rgb(255 255 255 / 18%);
+}
+.hero .crew__tag--solo,
+.hero .crew__tag--coop {
+  border: 1px solid rgb(255 255 255 / 30%);
+  color: #fff;
+  background: rgb(255 255 255 / 16%);
+}
+.hero .crew__who {
+  color: rgb(255 255 255 / 90%);
+}
+.hero__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.hero__facts > div {
+  min-width: 112px;
+  padding: 8px 11px;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 12px;
+  background: rgb(13 34 25 / 27%);
+  backdrop-filter: blur(6px);
+}
+.hero__facts dt {
+  margin-bottom: 3px;
+  color: rgb(255 255 255 / 70%);
+  font-size: 10px;
+}
+.hero__facts dd {
+  font-size: 12px;
+  font-weight: 650;
+}
+.hero__facts .hero__tag {
+  border-color: rgb(255 255 255 / 28%);
+  color: #fff;
+  background: rgb(255 255 255 / 16%);
+}
+.hero__facts .hero__code {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
 }
 .dark .hero {
-  --hero-veil-top: rgb(26 31 37 / 84%);
-  --hero-veil-mid: rgb(26 31 37 / 88%);
-  --hero-veil-bottom: rgb(26 31 37 / 94%);
-  --hero-track: #333c44;
+  --hero-veil-top: rgb(10 25 19 / 78%);
+  --hero-veil-mid: rgb(10 25 19 / 56%);
+  --hero-veil-bottom: rgb(10 25 19 / 24%);
+  --hero-track: rgb(255 255 255 / 24%);
+  border-color: color-mix(in srgb, var(--ui-primary) 42%, transparent);
 }
 .hero__top {
   display: flex;
@@ -1374,11 +1516,7 @@ function submitInvite() {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--chuanshu-accent) 55%, transparent),
-    var(--chuanshu-accent)
-  );
+  background: linear-gradient(90deg, color-mix(in srgb, var(--chuanshu-accent) 55%, transparent), var(--chuanshu-accent));
   transition: width 0.4s ease;
 }
 .levelbar__exp {
@@ -1483,11 +1621,7 @@ function submitInvite() {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--chuanshu-accent) 62%, transparent),
-    var(--chuanshu-accent)
-  );
+  background: linear-gradient(90deg, color-mix(in srgb, var(--chuanshu-accent) 62%, transparent), var(--chuanshu-accent));
   transition: width 0.6s ease;
 }
 .hero__facts {
@@ -1625,11 +1759,9 @@ function submitInvite() {
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, #c9a227 40%, var(--ui-border));
   border-radius: 12px;
-  background: linear-gradient(
-    100deg,
+  background: linear-gradient(100deg,
     color-mix(in srgb, #f6e6b6 55%, var(--ui-surface-solid)),
-    var(--ui-surface-solid)
-  );
+    var(--ui-surface-solid));
 }
 .mailbox__badge {
   display: grid;
@@ -1771,28 +1903,109 @@ function submitInvite() {
 }
 .picker,
 .company {
-  padding: 16px;
+  padding: clamp(14px, 2vw, 22px);
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
   background: var(--ui-surface-solid);
   box-shadow: var(--ui-shadow-sm);
+}
+.picker {
+  border-top: 3px solid color-mix(in srgb, var(--ui-primary) 74%, var(--chuanshu-accent));
 }
 .picker__head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 18px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--ui-border);
 }
 .picker__head h3 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 750;
   color: var(--ui-ink);
+  letter-spacing: -0.02em;
 }
 .picker__head span {
-  font-size: 11px;
-  color: var(--ui-subtle);
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.picker__grid {
+  gap: clamp(12px, 1.8vw, 22px);
+}
+.picker__grid .field {
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  background: var(--ui-surface-soft);
+}
+.field__title {
+  font-size: 13.5px;
+}
+.picker__grid .picks {
+  max-height: clamp(250px, 42vh, 430px);
+  padding: 2px 4px 5px 0;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.picker__grid .pick {
+  min-height: 58px;
+  border: 1px solid transparent;
+  background: var(--ui-surface-solid);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.picker__grid .pick--on {
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 50%, var(--ui-border));
+  background: color-mix(in srgb, var(--chuanshu-accent-soft) 52%, var(--ui-surface-solid));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--chuanshu-accent) 10%, transparent);
+}
+.picker__foot {
+  bottom: 8px;
+  padding: 11px 12px 11px 16px;
+}
+.picker__go {
+  min-height: 44px;
+  padding-inline: 26px;
+  font-size: 13.5px;
+}
+@media (max-width: 900px) {
+  .company__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .company__col:first-child {
+    min-height: 0;
+  }
+}
+@media (max-width: 720px) {
+  .hero {
+    min-height: 0;
+    padding: 17px;
+    background-position: center, 62% center;
+  }
+  .hero__facts > div {
+    flex: 1 1 calc(50% - 8px);
+    min-width: 0;
+  }
+  .hero .levelbar {
+    flex-wrap: wrap;
+  }
+  .picker__head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .picker__grid .field {
+    padding: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .picker__grid .pick,
+  .hero__progress i,
+  .levelbar__meter i {
+    transition: none;
+  }
 }
 .coop {
   display: flex;
@@ -1933,12 +2146,10 @@ function submitInvite() {
   background: var(--ui-surface-solid);
   text-align: left;
   cursor: pointer;
-  transition:
-    border-color 0.15s ease,
-    background 0.15s ease,
-    transform 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
-.pick:hover:not(:disabled):not(.pick--off) {
+/* 只有「能选中」的卡才给抬升反馈；未获得/休息/旅行中/守护中都不该看起来可点 */
+.pick:hover:not(:disabled):not(.pick--off):not(.pick--lock):not(.pick--rest):not(.pick--trip):not(.pick--guard) {
   border-color: var(--ui-border-strong);
   transform: translateY(-1px);
 }
@@ -1947,26 +2158,65 @@ function submitInvite() {
   background: color-mix(in srgb, var(--chuanshu-accent-soft) 68%, var(--ui-surface-solid));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--chuanshu-accent) 18%, transparent);
 }
-.pick--off {
-  cursor: not-allowed;
-  background: var(--ui-surface-soft);
-}
-/* 没库存 / 未解锁：整卡灰掉，和游戏里一致的置灰态 */
-.pick--off .pick__art,
-.pick--off .pick__body {
-  filter: grayscale(1);
-  opacity: 0.55;
-}
 .pick__stock {
   color: var(--ui-muted);
 }
-/* 未获得：唯一使用灰图/灰字的态 */
-.pick--lock {
+
+/* ─── 不可选：全站一套灰阶 ─────────────────────────────────────────────
+   触发条件不同但视觉必须一致：未解锁（食物 Lv 不够）、无库存（玩具 0）、
+   未获得（狗没激活）、休息/疲劳（狗不能出游）。
+
+   以前是两套写法：物品卡用 `浅底 + 实线边框 + 内容灰度`，狗卡（.pick--lock）
+   用 `整卡 opacity .5 + 虚线边` —— 整卡降透明把边框一起吃掉，于是同一排里
+   狗卡「看着没边框、颜色也不对」。
+   现在统一成：浅底 + 实线弱边框 + 灰图 + 弱化文字，整卡不降透明，
+   保证边框永远看得见；能点动的按钮由 .pick__guard 单独给实心主色，
+   不会跟着卡片变灰（休息中的狗仍可「启用看护」）。 */
+.pick--off,
+.pick--lock,
+.pick--rest {
   cursor: not-allowed;
-  border-style: dashed;
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--ui-border);
+  border-style: solid;
+  opacity: 1;
+  box-shadow: none;
+  transform: none;
 }
-.pick--lock .pick__body b {
+/* 图灰程度：彻底不可用 = 全灰；休息/疲劳仍能看护 = 轻灰，别做得像报废 */
+.pick--off .pick__art img,
+.pick--lock .pick__art img {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+.pick--lock .pick__art img {
+  opacity: 0.45;
+}
+.pick--off .pick__art,
+.pick--lock .pick__art {
+  background: color-mix(in srgb, var(--ui-border) 30%, var(--ui-surface-soft));
+}
+/* 文字只弱化、不发糊：用 color 而不是整块 filter，徽章还得读得出来 */
+.pick--off .pick__body,
+.pick--lock .pick__body {
+  opacity: 0.75;
+}
+.pick--off .pick__body b,
+.pick--lock .pick__body b,
+.pick--off .pick__body small,
+.pick--lock .pick__body small {
   color: var(--ui-subtle);
+}
+/* 未获得的徽章也别留彩色，跟灰阶卡面统一；灰底上给白底+描边才看得清 */
+.pick--lock .pick__badges em,
+.pick--lock .pick__skills em {
+  filter: grayscale(1);
+  opacity: 0.85;
+}
+.pick--lock .badge--lock {
+  color: var(--ui-muted);
+  background: var(--ui-surface-solid);
+  border: 1px solid var(--ui-border);
 }
 /* 旅行中：蓝色，图片保持彩色 */
 .pick--trip {
@@ -1987,13 +2237,16 @@ function submitInvite() {
   border-color: color-mix(in srgb, #b4762b 44%, var(--ui-border));
   background: color-mix(in srgb, #b4762b 10%, var(--ui-surface-solid));
 }
-/* 待结算 / 疲劳：中性但不用灰图 */
-.pick--rest {
-  cursor: not-allowed;
-  background: var(--ui-surface-soft);
+/* 休息 / 疲劳：不能出游，但仍能「启用看护」。卡壳已跟不可选统一（灰底 + 实线），
+   这里只把图轻灰、正文保持正常对比 —— 倒计时要读得清，按钮也不能像禁用。
+   （想换成看家那只时，灰底正好表示「这只暂时出不了门」，语义与物品卡一致） */
+.pick--rest .pick__art img {
+  filter: grayscale(0.72);
+  opacity: 0.78;
 }
-.pick--rest .pick__art {
-  opacity: 0.85;
+/* 卡上有可执行动作时，hover 用主色边框，提示「这里能操作」 */
+.pick--action:hover {
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 42%, var(--ui-border));
 }
 .pick__art {
   position: relative;
@@ -2092,36 +2345,47 @@ function submitInvite() {
   color: var(--ui-subtle);
   background: var(--ui-surface-soft);
 }
-.pick__recall {
-  flex: none;
-  padding: 3px 9px;
-  border: 1px solid color-mix(in srgb, #b4762b 42%, transparent);
-  border-radius: 999px;
-  font-size: 10px;
-  color: #b4762b;
-  background: transparent;
-  cursor: pointer;
-}
-.pick__recall:hover:not(:disabled) {
-  background: color-mix(in srgb, #b4762b 12%, transparent);
-}
+/* 「收回 / 启用看护」是与卡片状态解耦的独立操作：
+   默认就是主色实心（能点的东西必须显眼），只有 disabled 才变灰。
+   卡片背景再暗，也不会把这里带灰 —— 这正是把「状态灰」和「按钮灰」分开的用意。 */
+.pick__recall,
 .pick__guard {
   flex: none;
-  padding: 3px 10px;
-  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 46%, transparent);
+  padding: 4px 11px;
   border-radius: 999px;
   font-size: 10px;
-  color: var(--chuanshu-accent);
-  background: transparent;
+  font-weight: 600;
+  line-height: 16px;
   cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, color 0.15s ease;
+}
+.pick__recall {
+  border: 1px solid color-mix(in srgb, #b4762b 52%, transparent);
+  color: #b4762b;
+  background: color-mix(in srgb, #b4762b 13%, var(--ui-surface-solid));
+}
+.pick__recall:hover:not(:disabled) {
+  background: color-mix(in srgb, #b4762b 22%, var(--ui-surface-solid));
+  box-shadow: 0 2px 8px color-mix(in srgb, #b4762b 24%, transparent);
+  transform: translateY(-1px);
+}
+.pick__guard {
+  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 52%, transparent);
+  color: var(--chuanshu-accent);
+  background: color-mix(in srgb, var(--chuanshu-accent) 13%, var(--ui-surface-solid));
 }
 .pick__guard:hover:not(:disabled) {
-  background: var(--chuanshu-accent-soft);
+  background: color-mix(in srgb, var(--chuanshu-accent) 22%, var(--ui-surface-solid));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--chuanshu-accent) 26%, transparent);
+  transform: translateY(-1px);
 }
 .pick__guard:disabled,
 .pick__recall:disabled {
   color: var(--ui-subtle);
   border-color: var(--ui-border);
+  background: var(--ui-surface-soft);
+  box-shadow: none;
+  transform: none;
   cursor: not-allowed;
 }
 .portion {
@@ -2307,9 +2571,7 @@ function submitInvite() {
   color: #fff;
   background: var(--chuanshu-accent);
   cursor: pointer;
-  transition:
-    filter 0.16s ease,
-    transform 0.16s ease;
+  transition: filter 0.16s ease, transform 0.16s ease;
 }
 .picker__go:hover:not(:disabled) {
   filter: brightness(1.06);
@@ -2377,8 +2639,19 @@ function submitInvite() {
 }
 .company__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 14px;
+  grid-template-columns: minmax(220px, 0.72fr) minmax(0, 1.8fr);
+  gap: 18px;
+  align-items: start;
+}
+.company__col {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ui-surface-soft) 62%, var(--ui-surface-solid));
+}
+.company__col:first-child {
+  min-height: 170px;
 }
 .company__head {
   display: flex;
@@ -2405,22 +2678,26 @@ function submitInvite() {
 .people {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   margin: 0;
   padding: 0;
   list-style: none;
+  /* 好友 / 邀请一多就撑高整页：列表自己滚，页面高度不随人数变化。 */
+  max-height: clamp(220px, 40vh, 400px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .person {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 9px;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 10px;
   border: 1px solid var(--ui-border);
   border-radius: 10px;
   background: var(--ui-surface-soft);
-  transition:
-    border-color 0.15s ease,
-    background 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 .person:hover {
   border-color: var(--ui-border-strong);
@@ -2563,9 +2840,7 @@ function submitInvite() {
   background: var(--ui-surface-soft);
   outline: none;
   appearance: none;
-  transition:
-    border-color 0.15s ease,
-    width 0.18s ease;
+  transition: border-color 0.15s ease, width 0.18s ease;
 }
 .company__search:focus {
   width: 148px;
@@ -2583,10 +2858,7 @@ function submitInvite() {
   background: var(--ui-surface-solid);
   cursor: pointer;
   white-space: nowrap;
-  transition:
-    color 0.15s ease,
-    border-color 0.15s ease,
-    background 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 .company__uid:hover {
   color: var(--ui-ink);
@@ -2616,76 +2888,79 @@ function submitInvite() {
 .company__input:focus {
   border-color: color-mix(in srgb, var(--chuanshu-accent) 52%, var(--ui-border));
 }
-.company__more {
-  width: 100%;
-  margin-top: 7px;
-  padding: 6px 0;
-  border: 1px dashed var(--ui-border);
-  border-radius: 9px;
-  font-size: 11px;
-  color: var(--ui-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.company__more:hover {
-  color: var(--ui-ink);
-  border-color: var(--ui-border-strong);
-}
 
-/* 收回确认弹窗：Teleport 到 body，用固定色 */
+/* 出游确认与行囊购买共用主题化弹窗外观 */
 .ask {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 80;
   display: grid;
   place-items: center;
-  padding: 18px;
-  background: rgb(28 20 12 / 52%);
-  backdrop-filter: blur(2px);
+  padding: 16px;
+  background: color-mix(in srgb, var(--ui-ink) 38%, transparent);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
 }
 .ask__card {
-  width: min(340px, 100%);
-  padding: 18px 20px 16px;
-  border: 1px solid #e6d0ab;
-  border-radius: 16px;
-  background: linear-gradient(180deg, #fffdf6, #fbf1dd);
-  box-shadow: 0 20px 52px rgb(40 26 10 / 32%);
-  text-align: center;
+  width: min(400px, 100%);
+  padding: 20px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-card);
+  color: var(--ui-ink);
+  background: var(--ui-surface-strong);
+  box-shadow: var(--ui-shadow-lg);
+  text-align: left;
 }
 .ask__card h3 {
   margin: 0 0 10px;
-  padding-bottom: 9px;
-  border-bottom: 1px dashed #e3cfae;
-  font-size: 14px;
-  font-weight: 700;
-  color: #7a5230;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--ui-border);
+  font-size: 16px;
+  font-weight: var(--fw-700);
+  color: var(--ui-ink);
 }
 .ask__card p {
-  margin: 0 0 16px;
+  margin: 0 0 20px;
+  color: var(--ui-muted);
   font-size: 13px;
-  color: #5b4a33;
+  line-height: 1.6;
 }
 .ask__foot {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1.35fr;
   gap: 10px;
 }
 .ask__foot button {
-  flex: 1;
-  padding: 8px 0;
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 600;
+  min-height: 40px;
+  border-radius: var(--ui-radius-control);
+  font-size: 13px;
+  font-weight: var(--fw-600);
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .ask__cancel {
-  border: 1px solid #dcc6a2;
-  color: #7a5230;
-  background: #fffaf0;
+  border: 1px solid var(--ui-border);
+  color: var(--ui-muted);
+  background: var(--ui-surface-soft);
+}
+.ask__cancel:hover {
+  border-color: var(--ui-border-strong);
+  color: var(--ui-ink);
 }
 .ask__ok {
-  border: 1px solid #6fae4f;
-  color: #fff;
-  background: linear-gradient(180deg, #8ecb62, #66a844);
+  border: 1px solid var(--ui-primary);
+  color: var(--ui-on-primary, #fff);
+  background: var(--ui-primary);
+}
+.ask__ok:hover {
+  filter: brightness(0.96);
+}
+.ask__foot button:focus-visible,
+.buy__close:focus-visible,
+.buy__stepper button:focus-visible,
+.buy__ok:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
 }
 
 /* 食物卡片：左侧选中区 + 右侧常驻「购买」按钮 */
@@ -2703,10 +2978,7 @@ function submitInvite() {
   line-height: 1.3;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background 0.15s ease,
-    color 0.15s ease,
-    border-color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 .pick__buy:hover {
   background: var(--chuanshu-accent);
@@ -2733,47 +3005,54 @@ function submitInvite() {
   background: linear-gradient(180deg, #6bc2f2, #3582c4);
 }
 
-/* 行囊食物购买弹层：与游戏内「购买」面板同构 */
+/* 行囊食物购买弹层：与出游确认共享主题表面与圆角 */
 .buy {
   position: relative;
-  width: min(360px, 100%);
-  padding: 22px 20px 18px;
-  border: 1px solid #e6d0ab;
-  border-radius: 18px;
-  background: linear-gradient(180deg, #fffdf6, #f9eed9);
-  box-shadow: 0 20px 52px rgb(40 26 10 / 32%);
+  width: min(420px, 100%);
+  max-height: min(680px, calc(100dvh - 32px));
+  overflow-y: auto;
+  padding: 20px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-card);
+  color: var(--ui-ink);
+  background: var(--ui-surface-strong);
+  box-shadow: var(--ui-shadow-lg);
 }
 .buy__close {
   position: absolute;
-  top: 10px;
+  top: 12px;
   right: 12px;
-  width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: 50%;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: var(--ui-radius-control);
   font-size: 18px;
   line-height: 1;
-  color: #8b6544;
-  background: #f2dfbe;
+  color: var(--ui-muted);
+  background: transparent;
   cursor: pointer;
 }
+.buy__close:hover {
+  color: var(--ui-ink);
+  background: var(--ui-surface-soft);
+}
 .buy__title {
-  margin: 0 0 14px;
-  padding-bottom: 9px;
-  border-bottom: 1px dashed #e3cfae;
-  font-size: 15px;
-  font-weight: 700;
-  text-align: center;
-  color: #7a5230;
+  margin: 0 42px 16px 0;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--ui-border);
+  font-size: 16px;
+  font-weight: var(--fw-700);
+  text-align: left;
+  color: var(--ui-ink);
 }
 .buy__item {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 10px;
-  border: 1px solid #eddbb9;
-  border-radius: 12px;
-  background: rgb(255 255 255 / 62%);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-surface-soft);
 }
 .buy__art {
   display: grid;
@@ -2784,8 +3063,8 @@ function submitInvite() {
   border-radius: 12px;
   font-size: 18px;
   font-weight: 700;
-  color: #9a7752;
-  background: #f7e9cf;
+  color: var(--ui-primary);
+  background: var(--ui-primary-soft);
   overflow: hidden;
 }
 .buy__art img {
@@ -2798,13 +3077,13 @@ function submitInvite() {
 }
 .buy__meta b {
   font-size: 14px;
-  color: #5b4128;
+  color: var(--ui-ink);
 }
 .buy__meta p {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
-  color: #967a5b;
+  color: var(--ui-muted);
 }
 .buy__stepper {
   display: flex;
@@ -2814,18 +3093,22 @@ function submitInvite() {
 }
 .buy__stepper button {
   flex: none;
-  width: 30px;
-  height: 28px;
-  border: 1px solid #dcc6a2;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-control);
   font-size: 15px;
-  color: #7a5230;
-  background: #fffaf0;
+  color: var(--ui-muted);
+  background: var(--ui-surface-strong);
   cursor: pointer;
 }
+.buy__stepper button:hover:not(:disabled) {
+  color: var(--ui-primary);
+  background: var(--ui-surface-soft);
+}
 .buy__stepper button:disabled {
-  color: #bca98d;
-  background: #f5ecdc;
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
   cursor: not-allowed;
 }
 .buy__stepper .buy__max {
@@ -2840,17 +3123,17 @@ function submitInvite() {
 }
 .buy__track input {
   width: 100%;
-  accent-color: #8ecb62;
+  accent-color: var(--ui-primary);
 }
 .buy__sum {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 9px;
-  border-top: 1px dashed #e3cfae;
+  padding-top: 12px;
+  border-top: 1px solid var(--ui-border);
   font-size: 12px;
-  color: #7a5230;
+  color: var(--ui-muted);
 }
 .buy__sum b {
   font-size: 14px;
@@ -2860,39 +3143,177 @@ function submitInvite() {
   align-items: center;
   gap: 4px;
   font-weight: 700;
-  color: #8a5a24;
+  color: var(--ui-warning);
 }
 .buy__balance {
   margin: 8px 0 12px;
-  font-size: 11px;
+  font-size: 12px;
   text-align: right;
-  color: #9b8467;
+  color: var(--ui-muted);
 }
 .buy__balance--low {
-  color: #c2543c;
+  color: var(--ui-danger);
 }
 .buy__ok {
   width: 100%;
-  padding: 10px 0;
-  border: 1px solid #6fae4f;
-  border-radius: 999px;
+  min-height: 42px;
+  padding: 10px 16px;
+  border: 1px solid var(--ui-primary);
+  border-radius: var(--ui-radius-control);
   font-size: 13px;
-  font-weight: 700;
-  color: #fff;
-  background: linear-gradient(180deg, #8ecb62, #66a844);
-  box-shadow: 0 4px 0 #568c36;
+  font-weight: var(--fw-600);
+  color: var(--ui-on-primary, #fff);
+  background: var(--ui-primary);
   cursor: pointer;
+  transition: filter 140ms ease, background-color 140ms ease;
+}
+.buy__ok:hover:not(:disabled) {
+  filter: brightness(0.96);
 }
 .buy__ok:disabled {
-  border-color: #d2c2a8;
-  color: #fff;
-  background: #b9ab95;
-  box-shadow: none;
+  border-color: var(--ui-border);
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
   cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ask__foot button,
+  .buy__ok {
+    transition: none;
+  }
 }
 @media (max-width: 400px) {
   .buy {
     padding: 20px 14px 16px;
+  }
+}
+
+/* ─── 宠物小屋版补充 ────────────────────────────────────────────────────
+   上游 atlas 版头图重设计（深色底 + 金饰）已整体吸收，这里只补本地新增
+   结构所需的规则：折叠式「准备出发」头、倒计时/待结算标签、等级条前缀。 */
+
+/* 待领取结算：原「领取游历结算」按钮已收进下方 settle 分区，头图只留状态 */
+.hero__status {
+  flex: none;
+  padding: 7px 13px;
+  border: 1px solid rgb(247 217 138 / 46%);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #f7d98a;
+  background: rgb(13 34 25 / 34%);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+/* 归家 / 恢复倒计时：标签 + 数字竖排 */
+.hero__countdown {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  padding: 6px 12px;
+  border: 1px solid rgb(255 255 255 / 32%);
+  border-radius: 12px;
+  background: rgb(13 34 25 / 28%);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.hero__countdown small {
+  font-size: 10px;
+  line-height: 1.3;
+  color: rgb(255 255 255 / 70%);
+}
+/* 等级条前缀标签：头图深色底，用半透明白 */
+.levelbar__label {
+  flex: none;
+  font-size: 10.5px;
+  color: rgb(255 255 255 / 72%);
+}
+/* 「准备出发」折叠头：本地把 header 换成 button，按按钮重写外观 */
+.picker > button.picker__head {
+  width: 100%;
+  align-items: center;
+  margin: 0 0 14px;
+  padding: 13px 16px;
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  color: var(--ui-ink);
+  text-align: left;
+  background: var(--ui-surface-solid);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.picker > button.picker__head:hover {
+  border-color: var(--ui-border-strong);
+}
+.picker > button.picker__head:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+}
+/* 上游 .picker__head span 会连嵌套 span 一起压成 12px，这里按结构逐个纠正 */
+.picker__head .picker__heading {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--ui-ink);
+}
+.picker__head .picker__eyebrow {
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  color: var(--chuanshu-accent);
+  text-transform: uppercase;
+}
+.picker__heading strong {
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.picker__heading small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--ui-muted);
+}
+.picker__head .picker__toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: 11.5px;
+  color: var(--ui-muted);
+}
+.picker__chevron {
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 180ms ease;
+}
+.picker__chevron--up {
+  transform: rotate(225deg) translate(-1px, -1px);
+}
+@media (max-width: 720px) {
+  .picker > button.picker__head {
+    gap: 8px;
+    padding: 11px 13px;
+  }
+  .picker__heading strong {
+    font-size: 14px;
+  }
+  .hero__countdown {
+    padding: 5px 9px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .picker > button.picker__head,
+  .picker__chevron {
+    transition: none;
   }
 }
 </style>

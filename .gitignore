@@ -66,6 +66,7 @@ web/dist.old.*/
 
 # 校验用构建产物（vite build --outDir dist-verify，避开 dist 被回收站卡住）
 web/dist-verify/
+web/dist-verify-*/
 
 # 在线更新的产物归档与运行态（作业状态、日志、互斥锁）
 # 必须忽略：这两个目录一旦被 git 看见，更新前的「工作区必须干净」检查就永远过不了。

@@ -34,8 +34,13 @@ test('旅行选狗：守护犬用 canTravelIgnoringGuard 循环挑选，不再�
     assert.match(travelAutoSrc, /export function canTravel\([\s\S]{0,200}canTravelIgnoringGuard\(dog\)/);
     assert.match(travelAutoSrc, /const pickTripDog = async \(\)/);
     assert.match(travelAutoSrc, /for \(const row of rankTravelDogs\(state\?\.dogs\)\)/);
-    // 收回守护犬后必须让它自己出游，而不是继续跳过低加点狗
-    assert.match(travelAutoSrc, /if \(fresh && canTravelIgnoringGuard\(fresh\)\) return fresh/);
+    // 上游 d54d72dd 后的循环选狗：最多 8 轮重扫，收回后按新快照重判，仍不能出游就继续下一只
+    assert.match(travelAutoSrc, /const triedWithdraw = new Set<string>\(\)/);
+    assert.match(travelAutoSrc, /for \(let round = 0; round < 8; round\+\+\)/);
+    assert.match(travelAutoSrc, /const fresh = rankTravelDogs\(state\?\.dogs\)\.find\(\(item: any\) => String\(item\.id\) === String\(row\.id\)\)/);
+    assert.match(travelAutoSrc, /if \(fresh && !canTravelIgnoringGuard\(fresh\)\)/);
+    // 收回过守护狗却没能出发时，恢复守护位（不能让看守位空着）
+    assert.match(travelAutoSrc, /if \(withdrawnDogId && String\(state\?\.guardDogId \|\| ''\) === ''\)/);
     // 补看护位的前置条件
     assert.match(travelAutoSrc, /if \(String\(state\?\.guardDogId \|\| ''\)\) return;/);
     assert.match(travelAutoSrc, /if \(guardBefore && !withdrawnDogId\) return;/);
@@ -49,11 +54,15 @@ test('结算：本轮已领过就不再拿旧状态卡住出发，出发撞 1049
     assert.match(travelAutoSrc, /if \(trip\.autoSettled\)/);
 });
 
-test('本地川蜀纪行战令调度未被上游同步覆盖掉', () => {
-    assert.match(travelAutoSrc, /chuanshu_auto_claim_pass/);
-    assert.match(travelAutoSrc, /startChuanshuAutomationTimer/);
-    assert.match(travelAutoSrc, /CHUANSHU_ACTIVITY_IDS/);
-    assert.equal((workerSrc.match(/startChuanshuAutomationTimer\(workerScheduler/g) || []).length, 2);
+test('川蜀纪行战令领取未被上游同步覆盖掉（上游并入 travel_auto_claim_pass）', () => {
+    // 上游 1a33b5b2 起战令领取并入常驻旅行循环：travel_auto_claim_pass === true 时读 + 领。
+    assert.match(travelAutoSrc, /if \(automation\.travel_auto_claim_pass === true\)/);
+    assert.match(travelAutoSrc, /'claim-pass'/);
+    assert.match(travelAutoSrc, /读取川蜀纪行战令/);
+    assert.match(travelAutoSrc, /领取川蜀纪行战令/);
+    // 依赖注入链路里 claimTravelPass 必须挂上（tick 构造处）
+    assert.match(travelAutoSrc, /claimTravelPass: \(\) => service\.claimTravelPass\(\)/);
+    assert.match(travelAutoSrc, /'travel_auto_claim_pass'/);
 });
 
 test('应用宝 guid 注册链路：subscribe 域名与 ws 客户端都在', () => {

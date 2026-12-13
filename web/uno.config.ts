@@ -19,6 +19,7 @@ export default defineConfig({
     'i-carbon-calendar',
     'i-carbon-arrow-right',
     'i-carbon-locked',
+    'i-carbon-renew',
   ],
   theme: {
     fontFamily: {

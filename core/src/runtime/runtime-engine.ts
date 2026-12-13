@@ -5,6 +5,7 @@ const { Worker } = require('node:worker_threads');
 const store = require('../models/store');
 const { updateRuntimeConfig } = require('../config/config');
 const { sendPushooMessage } = require('../services/push');
+const { createQqBotPushService } = require('../services/qq-bot-push');
 const { createDataProvider } = require('./data-provider');
 const { createReloginReminderService } = require('./relogin-reminder');
 const { createRuntimeState } = require('./runtime-state');
@@ -62,6 +63,33 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         log,
     });
 
+    // QQ 机器人单聊推送（重要日志）：独立于 pushoo 渠道，掉线提醒与事件动态都走这里
+    const qqBotPush = createQqBotPushService({
+        store,
+        log,
+        // 扫码重新登录后：用新 code 更新账号并重启上线。
+        // dataProvider 在下方才创建，这里靠闭包延迟引用。
+        getAccount: (accountId: string) => {
+            const accounts = store.getAccounts();
+            return (accounts.accounts || []).find((a: any) => String(a.id) === String(accountId)) || null;
+        },
+        reloginAccount: async (accountId: string, patch: any) => {
+            try {
+                store.addOrUpdateAccount({ id: String(accountId), ...(patch || {}) });
+                return !!(dataProvider && await dataProvider.restartAccount(accountId));
+            } catch (e: any) {
+                log('QQ机器人', `扫码后更新账号失败: ${e.message}`);
+                return false;
+            }
+        },
+    });
+
+    // 下线提醒同时下发给 pushoo 渠道与 QQ 机器人
+    function triggerOfflineReminderWithQqBot(payload: any): void {
+        triggerOfflineReminder(payload);
+        try { qqBotPush.sendOfflineNotification(payload); } catch {}
+    }
+
     const {
         getOfflineAutoDeleteMs,
         triggerOfflineReminder,
@@ -85,7 +113,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         normalizeStatusForPanel,
         buildConfigSnapshotForAccount,
         getOfflineAutoDeleteMs,
-        triggerOfflineReminder,
+        triggerOfflineReminder: triggerOfflineReminderWithQqBot,
         sendConfiguredPush,
         addOrUpdateAccount: store.addOrUpdateAccount,
         deleteAccount: store.deleteAccount,
@@ -95,6 +123,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         },
         onWorkerLog: (entry: any, accountId: string, accountName?: string) => {
             runtimeEvents.emit('worker_log', { entry, accountId, accountName });
+            try { qqBotPush.enqueueLog(entry, accountName, accountId); } catch {}
             if (onLog) onLog(entry, accountId, accountName);
         },
         onAccountOffline: (accountId: string, accountName: string, reason: string) => {
@@ -234,6 +263,8 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         // 在依赖缺失时是静默 no-op，连一条「N 秒后自动重登」都不会留下，账号就此停住。
         startAccountKeepAlive();
 
+        try { qqBotPush.start(); } catch {}
+
         if (shouldAutoStartAccounts) {
             await startAllAccounts();
         }
@@ -245,6 +276,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         }
         // 连接宿主不随 worker 退出：主进程整体停服时统一回收，避免孤儿进程占着连接。
         stopAllHosts();
+        try { qqBotPush.stop(); } catch {}
     }
 
     return {
@@ -263,6 +295,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         callWorkerApi,
         log,
         addAccountLog,
+        qqBotPush,
         startAccountKeepAlive,
         stopAccountKeepAlive: stopWxKeepAlive,
         applyAccountKeepAliveConfig: applyWxKeepAliveConfig,
