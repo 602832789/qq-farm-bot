@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import type { ReleasesSummary, RollbackReleaseItem } from '@/components/settings/ReleaseRollbackPanel.vue'
-import type { PushChannelChange } from '@/stores/setting'
 import { NButton } from 'naive-ui/es/button'
 import { NTab } from 'naive-ui/es/tabs'
 import { storeToRefs } from 'pinia'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api, { getApiErrorMessage } from '@/api'
 import AccountModal from '@/components/AccountModal.vue'
@@ -13,7 +12,6 @@ import PageTabs from '@/components/PageTabs.vue'
 import AutomationSettingsForm from '@/components/settings/AutomationSettingsForm.vue'
 import BagSeedPriorityItem from '@/components/settings/BagSeedPriorityItem.vue'
 import PanelUsersSettings from '@/components/settings/PanelUsersSettings.vue'
-import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
 import RanchSettingsForm from '@/components/settings/RanchSettingsForm.vue'
 import ReleaseRollbackPanel from '@/components/settings/ReleaseRollbackPanel.vue'
 import StrategySettingsCard from '@/components/settings/StrategySettingsCard.vue'
@@ -25,10 +23,10 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import QuietHoursFields from '@/components/ui/QuietHoursFields.vue'
 import { useUnsavedEditGuard } from '@/composables/useUnsavedEditGuard'
-import { resolveSettingsTab, settingsTabs } from '@/router/settings-tabs'
+import { resolveSettingsTab, visibleSettingsTabs } from '@/router/settings-tabs'
 import { getAccountLoginLabel, getPlatformClass, useAccountStore } from '@/stores/account'
 import { useAppUpdateStore } from '@/stores/app-update'
-import { getPushChannelLabel, normalizeOfflineConfig, useSettingStore } from '@/stores/setting'
+import { useSettingStore } from '@/stores/setting'
 import { useStatusStore } from '@/stores/status'
 import { useToastStore } from '@/stores/toast'
 import { useUserStore } from '@/stores/user'
@@ -55,7 +53,11 @@ const toast = useToastStore()
 const settingsSection = computed(() => route.meta.settingsSection === 'configuration' ? 'configuration' : 'general')
 const configuration = computed(() => settingsSection.value === 'configuration')
 const canManageUsers = computed(() => userStore.userInfo?.role === 'admin')
-const tabs = computed(() => settingsTabs[settingsSection.value].filter(tab => tab.key !== 'users' || canManageUsers.value))
+const tabs = computed(() => visibleSettingsTabs(settingsSection.value, canManageUsers.value))
+const NotificationSettingsPanel = defineAsyncComponent(() => import('@/components/settings/NotificationSettings.vue'))
+const OfficialResourcesPanel = defineAsyncComponent(() => import('@/views/OfficialResources.vue'))
+const RuntimeDiagnosticsPanel = defineAsyncComponent(() => import('@/views/RuntimeDiagnostics.vue'))
+const SecurityAuditPanel = defineAsyncComponent(() => import('@/views/SecurityAudit.vue'))
 const adminCredentialsCard = ref<HTMLElement | null>(null)
 const tabStorageKey = computed(() => configuration.value ? 'configuration-active-tab' : 'general-settings-active-tab')
 const activeTab = computed(() => {
@@ -76,6 +78,17 @@ function setActiveTab(value: string) {
   if (tabs.value.some(tab => tab.key === value) && value !== activeTab.value)
     void router.replace({ query: { ...route.query, tab: value } })
 }
+
+watch([() => route.query.tab, () => route.query.systemTab, canManageUsers], ([tab, tool, admin]) => {
+  const target = tab === 'runtime-diagnostics' || tab === 'official-resources' ? tab : tool
+  if (!configuration.value && admin && (target === 'runtime-diagnostics' || target === 'official-resources'))
+    void router.replace({ query: { ...route.query, tab: 'system', systemTab: undefined }, hash: `#system-${target}` })
+}, { immediate: true })
+const systemTools = ref<HTMLElement | null>(null)
+watch([systemTools, () => route.hash], ([host, hash]) => {
+  if (host && (hash === '#system-runtime-diagnostics' || hash === '#system-official-resources'))
+    host.querySelector(hash)?.scrollIntoView({ block: 'start' })
+}, { flush: 'post' })
 
 const modalVisible = ref(false)
 const modalConfig = ref({
@@ -140,9 +153,6 @@ const stoppedAccountsCount = computed(() => stoppedAccounts.value.length)
 
 onMounted(async () => {
   const ordinaryUser = userStore.userInfo?.role === 'user'
-  if (ordinaryUser && !configuration.value) {
-    await router.replace({ name: inRanch.value ? 'ranch-Configuration' : 'Configuration' })
-  }
   await accountStore.fetchAccounts()
   if (!currentAccountId.value && accounts.value.length > 0 && accounts.value[0]) {
     accountStore.selectAccount(String(accounts.value[0].id))
@@ -248,7 +258,9 @@ const activePauseUntil = computed(() => settings.value.automationPausedUntil > p
   ? settings.value.automationPausedUntil
   : 0)
 
-watch(currentAccountId, () => { pauseDateTime.value = null })
+watch(currentAccountId, () => {
+  pauseDateTime.value = null
+})
 
 async function saveAutomationPause(resume: boolean) {
   const accountId = currentAccountId.value
@@ -276,7 +288,9 @@ async function saveAutomationPause(resume: boolean) {
   }
 }
 
-const pauseClockTimer = setInterval(() => { pauseClock.value = Date.now() }, 1000)
+const pauseClockTimer = setInterval(() => {
+  pauseClock.value = Date.now()
+}, 1000)
 onBeforeUnmount(() => clearInterval(pauseClockTimer))
 
 interface SeedOptionItem {
@@ -338,7 +352,7 @@ const localStrategySettings = ref({
   stealDelaySeconds: 0,
   plantOrderRandom: false,
   plantDelaySeconds: 0,
-  intervals: { farmMin: 2, farmMax: 5, friendMin: 10, friendMax: 15 },
+  intervals: { farmMin: 2, farmMax: 5, friendMin: 10, friendMax: 15, protectDogHelpMin: 30, protectDogHelpMax: 30 },
   friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true },
 })
 
@@ -796,7 +810,6 @@ watch(() => [
 
 const savedStrategySnapshot = ref('')
 const savedAutomationSnapshot = ref('')
-const savedOfflineSnapshot = ref('')
 
 function syncLocalStrategySettings() {
   if (settings.value) {
@@ -810,7 +823,11 @@ function syncLocalStrategySettings() {
       stealDelaySeconds: settings.value.stealDelaySeconds ?? 0,
       plantOrderRandom: !!settings.value.plantOrderRandom,
       plantDelaySeconds: settings.value.plantDelaySeconds ?? 0,
-      intervals: settings.value.intervals,
+      intervals: {
+        ...settings.value.intervals,
+        protectDogHelpMin: settings.value.intervals.protectDogHelpMin ?? settings.value.intervals.protectDogHelpSeconds ?? 30,
+        protectDogHelpMax: settings.value.intervals.protectDogHelpMax ?? settings.value.intervals.protectDogHelpSeconds ?? 30,
+      },
       friendQuietHours: {
         enabled: false,
         start: '23:00',
@@ -832,7 +849,6 @@ async function loadStrategyData(accountId = currentAccountId.value) {
     return
   syncLocalStrategySettings()
   syncLocalAutomationSettings()
-  syncLocalOfflineSettings(true)
   if (configuration.value && !inRanch.value && isAccountConnected(accountId))
     await fetchSeedOptions(accountId)
 }
@@ -869,7 +885,6 @@ async function saveStrategySettings() {
 }
 
 watch(currentAccountId, (accountId) => {
-  savedOfflineSnapshot.value = ''
   savedAutomationSnapshot.value = ''
   savedStrategySnapshot.value = ''
   strategySaving.value = false
@@ -922,11 +937,15 @@ const localAutomationSettings = ref({
     farm: false,
     farm_harvest_tiangong: true,
     farm_auto_illustrated: false,
+    solar_auto_claim: false,
+    solar_auto_answer: false,
+    activity_deadline_notify: false,
+    daily_report: false,
+    daily_report_hour: 21,
     farm_auto_collection_rewards: false,
     task: false,
     sell: true,
     sell_gold_fruits: true,
-    friend: false,
     friend_auto_accept: true,
     farm_push: false,
     land_upgrade: true,
@@ -935,6 +954,7 @@ const localAutomationSettings = ref({
     friend_bad: true,
     friend_help_exp_limit: false,
     friend_help_protect_dog_ignore_exp_limit: true,
+    friend_help_protect_dog_only: false,
     fertilizer_gift: false,
     fertilizer_buy_organic: false,
     fertilizer_buy_normal: false,
@@ -982,12 +1002,16 @@ function syncLocalAutomationSettings() {
         farm: false,
         farm_harvest_tiangong: true,
         farm_auto_illustrated: false,
+        solar_auto_claim: false,
+        solar_auto_answer: false,
+        activity_deadline_notify: false,
+        daily_report: false,
+        daily_report_hour: 21,
         farm_auto_collection_rewards: false,
         task: false,
         sell: false,
         sell_gold_fruits: true,
-        friend: false,
-        friend_auto_accept: true,
+            friend_auto_accept: true,
         farm_push: false,
         land_upgrade: false,
         friend_steal: false,
@@ -995,6 +1019,7 @@ function syncLocalAutomationSettings() {
         friend_bad: false,
         friend_help_exp_limit: false,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_help_protect_dog_only: false,
         fertilizer_gift: false,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
@@ -1018,12 +1043,16 @@ function syncLocalAutomationSettings() {
         farm: false,
         farm_harvest_tiangong: true,
         farm_auto_illustrated: false,
+        solar_auto_claim: false,
+        solar_auto_answer: false,
+        activity_deadline_notify: false,
+        daily_report: false,
+        daily_report_hour: 21,
         farm_auto_collection_rewards: false,
         task: false,
         sell: false,
         sell_gold_fruits: true,
-        friend: false,
-        friend_auto_accept: true,
+            friend_auto_accept: true,
         farm_push: false,
         land_upgrade: false,
         friend_steal: false,
@@ -1031,6 +1060,7 @@ function syncLocalAutomationSettings() {
         friend_bad: false,
         friend_help_exp_limit: false,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_help_protect_dog_only: false,
         fertilizer_gift: false,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
@@ -1132,8 +1162,6 @@ async function saveAutomationSettings() {
 
 // ==================== 系统设置 ====================
 const passwordSaving = ref(false)
-const offlineSaving = ref(false)
-const offlineTesting = ref(false)
 
 const passwordForm = ref({
   username: '',
@@ -1141,43 +1169,6 @@ const passwordForm = ref({
   new: '',
   confirm: '',
 })
-
-const localOffline = ref(normalizeOfflineConfig())
-const hasActivePushChannel = computed(() =>
-  localOffline.value.channels.some(c => c.enabled),
-)
-
-function getOfflineGeneralSnapshot(cfg = localOffline.value): string {
-  return JSON.stringify({
-    notificationTypes: cfg.notificationTypes,
-    title: cfg.title,
-    msg: cfg.msg,
-    offlineDeleteSec: cfg.offlineDeleteSec,
-  })
-}
-
-function syncLocalOfflineSettings(force = false) {
-  if (!settings.value?.offlineReminder)
-    return
-  const next = normalizeOfflineConfig(settings.value.offlineReminder)
-  if (!force && savedOfflineSnapshot.value && getOfflineGeneralSnapshot(localOffline.value) !== savedOfflineSnapshot.value) {
-    localOffline.value = {
-      ...localOffline.value,
-      channel: next.channel,
-      endpoint: next.endpoint,
-      token: next.token,
-      secret: next.secret,
-      channels: next.channels,
-    }
-    return
-  }
-  localOffline.value = next
-  savedOfflineSnapshot.value = getOfflineGeneralSnapshot(next)
-}
-
-watch(settings, () => {
-  syncLocalOfflineSettings(false)
-}, { deep: true })
 
 async function handleChangePassword() {
   if (!passwordForm.value.old || (!passwordForm.value.new && !passwordForm.value.username.trim())) {
@@ -1214,72 +1205,6 @@ async function handleChangePassword() {
   }
   finally {
     passwordSaving.value = false
-  }
-}
-
-async function handleSaveChannel(change: PushChannelChange, onDone: (ok: boolean) => void) {
-  offlineSaving.value = true
-  try {
-    const result = await settingStore.saveOfflineConfig(change)
-    if (!result.ok)
-      showAlert(`保存推送渠道失败: ${result.error || '未知错误'}`, 'danger')
-    onDone(result.ok)
-  }
-  finally {
-    offlineSaving.value = false
-  }
-}
-
-async function handleSaveOffline() {
-  offlineSaving.value = true
-  try {
-    const { title, msg, offlineDeleteSec, notificationTypes } = localOffline.value
-    const res = await settingStore.saveOfflineConfig({ title, msg, offlineDeleteSec, notificationTypes })
-
-    if (res.ok) {
-      localOffline.value = normalizeOfflineConfig(settingStore.settings.offlineReminder)
-      savedOfflineSnapshot.value = getOfflineGeneralSnapshot(localOffline.value)
-      showAlert('通知设置已保存', 'primary')
-    }
-    else {
-      showAlert(`保存失败: ${res.error || '未知错误'}`, 'danger')
-    }
-  }
-  finally {
-    offlineSaving.value = false
-  }
-}
-
-async function handleTestOffline() {
-  if (!hasActivePushChannel.value) {
-    showAlert('请先配置并启用至少一个推送渠道', 'danger')
-    return
-  }
-
-  offlineTesting.value = true
-  try {
-    const { data } = await api.post('/api/settings/offline-reminder/test', {
-      title: localOffline.value.title,
-      msg: localOffline.value.msg,
-    })
-    if (data?.ok) {
-      const failed = Array.isArray(data.data) ? data.data.filter((item: { ok: boolean }) => !item.ok) : []
-      const message = data.message || '测试消息发送成功'
-      if (failed.length)
-        showAlert(`${message}。${failed.map((item: { channel: string, msg: string }) => `${getPushChannelLabel(item.channel)}：${item.msg}`).join('；')}`, 'danger')
-      else
-        showAlert(message, 'primary')
-    }
-    else {
-      showAlert(`测试失败: ${getApiErrorMessage(data, '未知错误')}`, 'danger')
-    }
-  }
-  catch (e: any) {
-    const msg = getApiErrorMessage(e, '请求失败')
-    showAlert(`测试失败: ${msg}`, 'danger')
-  }
-  finally {
-    offlineTesting.value = false
   }
 }
 
@@ -1480,10 +1405,6 @@ const isLoginSettingsDirty = computed(() =>
   Boolean(savedLoginSettingsSnapshot.value)
   && JSON.stringify(localLoginSettings.value) !== savedLoginSettingsSnapshot.value,
 )
-const isOfflineDirty = computed(() =>
-  Boolean(savedOfflineSnapshot.value)
-  && getOfflineGeneralSnapshot(localOffline.value) !== savedOfflineSnapshot.value,
-)
 const isPasswordFormDirty = computed(() => Boolean(passwordForm.value.username || passwordForm.value.old || passwordForm.value.new || passwordForm.value.confirm))
 const hasUnsavedSettings = computed(() =>
   showModal.value
@@ -1491,7 +1412,6 @@ const hasUnsavedSettings = computed(() =>
   || (Boolean(savedAutomationSnapshot.value) && JSON.stringify(localAutomationSettings.value) !== savedAutomationSnapshot.value)
   || isSystemConfigDirty.value
   || isLoginSettingsDirty.value
-  || isOfflineDirty.value
   || isPasswordFormDirty.value,
 )
 useUnsavedEditGuard(hasUnsavedSettings)
@@ -1751,7 +1671,7 @@ onBeforeUnmount(() => {
       <PageTabs :value="activeTab" @update:value="setActiveTab">
         <NTab v-for="tab in tabs" :key="tab.key" :name="tab.key">
           <span class="inline-flex items-center gap-2">
-            <span :class="tab.icon" />
+            <span :class="tab.icon" aria-hidden="true" />
             {{ tab.label }}
           </span>
         </NTab>
@@ -1776,12 +1696,14 @@ onBeforeUnmount(() => {
           aria-label="暂停自动任务"
         >
           <div class="mr-auto">
-            <div class="font-semibold">暂停自动任务</div>
+            <div class="font-semibold">
+              暂停自动任务
+            </div>
             <p class="text-sm text-gray-500 dark:text-gray-400">
               {{ activePauseUntil ? `暂停至 ${new Date(activePauseUntil).toLocaleString()}` : '按账号暂停，时间使用浏览器时区' }}
             </p>
           </div>
-          <BaseDateTimeInput v-model="pauseDateTime" label="恢复时间" class="min-w-0 w-full sm:w-56" :disabled="pauseSaving" />
+          <BaseDateTimeInput v-model="pauseDateTime" label="恢复时间" hide-label class="min-w-0 w-full sm:w-56" :disabled="pauseSaving" />
           <BaseButton size="md" :loading="pauseSaving" :disabled="!pauseDateTime" @click="saveAutomationPause(false)">
             暂停至指定时间
           </BaseButton>
@@ -1856,6 +1778,7 @@ onBeforeUnmount(() => {
                     <img
                       v-if="canShowAccountAvatar(acc)"
                       :src="getAccountAvatar(acc)"
+                      alt=""
                       class="h-full w-full object-cover"
                       @error="handleAccountAvatarError(acc)"
                     >
@@ -1873,8 +1796,8 @@ onBeforeUnmount(() => {
                       >
                         {{ getAccountLoginLabel(acc) }}
                       </span>
-                      <span class="truncate text-xs text-gray-500 sm:text-sm">
-                        {{ acc.uin || '未绑定' }}
+                      <span v-if="acc.uin" class="truncate text-xs text-gray-500 sm:text-sm">
+                        {{ acc.uin }}
                       </span>
                     </div>
                   </div>
@@ -1967,7 +1890,9 @@ onBeforeUnmount(() => {
           />
         </div>
 
+        <NotificationSettingsPanel v-else-if="activeTab === 'notifications'" />
         <PanelUsersSettings v-else-if="activeTab === 'users' && canManageUsers" />
+        <SecurityAuditPanel v-else-if="activeTab === 'security-audit' && canManageUsers" />
 
         <!-- 策略设置 -->
         <RanchSettingsForm
@@ -2139,6 +2064,18 @@ onBeforeUnmount(() => {
                   type="number"
                   min="1"
                 />
+                <BaseInput
+                  v-model.number="localStrategySettings.intervals.protectDogHelpMin"
+                  label="护主犬好友巡查最小（秒）"
+                  type="number"
+                  min="1"
+                />
+                <BaseInput
+                  v-model.number="localStrategySettings.intervals.protectDogHelpMax"
+                  label="护主犬好友巡查最大（秒）"
+                  type="number"
+                  min="1"
+                />
               </div>
             </StrategySettingsCard>
 
@@ -2222,11 +2159,11 @@ onBeforeUnmount(() => {
 
         <!-- 系统设置 -->
         <div v-else-if="activeTab === 'system'" class="space-y-4">
-          <h3 class="text-lg text-gray-900 font-bold dark:text-gray-100">
+          <h2 class="text-lg text-gray-900 font-bold dark:text-gray-100">
             系统设置
-          </h3>
+          </h2>
 
-          <div class="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+          <div ref="systemTools" class="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
             <div class="min-w-0 space-y-4">
               <section class="farm-card rounded-lg p-4">
                 <div class="mb-4 flex items-start gap-3">
@@ -2424,89 +2361,6 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="min-w-0 space-y-4">
-              <section class="farm-card rounded-lg p-4">
-                <div class="mb-4 flex items-start gap-3">
-                  <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-600 dark:bg-green-900/25 dark:text-green-400">
-                    <span class="i-carbon-notification text-xl" />
-                  </div>
-                  <div>
-                    <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
-                      通知设置
-                    </h4>
-                    <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                      商人提醒需在对应账号的「自动控制」中开启。
-                    </p>
-                  </div>
-                </div>
-
-                <fieldset v-if="localOffline.notificationTypes" class="mb-4 min-w-0">
-                  <legend class="notification-type-label mb-3">
-                    通知类型
-                  </legend>
-                  <div class="flex flex-wrap gap-2">
-                    <BaseSwitch v-model="localOffline.notificationTypes.offline" label="账号下线" framed />
-                    <div class="setting-option flex-wrap justify-between gap-x-3 gap-y-2" role="group" aria-labelledby="notification-merchant-label">
-                      <span id="notification-merchant-label" class="notification-type-label">神秘商人</span>
-                      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-                        <BaseSwitch v-model="localOffline.notificationTypes.mysteryArrival" label="到货" />
-                        <BaseSwitch v-model="localOffline.notificationTypes.mysteryPurchase" label="自动购买" />
-                      </div>
-                    </div>
-                  </div>
-                </fieldset>
-
-                <PushChannelsManager
-                  :config="localOffline"
-                  :saving="offlineSaving || settingStore.supportsPushChannels === null"
-                  :supports-channels="settingStore.supportsPushChannels !== false"
-                  @save-channel="handleSaveChannel"
-                />
-
-                <div class="grid grid-cols-1 mt-3 gap-3 sm:grid-cols-2">
-                  <BaseInput
-                    v-model="localOffline.title"
-                    label="下线通知标题"
-                    type="text"
-                    placeholder="提醒标题"
-                  />
-                  <BaseInput
-                    v-model.number="localOffline.offlineDeleteSec"
-                    label="离线删除账号 (秒)"
-                    type="number"
-                    min="0"
-                    placeholder="0 表示不删除"
-                  />
-                  <BaseInput
-                    v-model="localOffline.msg"
-                    label="下线通知内容"
-                    type="text"
-                    placeholder="提醒内容"
-                    class="sm:col-span-2"
-                  />
-                </div>
-
-                <div class="mt-3 flex justify-end gap-2 border-t pt-3 dark:border-gray-700">
-                  <BaseButton
-                    variant="secondary"
-                    size="sm"
-                    :loading="offlineTesting"
-                    :disabled="offlineSaving || !hasActivePushChannel"
-                    @click="handleTestOffline"
-                  >
-                    测试已启用渠道
-                  </BaseButton>
-                  <BaseButton
-                    variant="primary"
-                    size="sm"
-                    :loading="offlineSaving"
-                    :disabled="offlineTesting || settingStore.supportsPushChannels === null"
-                    @click="handleSaveOffline"
-                  >
-                    保存通知设置
-                  </BaseButton>
-                </div>
-              </section>
-
               <section id="admin-credentials" ref="adminCredentialsCard" class="farm-card rounded-lg p-4">
                 <div class="mb-4 flex items-start gap-3">
                   <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-900/25 dark:text-amber-400">
@@ -2555,6 +2409,8 @@ onBeforeUnmount(() => {
                   </BaseButton>
                 </div>
               </section>
+              <RuntimeDiagnosticsPanel id="system-runtime-diagnostics" class="system-tool-card" />
+              <OfficialResourcesPanel id="system-official-resources" class="system-tool-card" />
             </div>
 
             <section class="system-update-card min-w-0 farm-card rounded-lg p-4 xl:col-span-2">
@@ -2766,6 +2622,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.system-tool-card {
+  scroll-margin-top: 20px;
+}
 .strategy-preview-value {
   display: flex;
   min-height: 38px;

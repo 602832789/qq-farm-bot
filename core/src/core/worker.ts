@@ -44,6 +44,8 @@ const { setLogHook, log, logWarn, toNum, getSystemDateKey, formatSystemDateTime2
 interface WorkerRuntimeConfig {
     friendCheckIntervalMin: number;
     friendCheckIntervalMax: number;
+    protectDogHelpIntervalMin: number;
+    protectDogHelpIntervalMax: number;
     [key: string]: any;
 }
 
@@ -115,6 +117,7 @@ let farmTaskRunning: boolean = false;
 let nextFarmRunAt: number = 0;
 let friendTaskRunning: boolean = false;
 let nextFriendRunAt: number = 0;
+let nextProtectDogRunAt = Number.POSITIVE_INFINITY;
 // 网关卡住时各定时任务的退避时长（毫秒），0 表示按正常间隔跑
 const businessBackoffMs: Record<string, number> = { farm: 0, friend: 0, ranch: 0 };
 let lastStatusHash: string = '';
@@ -155,7 +158,7 @@ let ranchDeferredUntil = 0;
 function ranchNextRunAt(): number {
     // 首轮农场和好友巡查先完成；长好友轮次的访问间隔也不插入场景切换。
     if (!unifiedSchedulerRunning || ranchRoutineQueued || farmTaskRunning || friendTaskRunning
-        || !initialFarmCheckDone || !initialFriendCheckDone) return Infinity;
+        || !initialFarmCheckDone || (!initialFriendCheckDone && Number.isFinite(nextFriendDeadline()))) return Infinity;
     const state = ranchAutomation.getRoutineState();
     return Math.max(state.nextCheckAt, ranchDeferredUntil);
 }
@@ -189,7 +192,7 @@ function runRanchRoutine(detached = false): Promise<void> {
     return runExclusiveAutomationTask('ranch_routine', async () => {
         if (!loginReady || automationIsPaused() || generation !== runtimeGeneration) return;
         // 排队期间农场可能已到期，拿到锁后重新判断，避免空切一次牧场。
-        if (farmTaskRunning || friendTaskRunning || Date.now() >= Math.min(nextFarmRunAt, nextFriendRunAt)) return;
+        if (farmTaskRunning || friendTaskRunning || Date.now() >= Math.min(nextFarmRunAt, nextFriendDeadline())) return;
         const deferMs = nextBusinessTickDeferMs('ranch');
         if (deferMs > 0) {
             ranchDeferredUntil = Date.now() + deferMs;
@@ -203,7 +206,7 @@ function runRanchRoutine(detached = false): Promise<void> {
         if (state.doneToday || Date.now() < state.nextCheckAt) return;
         await runWithRequestClass('friend', () => ranchAutomation.run({
             accountKey: ranchAccountKey,
-            farmDeadline: () => Math.min(nextFarmRunAt, friendTaskRunning ? Date.now() : nextFriendRunAt),
+            farmDeadline: () => Math.min(nextFarmRunAt, friendTaskRunning ? Date.now() : nextFriendDeadline()),
             canContinue: () => loginReady && !automationIsPaused() && generation === runtimeGeneration && isGatewayHealthyForBusiness(getGatewayLoad()),
         }));
     }, { detached }).finally(() => {
@@ -350,6 +353,18 @@ function stopDailyRoutineTimer(): void {
     workerScheduler.clear('farm_reward_notify');
 }
 
+let noticeQueued=false;
+let nextNoticeAt=0;
+let nextSolarCheckAt = 0;
+let solarQueued = false;
+function queueSolarAutomation(): void {
+ const generation = runtimeGeneration;
+ const canRun = () => loginReady && businessLoopsReady && !automationIsPaused() && generation === runtimeGeneration && isGatewayHealthyForBusiness(getGatewayLoad());
+ if (solarQueued || Date.now() < nextSolarCheckAt || !(getAutomation().solar_auto_claim || getAutomation().solar_auto_answer) || !canRun()) return;
+ solarQueued = true; nextSolarCheckAt = Date.now() + 5 * 60_000;
+ void runExclusiveAutomationTask('solar_calendar', () => require('../services/solar-calendar-auto').runSolarAutomation(getAutomation,canRun), {detached:true})
+ .catch(() => logWarn('任务','节令自动任务未确认，请在任务中心和日历核对',{module:'task',event:'节令自动任务'})).finally(()=>{solarQueued=false;});
+}
 function startDailyRoutineTimer(runImmediately: boolean = true): void {
     stopDailyRoutineTimer();
     lastDailyRunDate = getSystemDateKey();
@@ -360,6 +375,7 @@ function startDailyRoutineTimer(runImmediately: boolean = true): void {
         if (!loginReady) return;
         queueMapleDailyShare();
         queueFarmRewardClaims();
+        queueSolarAutomation();
         const today = getSystemDateKey();
         if (today === lastDailyRunDate) {
             const email = getEmailDailyState();
@@ -402,6 +418,9 @@ function applyIntervalsToRuntime(intervals: any): void {
     const friendRange = normalizeIntervalRangeSec(friendMin, friendMax, 12);
     workerConfig.friendCheckIntervalMin = friendRange.min * 1000;
     workerConfig.friendCheckIntervalMax = friendRange.max * 1000;
+    const protectDogRange = normalizeIntervalRangeSec(data.protectDogHelpMin, data.protectDogHelpMax, data.protectDogHelpSeconds || 30);
+    workerConfig.protectDogHelpIntervalMin = protectDogRange.min * 1000;
+    workerConfig.protectDogHelpIntervalMax = protectDogRange.max * 1000;
 }
 
 function randomIntervalMs(minMs: number, maxMs: number): number {
@@ -410,6 +429,21 @@ function randomIntervalMs(minMs: number, maxMs: number): number {
     if (maxSec === minSec) return minSec * 1000;
     const sec = minSec + Math.floor(Math.random() * (maxSec - minSec + 1));
     return sec * 1000;
+}
+
+function randomProtectDogHelpIntervalMs(): number {
+    return randomIntervalMs(
+        workerConfig.protectDogHelpIntervalMin || 30000,
+        workerConfig.protectDogHelpIntervalMax || 30000,
+    );
+}
+
+function nextFriendDeadline(): number {
+    return Math.min(nextFriendRunAt, nextProtectDogRunAt);
+}
+
+function protectDogHelpEnabled(auto: any): boolean {
+    return !!(auto.friend_help && auto.friend_help_protect_dog_only);
 }
 
 function resetUnifiedSchedule(): void {
@@ -423,7 +457,14 @@ function resetUnifiedSchedule(): void {
     );
     const now = Date.now();
     nextFarmRunAt = now + farmMs;
-    nextFriendRunAt = now + friendMs;
+    const auto = getAutomation();
+    const protectDogEnabled = protectDogHelpEnabled(auto);
+    nextFriendRunAt = !auto.friend_steal && !auto.friend_bad && (!auto.friend_help || protectDogEnabled)
+        ? Number.POSITIVE_INFINITY
+        : now + friendMs;
+    nextProtectDogRunAt = protectDogEnabled
+        ? now + randomProtectDogHelpIntervalMs()
+        : Number.POSITIVE_INFINITY;
     businessBackoffMs.farm = 0;
     businessBackoffMs.friend = 0;
 }
@@ -505,23 +546,20 @@ async function runFarmTick(auto: any): Promise<void> {
 }
 
 // ============ 好友统一任务：偷菜、帮助、放虫放草 ============
-async function runFriendTick(auto: any): Promise<void> {
+async function runFriendTick(): Promise<void> {
+    const now = Date.now();
+    const runRegular = now >= nextFriendRunAt;
+    const runProtectDogHelp = now >= nextProtectDogRunAt;
     if (friendTaskRunning) return;
     const generation = runtimeGeneration;
     const friendMs = randomIntervalMs(
         workerConfig.friendCheckIntervalMin || 12000,
         workerConfig.friendCheckIntervalMax || 15000
     );
-    // friend 总开关仍控制好友任务总入口；关闭时也要推进到期时间，避免调度器每秒空转。
-    if (!auto.friend) {
-        nextFriendRunAt = Date.now() + friendMs;
-        initialFriendCheckDone = true;
-        return;
-    }
-
     const friendDeferMs = nextBusinessTickDeferMs('friend');
     if (friendDeferMs > 0) {
-        nextFriendRunAt = Date.now() + friendDeferMs;
+        if (runRegular) nextFriendRunAt = Date.now() + friendDeferMs;
+        if (runProtectDogHelp) nextProtectDogRunAt = Date.now() + friendDeferMs;
         return;
     }
 
@@ -529,12 +567,16 @@ async function runFriendTick(auto: any): Promise<void> {
     try {
         // checkFriends 内部保留各自开关、经验上限、黑名单和每日捣乱次数判断。
         // 好友农场任务排在自己农场之后，前台操作永远优先于它。
-        await runWithRequestClass('friend', () => checkFriends());
+        await runWithRequestClass('friend', () => checkFriends({ runRegular, runProtectDogHelp }));
     } catch (e: any) {
         log('系统', `好友统一任务执行失败: ${e.message}`, { module: 'system', event: '好友统一任务', result: 'error' });
     } finally {
         if (generation === runtimeGeneration) {
-            nextFriendRunAt = Date.now() + friendMs;
+            const latest = getAutomation();
+            if (runRegular && Number.isFinite(nextFriendRunAt)) nextFriendRunAt = Date.now() + friendMs;
+            if (runProtectDogHelp && protectDogHelpEnabled(latest)) {
+                nextProtectDogRunAt = Date.now() + randomProtectDogHelpIntervalMs();
+            }
             friendTaskRunning = false;
             initialFriendCheckDone = true;
             scheduleUnifiedNextTick();
@@ -547,7 +589,7 @@ async function runUnifiedTick(): Promise<void> {
     const generation = runtimeGeneration;
     const now = Date.now();
     const dueFarm = now >= nextFarmRunAt;
-    const dueFriend = now >= nextFriendRunAt;
+    const dueFriend = now >= nextFriendDeadline();
     if (!dueFarm && !dueFriend && now < ranchNextRunAt()) return;
 
     const auto = getAutomation();
@@ -556,7 +598,7 @@ async function runUnifiedTick(): Promise<void> {
         if (!automationIsPaused()) await runFarmTick(auto);
     });
     if (!unifiedSchedulerRunning || !loginReady || generation !== runtimeGeneration) return;
-    if (dueFriend && !friendTaskRunning) void runFriendTick(auto);
+    if (dueFriend && !friendTaskRunning) void runFriendTick();
     void runRanchRoutine(true).catch((error: any) => logWarn('牧场', `牧场例程失败：${error.message}`));
 }
 
@@ -570,7 +612,7 @@ function scheduleUnifiedNextTick(): void {
     const now = Date.now();
     const nextAt = Math.min(
         farmTaskRunning ? Number.POSITIVE_INFINITY : (Number(nextFarmRunAt) || (now + 1000)),
-        friendTaskRunning ? Number.POSITIVE_INFINITY : (Number(nextFriendRunAt) || (now + 1000)),
+        friendTaskRunning ? Number.POSITIVE_INFINITY : (nextFriendDeadline() || (now + 1000)),
         ranchNextRunAt(),
     );
     if (!Number.isFinite(nextAt)) return;
@@ -1178,8 +1220,12 @@ function onKickout(payload: any): void {
 }
 
 // 处理来自 Admin 面板的直接调用请求 (如: 购买种子、开关设置等)
+const taskJournal = require('../models/task-journal');
+taskJournal.recoverInterruptedTasks(process.env.FARM_ACCOUNT_ID || '');
+const journalMethods = new Set(['placeTravelItem','sendTravelInvite','unlockTravelPass','claimTravelPass','claimTravelInitialItem','claimTravelLetter','claimTravelSettle','buyTravelFood','unlockTravelCard','withdrawTravelDog','deployTravelDog','purchaseRareShop','applyCloseFriend','acceptCloseFriend','rejectCloseFriend','dissolveCloseFriend','setCloseFriendRemark','claimCloseFriendReward']);
 async function handleApiCall(msg: any): Promise<void> {
     const { id, method, args } = msg;
+
     let result: any = null;
     let error: { message: string; code?: string | number; errorMessage?: string; name?: string } | string | null = null;
 
@@ -1191,7 +1237,7 @@ async function handleApiCall(msg: any): Promise<void> {
             if (!isRunning || shutdownStarted || !loginReady) {
                 throw new Error('账号未连接');
             }
-            await runExclusiveAutomationTask(`api:${method}`, async () => {
+            const executeApi = async () => {
                 if (!loginReady || shutdownStarted) throw new Error('账号未连接');
                 switch (method) {
                 case 'getRanchState':
@@ -1573,13 +1619,101 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'purchaseMysteryOffer':
                     result = await require('../services/commerce').purchaseMysteryOffer(args[0]);
                     break;
+                case 'getTravelActivity':
+                    result = await require('../services/activity-center').getTravelActivity();
+                    break;
+                case 'getTravelMap':
+                    result = await require('../services/activity-center').getTravelMap();
+                    break;
+                case 'getTravelDiaries':
+                    result = await require('../services/activity-center').getTravelDiaries();
+                    break;
+                case 'getTravelPass':
+                    result = await require('../services/activity-center').getTravelPass();
+                    break;
+                case 'getTravelCardHolders':
+                    result = await require('../services/activity-center').getTravelCardHolders(...args);
+                    break;
+                case 'unlockTravelPass':
+                    result = await require('../services/activity-center').unlockTravelPass(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'claimTravelPass':
+                    result = await require('../services/activity-center').claimTravelPass(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'placeTravelItem':
+                    result = await require('../services/activity-center').placeTravelItem(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'sendTravelInvite':
+                    result = await require('../services/activity-center').sendTravelInvite(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'claimTravelInitialItem':
+                    result = await require('../services/activity-center').claimTravelInitialItem(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'claimTravelLetter':
+                    result = await require('../services/activity-center').claimTravelLetter(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'claimTravelSettle':
+                    result = await require('../services/activity-center').claimTravelSettle(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'buyTravelFood':
+                    result = await require('../services/activity-center').buyTravelFood(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'unlockTravelCard':
+                    result = await require('../services/activity-center').unlockTravelCard(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'withdrawTravelDog':
+                    result = await require('../services/activity-center').withdrawTravelDog(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'deployTravelDog':
+                    result = await require('../services/activity-center').deployTravelDog(process.env.FARM_ACCOUNT_ID, ...args);
+                    break;
+                case 'getCloseFriendOverview':
+                    result = await require('../services/close-friend').getCloseFriendOverview({ force: args[0] === true });
+                    break;
+                case 'applyCloseFriend':
+                    result = await require('../services/close-friend').applyCloseFriend(...args);
+                    break;
+                case 'acceptCloseFriend':
+                    result = await require('../services/close-friend').acceptCloseFriend(...args);
+                    break;
+                case 'rejectCloseFriend':
+                    result = await require('../services/close-friend').rejectCloseFriend(...args);
+                    break;
+                case 'dissolveCloseFriend':
+                    result = await require('../services/close-friend').dissolveCloseFriend(...args);
+                    break;
+                case 'setCloseFriendRemark':
+                    result = await require('../services/close-friend').setCloseFriendRemark(...args);
+                    break;
+                case 'claimCloseFriendReward':
+                    result = await require('../services/close-friend').claimCloseFriendReward(...args);
+                    break;
+                case 'markCloseFriendInteractionsViewed':
+                    result = await require('../services/close-friend').markInteractionsViewed(...args);
+                    break;
+                case 'markCloseFriendApplicationsViewed':
+                    result = await require('../services/close-friend').markApplicationsViewed(...args);
+                    break;
+                case 'getRareShop':
+                    result = await require('../services/rare-shop').getShopInfo(...args);
+                    break;
+                case 'purchaseRareShop':
+                    result = await require('../services/rare-shop').buySlot(...args);
+                    break;
+                case 'getFriendRankings':
+                    result = await require('../services/friend-rankings').getFriendRankings();break;
+                case 'readNextRankingCareers':
+                    result = await require('../services/friend-rankings').readNextRankingCareers();break;
                 case 'getSchedulers':
+                    await persistRoutineSnapshot();
                     result = getSchedulerRegistrySnapshot();
                     break;
                 default:
                     error = 'Unknown method';
                 }
-            });
+            };
+            await runExclusiveAutomationTask(`api:${method}`, () => journalMethods.has(method)
+                ? require('../utils/operation-receipt').runTrackedTask(process.env.FARM_ACCOUNT_ID, method, executeApi) : executeApi());
         }
     } catch (e: any) {
         error = {
@@ -1593,12 +1727,12 @@ async function handleApiCall(msg: any): Promise<void> {
     sendToMaster({ type: 'api_response', id, result, error });
 }
 
-async function getDailyGiftOverview(propagateErrors: boolean = false): Promise<any> {
+async function getDailyGiftOverview(propagateErrors: boolean = false, cachedOnly: boolean = false): Promise<any> {
     const auto = getAutomation() || {};
-    const task = getTaskDailyStateLikeApp
+    const task = !cachedOnly && getTaskDailyStateLikeApp
         ? await getTaskDailyStateLikeApp(propagateErrors)
         : (getTaskClaimDailyState ? getTaskClaimDailyState() : { doneToday: false, lastClaimAt: 0 });
-    const growthTask = getGrowthTaskStateLikeApp
+    const growthTask = !cachedOnly && getGrowthTaskStateLikeApp
         ? await getGrowthTaskStateLikeApp(propagateErrors)
         : { doneToday: false, completedCount: 0, totalCount: 0, tasks: [] };
     const email = getEmailDailyState ? getEmailDailyState() : { doneToday: false, lastCheckAt: 0 };
@@ -1610,6 +1744,7 @@ async function getDailyGiftOverview(propagateErrors: boolean = false): Promise<a
     return {
         date: getSystemDateKey(),
         timeZone: CONFIG.timeZone,
+        tasks: Array.isArray(task.tasks) ? task.tasks : [],
         growth: {
             key: 'growth_task',
             label: '成长任务',
@@ -1680,6 +1815,13 @@ async function getDailyGiftOverview(propagateErrors: boolean = false): Promise<a
     };
 }
 
+let nextRoutineSnapshotAt = 0;
+async function persistRoutineSnapshot(): Promise<void> {
+    if (!loginReady || !process.env.FARM_ACCOUNT_ID) return;
+    const snapshot = await getDailyGiftOverview(false, true);
+    require('../models/routine-snapshots').saveRoutineSnapshot(process.env.FARM_ACCOUNT_ID, snapshot);
+}
+
 function syncStatus(force: boolean = false): void {
     if (!process.send && !parentPort) return;
 
@@ -1699,7 +1841,8 @@ function syncStatus(force: boolean = false): void {
     const fullStats = require('../services/stats').getStats(statusData, userState, connected, limits);
     const nowMs = Date.now();
     const farmRemainSec = Math.max(0, Math.ceil((Number(nextFarmRunAt || 0) - nowMs) / 1000));
-    const friendRemainSec = Math.max(0, Math.ceil((Number(nextFriendRunAt || 0) - nowMs) / 1000));
+    const friendDeadline = nextFriendDeadline();
+    const friendRemainSec = Number.isFinite(friendDeadline) ? Math.max(0, Math.ceil((friendDeadline - nowMs) / 1000)) : 0;
     const visitStrategy = require('../services/friend/visit-strategy');
     const friendQuiet = !!visitStrategy.inFriendQuietHours();
     const farmQuiet = !!visitStrategy.inFarmQuietHours();
@@ -1737,7 +1880,27 @@ function syncStatus(force: boolean = false): void {
     fullStats.levelForecast = require('../services/level-forecast').getLevelForecast(
         userState, expProgress, fullStats, fullStats.automation, farmQuiet,
     );
+    if (connected && !noticeQueued && Date.now() >= nextNoticeAt && (getAutomation().daily_report || getAutomation().activity_deadline_notify)) {
+        noticeQueued=true;nextNoticeAt=Date.now()+10*60_000;
+        const generation = runtimeGeneration;
+        void require('../services/routine-notices').buildRoutineNotices(getAutomation(),fullStats)
+            .then((candidates:any[])=>{
+                if (!loginReady || generation !== runtimeGeneration) return;
+                const options = getAutomation();
+                for (const candidate of candidates) {
+                    if (candidate.type === 'dailyReport' && !options.daily_report) continue;
+                    if (candidate.type === 'activityDeadline' && !options.activity_deadline_notify) continue;
+                    sendToMaster({type:'push_notify',candidates:[candidate]});
+                }
+            })
+            .catch(()=>{}).finally(()=>{noticeQueued=false;});
+    }
+    if (connected && Date.now() >= nextRoutineSnapshotAt) {
+        nextRoutineSnapshotAt = Date.now() + 30_000;
+        void persistRoutineSnapshot().catch(() => logWarn('任务', '日常任务状态保存失败，请检查本地数据库', {module:'task',event:'任务状态保存'}));
+    }
     fullStats.configRevision = appliedConfigRevision;
+    if (!force && require('../models/runtime-preferences').readRuntimePreferences().lowMemory && Date.now()-lastStatusSentAt<30_000) return;
     const hash = JSON.stringify(fullStats);
     const now = Date.now();
     if (force || hash !== lastStatusHash || now - lastStatusSentAt > 8000) {

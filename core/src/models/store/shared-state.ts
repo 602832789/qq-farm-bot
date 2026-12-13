@@ -56,6 +56,11 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         farm_activity_seed_deadline: false,
         farm_growth_task_planting: false,
         farm_auto_illustrated: false,
+        solar_auto_claim: false,
+        solar_auto_answer: false,
+        activity_deadline_notify: false,
+        daily_report: false,
+        daily_report_hour: 21,
         farm_auto_collection_rewards: false,
         pet_maturity_guard: false,
         pet_guard_dog_id: 0,
@@ -69,11 +74,11 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         pet_buy_food_count: 1,
         pet_buy_food_item_id: 90004,
         land_upgrade: true,
-        friend: true,
         friend_auto_accept: true,
         friend_help_exp_limit: true,
         friend_steal: true,
         friend_help: true,
+        friend_help_protect_dog_only: false,
         friend_bad: true,
         friend_help_protect_dog_ignore_exp_limit: true,
         task: true,
@@ -107,6 +112,8 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         farmMax: 25,
         friendMin: 20,
         friendMax: 25,
+        protectDogHelpMin: 30,
+        protectDogHelpMax: 30,
         helpMin: 20,
         helpMax: 25,
         stealMin: 20,
@@ -287,6 +294,9 @@ function normalizeIntervals(intervals: Partial<IntervalConfig> | undefined): Int
     let friendMax = toSec(src.friendMax, Math.min(helpMax, stealMax));
     if (friendMin > friendMax) [friendMin, friendMax] = [friendMax, friendMin];
 
+    const protectDogHelpMin = toSec(src.protectDogHelpMin, 30);
+    const protectDogHelpMax = toSec(src.protectDogHelpMax, 30);
+
     return {
         ...src,
         farm,
@@ -294,6 +304,8 @@ function normalizeIntervals(intervals: Partial<IntervalConfig> | undefined): Int
         farmMax,
         friendMin,
         friendMax,
+        protectDogHelpMin: Math.min(protectDogHelpMin, protectDogHelpMax),
+        protectDogHelpMax: Math.max(protectDogHelpMin, protectDogHelpMax),
         helpMin,
         helpMax,
         stealMin,
@@ -408,7 +420,9 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         }
         for (const [k, v] of Object.entries(migrateRanchAutomation(src.automation))) {
             if (!ALLOWED_AUTOMATION_KEYS.has(k)) continue;
-            if (k === 'fertilizer') {
+            if (k === 'daily_report_hour') {
+                (cfg.automation as any)[k] = Math.min(23, Math.max(0, Math.floor(Number(v) || 0)));
+            } else if (k === 'fertilizer') {
                 cfg.automation.fertilizer = normalizeFertilizerMode(v, cfg.automation.fertilizer);
             } else if (k === 'fertilizer_land_types') {
                 cfg.automation.fertilizer_land_types = normalizeFertilizerLandTypes(v, cfg.automation.fertilizer_land_types);
@@ -424,6 +438,13 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         }
     }
 
+    // 旧总开关关闭时，把实际停用状态迁移到三个执行开关。
+    if (src.automation?.friend === false) {
+        cfg.automation.friend_steal = false;
+        cfg.automation.friend_help = false;
+        cfg.automation.friend_bad = false;
+    }
+
     if (src.plantingStrategy && ALLOWED_PLANTING_STRATEGIES.includes(src.plantingStrategy)) {
         cfg.plantingStrategy = src.plantingStrategy;
     }
@@ -433,6 +454,13 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
     }
 
     if (src.intervals && typeof src.intervals === 'object') {
+        // 旧配置只保存一个固定间隔，把它作为新区间的两端。
+        const legacyProtectDogSeconds = src.intervals.protectDogHelpSeconds;
+        if (legacyProtectDogSeconds !== undefined && src.intervals.protectDogHelpMin === undefined && src.intervals.protectDogHelpMax === undefined) {
+            const legacySeconds = Math.max(1, Number.parseInt(legacyProtectDogSeconds, 10) || 30);
+            cfg.intervals.protectDogHelpMin = legacySeconds;
+            cfg.intervals.protectDogHelpMax = legacySeconds;
+        }
         for (const [type, sec] of Object.entries(src.intervals)) {
             if (cfg.intervals[type] === undefined) continue;
             cfg.intervals[type] = Math.max(1, Number.parseInt(sec as string, 10) || cfg.intervals[type] || 1);
