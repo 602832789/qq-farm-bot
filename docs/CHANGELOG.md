@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.55.0 | #361 | 2026-12-15 | 同步上游 li/main：新增场景装扮与宠物装扮商店，旅行自动化降噪与川蜀地图详情修正 | — |
 | v3.53.1 | #360 | 2026-12-14 | 恢复旧版设置页九页签结构，补回上游同步丢失的川蜀战令接线 | — |
 | v3.53.0 | #359 | 2026-12-14 | 同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路 | — |
 | v3.52.3 | #358 | 2026-12-12 | 修复首屏日志被实时订阅清空与账号未就绪时数据不加载 | — |
@@ -330,6 +331,39 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-15 · v3.55.0（#361） · 同步上游 li/main：新增场景装扮与宠物装扮商店，旅行自动化降噪与川蜀地图详情修正
+
+同步点 `b7265229` → `524e46f3`（11 提交，源码 17 文件 + 测试 3 文件；上游 `core/dist` / `web/dist` / `version.json` 产物不采纳，本地自建）。后端、协议、测试全量采纳；前端保留本地版式，只做增量移植。两条历史线不相交，按惯例用上次同步点当三方 base 做机械合并（`git merge-file`），3 处冲突逐个落回本地结构。
+
+**一、新增：场景装扮 / 宠物装扮 / 宠物商店（上游 PR #20 `650872b8`）**
+
+- 后端：`core/src/services/skin-shop.ts`（新）提供 `getDecorState` / `getPetShop` / `getPetDecor` / `equipSkin` / `buyShopGoods`，装备与购买都带写前复核（重新拉拥有列表 / 商店，校验价格未变、未超限购）；`worker.ts` 三个只读方法进 `READ_ONLY_PANEL_METHODS` 免排写锁；`worker-manager.ts` 五个方法超时 40s；`data-provider.ts` + `commerce-routes.ts` 暴露 `GET /api/decor-state`、`/api/pet-shop`、`/api/pet-decor` 与 `POST /api/decor-equip`、`/api/shop-buy`。
+- **本地加固**：上游路由用 `Number(x) || 0` 兜底，NaN / 小数 / 负数会原样落到 worker；本地改为路由层 `readId` / `readNonNegativeInt` / `readCount` 当场收敛，并登记进 `INPUT_SURFACE`（`input-surface.test.js`）。
+- 前端：`stores/commerce.ts` 采纳全部 DTO 与 `fetchDecor` / `fetchPetShop` / `fetchPetDecor` / `equipDecor` / `buyShopGoods`，与本地 `MysteryHistoryRecord` 等老版字段并存；新组件 `components/commerce/DecorPanel.vue`、`PetShopPanel.vue`、`RarityStars.vue`、`ShopBuyDialog.vue` 原样接入。
+- 入口落位（本地结构）：上游把宠物商店合进「个人 → 宠物 → 商店」（`PetPanelHost` 子页签），本地「个人」页没有宠物页签、宠物玩法统一收在 `/pet`，所以 **「宠物装扮」成为宠物页第 3 个页签**（`/pet?tab=shop` 直达），旧链接 `/game-mall?tab=petshop` 改跳这里；「场景装扮」挂在农场商城页签**末位**——上游插在道具商店之后会挤掉「侧栏入口默认打开神秘商人」的第 4 位约定（`mall-tab-order` / `mall-mystery` 两条锁已按 7 页签更新）。
+- 宠物管理的犬只卡片同步上游「犬只购买」：未拥有且在售的犬只显示货币图标 + 价格 + 限购，点购买走 `ShopBuyDialog`（复用商城购买弹窗），背包里有宠物卡（可激活）的仍优先「激活宠物」；活动限时犬只标「限时活动获得」；品质星级改用商店 / 活动数据里的官方 `rarityColor`。
+- **不采纳**：`components/PetPanel.vue` 与 `components/pet/PetPanelHost.vue`（本地自 `4dacc149` 起刻意删除，`pet-page-usability` 测试有锁）；`views/Personal.vue` 只收「按 `route.query.tab` 定位初始页签」，页签仍为 farm / bag / task。新增 `web/tests/pet-shop-tab.test.mjs` 锁住以上落位。
+
+**二、宠物旅行：自动化降噪与限流退避（`524e46f3` / `5857799f`）**
+
+- `travel-auto.ts`：同游邀请窗口期内把「读同游名单」提到一轮最前面，读前静默 1.5s，后面的第 7 步复用这份快照不再重打；出发前不再单独 `refresh`（本轮开头已读 state，中间都是只读步骤）；自动化只读 `getTravelTrip()` 分区，不再每轮并发 7 个用不到的 RPC（日记 / 地图 / 卡册），这是网关限流的主因。
+- `travel.ts`：`ClaimInitialItem` 的 `1049017 初始道具已领取` 转成 `alreadyClaimed` 终态（此前每轮重发，日志里重复 862 次）；邀请列表重试退避 400/800ms → 800/1600/3200ms 四档；「读取降级」告警同进程 5 分钟只记一条。
+- `request-pressure.ts`：排队 ≥2 个阻塞请求才上报压力告警（`pending=1` 是网关串行调度常态，917 条里 849 条是它）。
+- `network-keepalive` / `travel-auto` / `travel-protocol` 三个测试随上游更新。
+
+**三、川蜀纪行：地图城详情（PR #24 `8e41288f`）**
+
+- `ChuanshuMapTab.vue`：城市详情按官方口径显示文创藏品，城市 logo 按容器等比完整显示。
+- `ChuanshuTripTab.vue`：采纳上游「旅行地图册」版式修正与「休息中的狗也能点看护、选中守护中的狗出游前需先收回」的逐犬操作，上游随之删除的顶部 `guardbar` 条（本地未改过该块）与对应样式一并删除。
+
+**验证**
+
+- web：`vue-tsc --noEmit` EXIT=0；`eslint` 改动文件 0-0；`node --test tests/*.test.mjs` **498 pass / 0 fail**。
+- core：`npx tsc` EXIT=0；`node --test tests/*.test.js` **1454 pass / 0 fail**（`json-db-atomic-write` 的退避用例在全量并发下偶发超时，单跑 3/3 通过，与本次改动无关）。
+- 构建：`vite build` 52s，`web/dist` 与产物逐文件一致；3007 已重启并冒烟。
+
+---
 
 ### 2026-12-14 · v3.53.1（#360） · 恢复旧版设置页九页签结构，补回上游同步丢失的川蜀战令接线
 

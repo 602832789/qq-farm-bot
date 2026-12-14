@@ -1,22 +1,34 @@
 <script setup lang="ts">
+import type { BuyDialogItem } from '@/components/commerce/ShopBuyDialog.vue'
+import type { ActivityPetDto, PetShopGoodsDto } from '@/stores/commerce'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import CommerceItemImage from '@/components/commerce/CommerceItemImage.vue'
+import PetShopPanel from '@/components/commerce/PetShopPanel.vue'
+import ShopBuyDialog from '@/components/commerce/ShopBuyDialog.vue'
 import PetTravelPanel from '@/components/pet/PetTravelPanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import FarmPageHeader from '@/components/ui/FarmPageHeader.vue'
 import { useAccountStore } from '@/stores/account'
+import { useCommerceStore } from '@/stores/commerce'
 import { usePetStore } from '@/stores/pet'
 import { useToastStore } from '@/stores/toast'
 
-type PetTab = 'pets' | 'travel' | 'logs' | 'capital'
+type PetTab = 'pets' | 'travel' | 'shop' | 'logs' | 'capital'
 
+const route = useRoute()
 const accountStore = useAccountStore()
 const petStore = usePetStore()
+const commerceStore = useCommerceStore()
 const toast = useToastStore()
 const { currentAccountId } = storeToRefs(accountStore)
 const { snapshot, dogs, foods, protectLogs, loading, usingFood, operatingDogId, protectLogsLoading, capitalMode } = storeToRefs(petStore)
-const tab = ref<PetTab>('pets')
+const { petShop, purchasingGoodsId, error: commerceStoreError } = storeToRefs(commerceStore)
+// 「宠物装扮」原在「个人 → 宠物 → 商店」（上游），本地宠物相关玩法统一收在宠物页；兼容 /game-mall?tab=petshop 的跳转。
+const PET_TABS: PetTab[] = ['pets', 'travel', 'shop', 'logs', 'capital']
+const tab = ref<PetTab>(PET_TABS.includes(route.query.tab as PetTab) ? route.query.tab as PetTab : 'pets')
 const feedCounts = reactive<Record<number, number>>({})
 const capitalDraft = reactive({ enabled: false, dogId: 0, leadSeconds: 10 })
 const savingCapital = ref(false)
@@ -25,6 +37,7 @@ const tabs: { key: PetTab, label: string, icon: string }[] = [
   { key: 'pets', label: '宠物管理', icon: 'i-fas-paw' },
   // 「宠物旅行」原挂在「个人」页，现统一收进宠物页：宠物相关玩法集中在一处。
   { key: 'travel', label: '宠物旅行', icon: 'i-carbon-dog-walker' },
+  { key: 'shop', label: '宠物装扮', icon: 'i-carbon-paint-brush' },
   { key: 'logs', label: '守护记录', icon: 'i-carbon-security' },
   { key: 'capital', label: '资本模式', icon: 'i-carbon-time' },
 ]
@@ -51,6 +64,71 @@ function rarityTone(rarity: number): RarityTone {
   if (rarity === 2)
     return 'green'
   return 'plain'
+}
+
+/* —— 犬只购买 / 品质显示（同步上游 PR #20）：宠物管理里的 dog.id 即宠物店 goods.itemId —— */
+/** 在售犬只：按 itemId 索引宠物店商品（含货币图标、价格、限购）。 */
+const shopDogById = computed(() => {
+  const map = new Map<number, PetShopGoodsDto>()
+  for (const g of petShop.value?.dogs || [])
+    map.set(g.itemId, g)
+  return map
+})
+/** 活动限时犬只：按 itemId 索引（如护主犬、比熊犬）。 */
+const activityDogById = computed(() => {
+  const map = new Map<number, ActivityPetDto>()
+  for (const a of petShop.value?.activityPets || []) {
+    if (a.kind === 'dog')
+      map.set(a.itemId, a)
+  }
+  return map
+})
+function shopDogOf(dog: { id: number }) {
+  return shopDogById.value.get(dog.id)
+}
+function activityDogOf(dog: { id: number }) {
+  return activityDogById.value.get(dog.id)
+}
+/** 品质星级颜色优先取商店/活动数据里的官方 rarityColor。 */
+function petRarityColor(dog: { id: number }) {
+  return shopDogOf(dog)?.rarityColor || activityDogOf(dog)?.rarityColor || ''
+}
+
+/** 购买确认弹窗（复用商城购买弹窗，含货币图标/品质/价格/限购）。 */
+const buyShow = ref(false)
+const buyItem = ref<BuyDialogItem | null>(null)
+const buyGoods = ref<PetShopGoodsDto | null>(null)
+function openBuy(g: PetShopGoodsDto) {
+  buyGoods.value = g
+  buyItem.value = {
+    key: `pet-${g.id}`,
+    name: g.name,
+    image: g.image,
+    rarity: g.rarity,
+    rarityColor: g.rarityColor,
+    price: g.price,
+    currencyName: g.currency?.name || '金币',
+    currencyImage: g.currency?.image || '',
+    limitRemaining: g.limitCount ? Math.max(0, g.limitCount - g.bought) : null,
+    owned: g.owned,
+  }
+  buyShow.value = true
+}
+async function confirmBuy(count: number) {
+  const id = String(currentAccountId.value || '')
+  const g = buyGoods.value
+  if (!id || !g)
+    return
+  const ok = await commerceStore.buyShopGoods(id, 3, g, count)
+  if (ok) {
+    toast.success(`购买成功：${g.name}`)
+    buyShow.value = false
+    // 购买后刷新宠物列表（可能已拥有/可激活）与商店限购状态
+    await Promise.all([load(), commerceStore.fetchPetShop(id)])
+  }
+  else {
+    toast.error(commerceStoreError.value || '购买失败')
+  }
 }
 
 function getFeedCount(foodId: number) {
@@ -105,6 +183,7 @@ async function load() {
       petStore.fetchPetInfo(id),
       tab.value === 'logs' ? petStore.fetchProtectLogs(id) : Promise.resolve(true),
       petStore.fetchCapitalMode(id),
+      commerceStore.fetchPetShop(id), // 犬只购买所需：货币图标/价格/限购/活动犬
     ])
     Object.assign(capitalDraft, {
       enabled: capitalMode.value.enabled,
@@ -265,6 +344,7 @@ onMounted(load)
                       <h3 class="min-w-0 truncate text-sm text-gray-900 font-semibold dark:text-gray-100" :title="dog.name">
                         {{ dog.name }}
                       </h3>
+                      <RarityStars :rarity="dog.rarity" :color="petRarityColor(dog)" :size="12" />
                       <span class="pet-rarity" :class="`pet-rarity--${rarityTone(dog.rarity)}`">{{ dog.rarityLabel }}</span>
                     </div>
                     <span v-if="dog.owned" class="shrink-0 text-[11px] text-gray-400">Lv.{{ dog.level || 1 }}</span>
@@ -272,9 +352,27 @@ onMounted(load)
                   <p class="dog-description line-clamp-2 mt-1 text-[11px] text-gray-500 leading-4 dark:text-gray-400" :title="(dog.skillDescription || dog.obtainCondition) || undefined">
                     {{ dog.skillDescription || (dog.owned ? '农场守护伙伴' : dog.activatable ? '背包中有宠物卡，可激活' : '尚未获得该宠物') }}
                   </p>
+                  <!-- 在售犬只：货币图标 + 价格（购买按钮在卡片底部） -->
+                  <div v-if="!dog.owned && shopDogOf(dog)" class="mt-1 flex items-center gap-1 text-xs text-amber-600 font-medium dark:text-amber-400">
+                    <CommerceItemImage :src="shopDogOf(dog)?.currency?.image || ''" :alt="shopDogOf(dog)?.currency?.name || '金币'" size="sm" />
+                    <span class="font-mono">{{ shopDogOf(dog)?.price?.toLocaleString() }}</span>
+                    <span v-if="shopDogOf(dog)?.limitCount" class="text-[11px] text-gray-400">限购 {{ shopDogOf(dog)?.limitCount }}</span>
+                  </div>
+                  <span v-else-if="!dog.owned && activityDogOf(dog)" class="mt-1 inline-block rounded-full from-purple-400 to-indigo-500 bg-gradient-to-r px-2 py-0.5 text-[10px] text-white">限时活动获得</span>
                 </div>
               </div>
               <button
+                v-if="!dog.owned && !dog.activatable && shopDogOf(dog)"
+                type="button"
+                class="mt-2 h-8 w-full flex items-center justify-center gap-1 rounded-md bg-[var(--theme-primary)] text-xs text-white transition font-medium disabled:cursor-not-allowed disabled:opacity-55 hover:opacity-90"
+                :disabled="!shopDogOf(dog)?.unlocked || purchasingGoodsId !== null"
+                @click="openBuy(shopDogOf(dog)!)"
+              >
+                <span class="i-carbon-shopping-cart" />
+                {{ shopDogOf(dog)?.unlocked ? (purchasingGoodsId === shopDogOf(dog)?.id ? '购买中…' : '购买') : '未解锁' }}
+              </button>
+              <button
+                v-else
                 type="button"
                 class="mt-2 h-8 w-full flex items-center justify-center gap-1 rounded-md text-xs transition font-medium disabled:cursor-not-allowed disabled:opacity-55"
                 :class="dog.active
@@ -387,6 +485,8 @@ onMounted(load)
 
     <PetTravelPanel v-else-if="tab === 'travel'" />
 
+    <PetShopPanel v-else-if="tab === 'shop'" />
+
     <section v-else-if="tab === 'logs'" class="flex flex-col farm-card rounded-lg lg:min-h-0 lg:flex-1 lg:overflow-hidden">
       <div class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 px-4 py-3 dark:border-gray-700">
         <div>
@@ -490,6 +590,8 @@ onMounted(load)
         </div>
       </div>
     </section>
+
+    <ShopBuyDialog v-model:show="buyShow" :item="buyItem" :pending="purchasingGoodsId !== null" @confirm="confirmBuy" />
   </section>
 </template>
 

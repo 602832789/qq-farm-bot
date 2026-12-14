@@ -110,7 +110,10 @@ const INPUT_SURFACE = [
     ['commerce-routes.ts', 'params', 'body', 'object', 'route'],
     // 牧场商店只认 5/6，越界由 ranch/state 的 catalog 拒绝。
     ['commerce-routes.ts', 'shopId', 'query', 'int', 'service', ['src/services/ranch/state.ts', '不支持的牧场商店']],
+    ['commerce-routes.ts', 'shopId', 'body', 'int', 'route'],
     ['commerce-routes.ts', 'slotType', 'body', 'enum', 'service', ['src/services/commerce.ts', "INVALID_MALL_SLOT"]],
+    ['commerce-routes.ts', 'skinId', 'body', 'int', 'route'],
+    ['commerce-routes.ts', 'price', 'body', 'int', 'route'],
     ['commerce-routes.ts', 'slotType', 'query', 'int', 'service', ['src/services/commerce.ts', 'boundedInteger(slotTypeInput']],
     ['commerce-routes.ts', 'subSlotType', 'query', 'int', 'service', ['src/services/commerce.ts', 'boundedInteger(subSlotTypeInput']],
     ['commerce-routes.ts', 'type', 'body', 'text', 'route'],

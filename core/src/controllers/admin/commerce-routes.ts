@@ -4,7 +4,7 @@ export {};
 
 const { getAccId } = require('./middleware');
 const store = require('../../models/store');
-const { readId } = require('../../utils/input-guards');
+const { readCount, readId, readNonNegativeInt } = require('../../utils/input-guards');
 
 const ERROR_MESSAGES: Record<string, string> = {
     INVALID_GOODS_ID: '商品信息无效，请刷新商城后重试',
@@ -156,6 +156,25 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
     )));
 
     app.get('/api/props-shop', withAccount((accountId: string) => ctx.provider.getPropsShop(accountId)));
+    // 场景装扮 / 宠物商店（本地补丁，数据来自 worker 实包）
+    app.get('/api/decor-state', withAccount((accountId: string) => ctx.provider.getDecorState(accountId)));
+    app.get('/api/pet-shop', withAccount((accountId: string) => ctx.provider.getPetShop(accountId)));
+    // 宠物装扮（只含装扮/时装，不含犬只/食物；看护页与旅行页各用 pet-shop）
+    app.get('/api/pet-decor', withAccount((accountId: string) => ctx.provider.getPetDecor(accountId)));
+    // 装备/购买（写操作，worker 侧带写前复核）。数值参数在路由层当场收敛：
+    // 上游原实现用 Number() || 0 兜底，NaN / 小数 / 负数会原样落到 worker 的写前复核里。
+    app.post('/api/decor-equip', withAccount((accountId: string, req: Request) => (
+        ctx.provider.equipSkin(accountId, readId(req.body?.skinId, 'skinId'), readId(req.body?.slotType, 'slotType'))
+    )));
+    app.post('/api/shop-buy', withAccount((accountId: string, req: Request) => (
+        ctx.provider.buyShopGoods(
+            accountId,
+            readId(req.body?.shopId, 'shopId'),
+            readId(req.body?.goodsId, 'goodsId'),
+            readNonNegativeInt(req.body?.price, 'price'),
+            readCount(req.body?.count, 'count', 999),
+        )
+    )));
     app.post('/api/props-shop/purchase', withAccount((accountId: string, req: Request) => (
         ctx.provider.purchaseProps(accountId, req.body?.goodsId, req.body?.count, req.body?.expectedOffer)
     )));

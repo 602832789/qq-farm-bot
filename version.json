@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 53,
-  "patch": 1,
-  "build": 360,
-  "version": "3.53.1",
-  "updatedAt": "2026-12-13T17:49:55.289Z",
+  "minor": 55,
+  "patch": 0,
+  "build": 361,
+  "version": "3.55.0",
+  "updatedAt": "2026-12-14T22:57:39.760Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.55.0",
+      "build": 361,
+      "date": "2026-12-15",
+      "summary": "同步上游 li/main：新增场景装扮与宠物装扮商店，旅行自动化降噪与川蜀地图详情修正",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.53.1",
       "build": 360,

@@ -10,9 +10,10 @@ const tabKeys = [...tabsBlock.matchAll(/\{ key: '([a-z]+)'/g)].map(match => matc
 
 test('农场商城：神秘商人按钮位于第四个', () => {
   // 稀有商店（上游 v3.50.2）插在神秘商人之后、SVIP 之前，不挤掉「侧栏入口默认打开神秘商人」的第 4 位约定。
-  assert.deepEqual(tabKeys, ['mall', 'limited', 'props', 'mystery', 'rare', 'svip'])
+  // 场景装扮（上游 PR #20）排在 SVIP 之后，同样不挤掉第 4 位。
+  assert.deepEqual(tabKeys, ['mall', 'limited', 'props', 'mystery', 'rare', 'svip', 'decor'])
   assert.equal(tabKeys.indexOf('mystery'), 3, '第 4 位（索引 3）')
-  assert.equal(tabKeys.length, 6, '页签数量随稀有商店增加')
+  assert.equal(tabKeys.length, 7, '页签数量随稀有商店 / 场景装扮增加')
 })
 
 test('调整顺序后路由判定与面板绑定保持完整', () => {
