@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const protobuf = require('protobufjs');
@@ -191,7 +192,7 @@ test('yishuhuanfu catalog decodes all ten price tiers', async () => {
 test('yishuhuanfu catalog marks exchanged tiers after a purchase', async () => {
     const root = await loadRoot();
     const Reply = root.lookupType('gamepb.activitypb.ActivityOperateReply');
-    // 兑换第 9、10 档之后重新拉目录：这两档多了 field 5/6，且目录尾部带上了余额。
+    // 兑换第 9、10 档之后重新拉目录：这两档带上了累计已兑次数 exchanged，且目录尾部带上了余额。
     const reply = Reply.decode(Buffer.from(
         '08dc8590c6071061aa0c86010a0a080110c0843d180220010a0a080210e0d4031802201c0a0a080310c0b802180220280a0a080410c0b802180220280a0b080510b4421802203238010a0a080610e0da011802200a0a0a080710e0da011802200a0a0a080810e0da011802200a0a0e080910b891021802200a280130010a0f080a10d8361802203228013001380110f0d301',
         'hex',
@@ -201,7 +202,7 @@ test('yishuhuanfu catalog marks exchanged tiers after a purchase', async () => {
     const tier1 = goods.find(entry => int64(entry.index) === 1);
     const tier9 = goods.find(entry => int64(entry.index) === 9);
     const tier10 = goods.find(entry => int64(entry.index) === 10);
-    // 刚兑过的两档带 field 5/6（实机均为 1），没兑过的档位没有。
+    // 刚兑过的两档带 exchanged（实机均为 1），没兑过的档位没有。
     assert.equal(int64(tier9.field_5), 1);
     assert.equal(int64(tier9.exchanged), 1);
     assert.equal(int64(tier10.field_5), 1);
@@ -321,4 +322,20 @@ test('yishuhuanfu 2026-11-28 slots: catalog used count, exchange write-back, sha
     assert.equal(share.shop.shop_ref.share_key, '0d0e525c-1f3e-4133-89d6-da336d845e29');
     assert.equal(String(share.shop.shop_ref.activity_id), '2026111708');
     assert.equal(String(share.shop.shop_ref.gid), '1224669173');
+});
+
+/**
+ * 静态契约：分享标识只有「导入」和「移出」两个写入口，两者都必须落到 provider 的同名方法上。
+ * 服务端没有按 gid 反查好友标识的接口，删掉任一入口都会让面板外的真人好友永远不可售
+ * （或者让误加的铺子只能等下一天分享才能消失）。
+ *
+ * 覆盖文件：core/src/controllers/admin/activity-center/yishuhuanfu-routes.ts
+ */
+test('yishuhuanfu routes expose share-key import and removal endpoints', () => {
+    const file = path.join(__dirname, '../src/controllers/admin/activity-center/yishuhuanfu-routes.ts');
+    const source = fs.readFileSync(file, 'utf8');
+    assert.match(source, /\/api\/activity-center\/yishuhuanfu\/share-key'/, '缺少导入标识路由');
+    assert.match(source, /\/api\/activity-center\/yishuhuanfu\/share-key\/remove'/, '缺少移出比价路由');
+    assert.match(source, /importYishuHuanfuShareKey/, '导入路由没有接到 provider');
+    assert.match(source, /forgetYishuHuanfuShareKey/, '移出路由没有接到 provider');
 });

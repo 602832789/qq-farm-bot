@@ -11,18 +11,17 @@ export interface PlantBlacklistItem {
 export const usePlantBlacklistStore = defineStore('plant-blacklist', () => {
   const blacklist = ref<number[]>([])
   const loading = ref(false)
-  // 最近一次发起请求的账号。切账号后旧请求的响应必须丢弃：
-  // 否则 A 号的慢响应回来会把 B 号的名单覆盖成 A 号的。
-  let activeAccountId = ''
+  let fetchRequestId = 0
 
-  /**
-   * 把服务端返回的名单写进本地状态。
-   * 只在「响应回来时账号仍是发起请求的那个」时才写，避免切号竞态。
-   */
-  function applyIfCurrent(accountId: string, data: unknown) {
-    if (activeAccountId !== accountId)
-      return
-    blacklist.value = Array.isArray(data) ? data as number[] : []
+  function clearBlacklistData() {
+    blacklist.value = []
+    loading.value = false
+  }
+
+  function isCurrentAccount(accountId: string) {
+    const accountStore = useAccountStore()
+    const currentId = String((accountStore.currentAccountId as { value?: string })?.value ?? accountStore.currentAccountId ?? '')
+    return currentId === String(accountId)
   }
 
   async function fetchBlacklist() {
@@ -30,19 +29,22 @@ export const usePlantBlacklistStore = defineStore('plant-blacklist', () => {
     const accountId = accountStore.currentAccountId
     if (!accountId)
       return
-    activeAccountId = accountId
+    const requestedId = String(accountId)
+    const requestId = ++fetchRequestId
     loading.value = true
     try {
       const res = await api.get('/api/plant-blacklist', {
         headers: { 'x-account-id': accountId },
       })
-      if (res.data.ok)
-        applyIfCurrent(accountId, res.data.data)
+      if (requestId !== fetchRequestId || !isCurrentAccount(requestedId))
+        return
+      if (res.data.ok) {
+        blacklist.value = res.data.data || []
+      }
     }
     catch { /* ignore */ }
     finally {
-      // 只有仍是当前账号才收 loading，否则会把新账号的加载态提前关掉。
-      if (activeAccountId === accountId)
+      if (requestId === fetchRequestId)
         loading.value = false
     }
   }
@@ -52,12 +54,13 @@ export const usePlantBlacklistStore = defineStore('plant-blacklist', () => {
     const accountId = accountStore.currentAccountId
     if (!accountId)
       return
-    activeAccountId = accountId
+    const requestedId = String(accountId)
     const res = await api.post('/api/plant-blacklist', { seedId }, {
       headers: { 'x-account-id': accountId },
     })
-    if (res.data.ok)
-      applyIfCurrent(accountId, res.data.data)
+    if (isCurrentAccount(requestedId) && res.data.ok) {
+      blacklist.value = res.data.data || []
+    }
   }
 
   async function removeFromBlacklist(seedId: number) {
@@ -65,12 +68,13 @@ export const usePlantBlacklistStore = defineStore('plant-blacklist', () => {
     const accountId = accountStore.currentAccountId
     if (!accountId)
       return
-    activeAccountId = accountId
+    const requestedId = String(accountId)
     const res = await api.delete(`/api/plant-blacklist/${seedId}`, {
       headers: { 'x-account-id': accountId },
     })
-    if (res.data.ok)
-      applyIfCurrent(accountId, res.data.data)
+    if (isCurrentAccount(requestedId) && res.data.ok) {
+      blacklist.value = res.data.data || []
+    }
   }
 
   async function toggleBlacklist(seedId: number) {
@@ -91,12 +95,13 @@ export const usePlantBlacklistStore = defineStore('plant-blacklist', () => {
     const accountId = accountStore.currentAccountId
     if (!accountId)
       return
-    activeAccountId = accountId
+    const requestedId = String(accountId)
     const res = await api.post('/api/plant-blacklist/batch', { seedIds }, {
       headers: { 'x-account-id': accountId },
     })
-    if (res.data.ok)
-      applyIfCurrent(accountId, res.data.data)
+    if (isCurrentAccount(requestedId) && res.data.ok) {
+      blacklist.value = res.data.data || []
+    }
   }
 
   async function clearBlacklist() {
@@ -104,19 +109,19 @@ export const usePlantBlacklistStore = defineStore('plant-blacklist', () => {
     const accountId = accountStore.currentAccountId
     if (!accountId)
       return
-    activeAccountId = accountId
+    const requestedId = String(accountId)
     const res = await api.delete('/api/plant-blacklist', {
       headers: { 'x-account-id': accountId },
     })
-    // 后端清空接口固定回 data: []，但仍按同一套 applyIfCurrent 走，
-    // 保证「切号后才回来的清空响应」不会把新账号的名单抹掉。
-    if (res.data.ok)
-      applyIfCurrent(accountId, res.data.data)
+    if (isCurrentAccount(requestedId) && res.data.ok) {
+      blacklist.value = []
+    }
   }
 
   return {
     blacklist,
     loading,
+    clearBlacklistData,
     fetchBlacklist,
     addToBlacklist,
     removeFromBlacklist,

@@ -1,36 +1,34 @@
-import { appstoreChannel } from './appstore';
-import { gameassistChannel } from './gameassist';
-import { ldplayerChannel } from './ldplayer';
-import type { ChannelId, ScanChannel } from './types';
-
 export {};
 
-/**
- * 渠道注册表 —— 接入新渠道的唯一改动点。
- *
- * 步骤：
- *   1. 在 channels/ 下新增实现 ScanChannel 的文件（见 types.ts 的契约）；
- *   2. 在 CHANNELS 里注册，并按想展示的顺序加进 CHANNEL_ORDER；
- *   3. 若渠道尚未开放或已失效，加进 UNAVAILABLE（下拉置灰 + 接口拒绝创建任务）。
- * service / 路由 / 前端列表都从这里读，不需要改动。
- */
+import { appstoreChannel } from './appstore';
+import { gameassistChannel } from './gameassist';
+import { qbbrowserChannel } from './qbbrowser';
+import { ldplayerChannel } from './ldplayer';
+import { pcmgrChannel } from './pcmgr';
+import type { ChannelId, ScanChannel } from './types';
+
 const CHANNELS: Record<ChannelId, ScanChannel> = {
-    gameassist: gameassistChannel,
-    ldplayer: ldplayerChannel,
     appstore: appstoreChannel,
+    gameassist: gameassistChannel,
+    qbbrowser: qbbrowserChannel,
+    ldplayer: ldplayerChannel,
+    pcmgr: pcmgrChannel,
 };
 
-/** 默认渠道：PC 应用宝（guid 注册修复后恢复），支持自动连回。 */
+/** 默认渠道：PC 应用宝（补齐 guid 注册等校验后恢复），支持自动连回。 */
 const DEFAULT_CHANNEL: ChannelId = 'appstore';
 
-/** 下拉顺序：默认渠道在前。 */
-const CHANNEL_ORDER: ChannelId[] = ['appstore', 'gameassist', 'ldplayer'];
+/** 下拉展示顺序：默认渠道在前，其余可用渠道次之，停用渠道排在后面便于对照。 */
+const CHANNEL_ORDER: ChannelId[] = ['appstore', 'gameassist', 'ldplayer', 'qbbrowser', 'pcmgr'];
 
 /**
- * 临时停用的渠道。应用宝扫码链路（guid 注册 + UA/Referer/state 校验）已修复，
- * 实测通过后保持此列表为空；后续若某渠道再次失效，把 id 加回即可置灰。
+ * 临时停用的渠道。
+ * - qbbrowser：PBProxy `WXAuth` 与后续 GetWxLoginBuffer 链路实测被拒，真实扫码同样失败。
+ * - pcmgr：`jprx` 换凭据与原生传输在真实凭据下失败，暂不可用。
+ * 应用宝扫码链路（guid 注册 + UA/Referer/state 校验）已补齐，不再停用。
+ * 保留实现与展示，恢复启用时只需从这里移除对应 id。
  */
-const UNAVAILABLE: ChannelId[] = [];
+const UNAVAILABLE: ChannelId[] = ['qbbrowser', 'pcmgr'];
 
 export interface ChannelSummary {
     id: ChannelId;
@@ -45,7 +43,6 @@ function isChannelId(value: unknown): value is ChannelId {
     return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CHANNELS, value);
 }
 
-/** 取渠道实现。显式传入优先，其次环境变量覆盖，最后回落默认渠道。 */
 export function getChannel(channelId?: unknown): ScanChannel {
     const configured = String(process.env.WX_SCAN_CHANNEL || '').trim().toLowerCase();
     if (isChannelId(channelId)) return CHANNELS[channelId];

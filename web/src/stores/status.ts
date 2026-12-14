@@ -3,14 +3,8 @@ import { useStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { io } from 'socket.io-client'
 import { computed, ref } from 'vue'
-import api, { getApiErrorMessage } from '@/api'
-import { LOG_CACHE_LIMIT } from '@/constants/log-filters'
+import api from '@/api'
 import { useAccountStore } from '@/stores/account'
-import { appendLogs, replaceLogs } from '@/utils/log-buffer'
-import { createRequestGuard } from '@/utils/request-guard'
-
-/** 后端种植日志节流追加的合并提示后缀，展示前剥掉（面板已用 ×N 表达重复）。 */
-const MERGED_SUFFIX_RE = /（同样状态重复 \d+ 次，已合并）\s*$/
 
 // Define interfaces for better type checking
 interface DailyGift {
@@ -22,145 +16,115 @@ interface DailyGift {
   completedCount?: number
   totalCount?: number
   tasks?: any[]
-  currentTask?: any | null
-  mode?: 'check_only' | 'auto_claim'
-  checkedToday?: boolean
-  checkStatus?: 'unchecked' | 'entry_available' | 'entry_unavailable' | 'already_claimed' | 'check_failed'
-  canShare?: boolean | null
-  isVip?: boolean | null
-  hasGift?: boolean | null
-  canClaim?: boolean | null
-  result?: string
-  lastError?: string
-  scheduledHour?: number
 }
 
 interface DailyGiftsResponse {
   date: string
-  timeZone?: string
   growth: DailyGift
   gifts: DailyGift[]
-  /** 牧场侧的每日礼包（任务 / 分享 / 每日福利），后端未下发时缺省。 */
-  ranch?: any
 }
 
 export const useStatusStore = defineStore('status', () => {
-  const accountStore = useAccountStore()
   const status = ref<any>(null)
   const logs = ref<any[]>([])
+  const accountLogs = ref<any[]>([])
   const dailyGifts = ref<DailyGiftsResponse | null>(null)
-  const dailyGiftsLoading = ref(false)
-  const dailyGiftsError = ref('')
-  const dailyGiftsGuard = createRequestGuard()
-  const diamondBalance = ref(0)
+  const statusAccountId = ref('')
   const loading = ref(false)
   const error = ref('')
   const realtimeConnected = ref(false)
   const realtimeLogsEnabled = ref(true)
   const currentRealtimeAccountId = ref('')
-  // 重连观察（上游 li/main 同款）：App.vue 拿这两个值喂给 app-update store 的版本监控，
-  // 重连成功后核对构建号，服务端换了前端就提示/自动刷新。
-  const realtimeReconnecting = ref(false)
-  const realtimeReconnectCount = ref(0)
-  const serverWebBuildId = ref('')
   const tokenRef = useStorage('admin_token', '')
 
-  const currentAccountConnected = computed(() => {
-    const accountId = String(accountStore.currentAccountId || '')
-    return !!accountId
-      && String(status.value?.accountId || '') === accountId
-      && !!status.value?.connection?.connected
-  })
-
   let socket: Socket | null = null
-  const statusGuard = createRequestGuard()
-  const diamondGuard = createRequestGuard()
-  const logsGuard = createRequestGuard()
-  // 已订阅的账号房间：同一账号不重复 subscribe，
-  // 服务端每次 subscribe 都会全量重推 status + logs 快照，重复订阅会让前端数据周期性整体重建。
-  let lastSubscribedAccount: string | null = null
-  // 「是否经历过一次成功连接」：connect 事件区分首连与重连用（首连不计数）。
-  let hasRealtimeConnectedFlag = false
+
+  function getCurrentAccountId() {
+    const accountStore = useAccountStore()
+    return String((accountStore.currentAccountId as { value?: string })?.value ?? accountStore.currentAccountId ?? '')
+  }
+
+  function isCurrentAccount(accountId: string) {
+    return getCurrentAccountId() === String(accountId)
+  }
+
+  const currentStatusReady = computed(() => {
+    const currentId = getCurrentAccountId()
+    return !!currentId && !!status.value && statusAccountId.value === currentId
+  })
 
   function normalizeStatusPayload(input: any) {
     return (input && typeof input === 'object') ? { ...input } : {}
   }
 
+  function clearAccountScopedData() {
+    status.value = null
+    statusAccountId.value = ''
+    logs.value = []
+    accountLogs.value = []
+    dailyGifts.value = null
+    error.value = ''
+  }
+
   function normalizeLogEntry(input: any) {
     const entry = (input && typeof input === 'object') ? { ...input } : {}
-    const ts = Number(entry.ts) || Date.parse(String(entry.time || '')) || Date.now()
+    const ts = Number(entry.ts) || Date.parse(String(entry.time || '').replace(' ', 'T')) || Date.now()
     return {
       ...entry,
-      // 后端种植日志节流会在尾部追加「（同样状态重复 N 次，已合并）」，
-      // 面板本身已按 ×N 聚合，留着就是双重计数，展示前统一剥掉。
-      msg: typeof entry.msg === 'string' ? entry.msg.replace(MERGED_SUFFIX_RE, '') : entry.msg,
       ts,
       time: entry.time || new Date(ts).toISOString().replace('T', ' ').slice(0, 19),
     }
   }
 
-  // 一帧内到达的日志合并成一次写入：数组引用不变，RunLogPanel 的 allLogs /
-  // logGroups 两个 computed 每帧最多重算一次，而不是每来一条重算一次。
-  const LOG_FLUSH_INTERVAL_MS = 16
-  const LOG_PENDING_LIMIT = LOG_CACHE_LIMIT * 2
-
-  let pendingLogs: any[] = []
-  let logFlushTimer: ReturnType<typeof setTimeout> | null = null
-
-  function clearLogFlushTimer() {
-    if (logFlushTimer) {
-      clearTimeout(logFlushTimer)
-      logFlushTimer = null
-    }
+  function shouldHideLogEntryInFrontend(entry: any) {
+    const text = [
+      entry?.tag,
+      entry?.msg,
+      entry?.reason,
+      entry?.action,
+      entry?.meta ? JSON.stringify(entry.meta) : '',
+    ].filter(Boolean).join(' ')
+    return /\b(?:ACE|TSDK)\b/i.test(text)
   }
 
-  function dropPendingLogs() {
-    pendingLogs = []
-    clearLogFlushTimer()
+  function getLogIdentity(entry: any, source: 'runtime' | 'account') {
+    if (entry?.logId)
+      return String(entry.logId)
+    const ts = Number(entry?.ts) || Date.parse(String(entry?.time || '').replace(' ', 'T')) || 0
+    return [source, entry?.accountId || entry?.id || '', ts, entry?.action || '', entry?.tag || '', entry?.msg || ''].join('|')
   }
 
-  function flushPendingLogs() {
-    clearLogFlushTimer()
-    if (pendingLogs.length === 0)
-      return
-    const batch = pendingLogs
-    pendingLogs = []
-    const normalized = Array.from({ length: batch.length })
-    for (let i = 0; i < batch.length; i++)
-      normalized[i] = normalizeLogEntry(batch[i])
-    appendLogs(logs.value, normalized, LOG_CACHE_LIMIT)
-  }
-
-  function queueRealtimeLogs(entries: readonly any[] | null | undefined) {
-    if (!entries || entries.length === 0)
-      return
-    for (let i = 0; i < entries.length; i++)
-      pendingLogs.push(entries[i])
-    // 极端情况下（长时间不刷新页面、后台标签页被节流）别让待处理队列无限涨。
-    if (pendingLogs.length > LOG_PENDING_LIMIT)
-      pendingLogs.splice(0, pendingLogs.length - LOG_PENDING_LIMIT)
-    if (!logFlushTimer)
-      logFlushTimer = setTimeout(flushPendingLogs, LOG_FLUSH_INTERVAL_MS)
+  function uniqueLogs(list: any[], source: 'runtime' | 'account') {
+    const seen = new Set<string>()
+    return list.filter((entry) => {
+      const identity = getLogIdentity(entry, source)
+      if (seen.has(identity))
+        return false
+      seen.add(identity)
+      return true
+    })
   }
 
   function pushRealtimeLog(entry: any) {
-    // 缓存比显示行数多：逐块务农日志密集，先给聚合留出余量，聚合后再按 maxLogs 截断。
-    queueRealtimeLogs([entry])
+    const next = normalizeLogEntry(entry)
+    if (shouldHideLogEntryInFrontend(next))
+      return
+    if (logs.value.some(item => getLogIdentity(item, 'runtime') === getLogIdentity(next, 'runtime')))
+      return
+    logs.value.push(next)
+    if (logs.value.length > 1000)
+      logs.value = logs.value.slice(-1000)
   }
 
-  /**
-   * 实时推送的账号归属。status 分支早已有守卫，logs 分支原来漏了：
-   * 服务端 logs:snapshot 会带 accountId（未选账号时是 'all'），切号瞬间的旧快照
-   * 会把上一个账号的日志整段灌进新账号视图。
-   */
-  function isRealtimeAccount(body: any): boolean {
-    const incoming = String(body?.accountId || '')
-    if (!incoming)
-      return true
-    const current = currentRealtimeAccountId.value
-    if (incoming === 'all')
-      return !current
-    return !current || incoming === current
+  function pushRealtimeAccountLog(entry: any) {
+    const next = (entry && typeof entry === 'object') ? entry : {}
+    if (shouldHideLogEntryInFrontend(next))
+      return
+    if (accountLogs.value.some(item => getLogIdentity(item, 'account') === getLogIdentity(next, 'account')))
+      return
+    accountLogs.value.push(next)
+    if (accountLogs.value.length > 300)
+      accountLogs.value = accountLogs.value.slice(-300)
   }
 
   function handleRealtimeStatus(payload: any) {
@@ -169,17 +133,8 @@ export const useStatusStore = defineStore('status', () => {
     if (currentRealtimeAccountId.value && accountId !== currentRealtimeAccountId.value)
       return
     if (body.status && typeof body.status === 'object') {
-      const next = normalizeStatusPayload(body.status)
-      // worker 每 10s 全量推一次 status；内容没变就不替换对象，
-      // 否则所有页面依赖 status 的整棵组件树都会无谓重渲染，看起来像在不停刷新。
-      if (status.value && JSON.stringify(next) === JSON.stringify(status.value)) {
-        loading.value = false
-        error.value = ''
-        return
-      }
-      statusGuard.invalidate()
-      loading.value = false
-      status.value = next
+      status.value = normalizeStatusPayload(body.status)
+      statusAccountId.value = accountId || currentRealtimeAccountId.value || getCurrentAccountId()
       error.value = ''
     }
   }
@@ -188,36 +143,39 @@ export const useStatusStore = defineStore('status', () => {
     if (!realtimeLogsEnabled.value)
       return
     const body = (payload && typeof payload === 'object') ? payload : {}
-    if (!isRealtimeAccount(body))
+    const accountId = String(body.accountId || body.id || '')
+    if (currentRealtimeAccountId.value && accountId && accountId !== currentRealtimeAccountId.value)
       return
     pushRealtimeLog(payload)
   }
 
-  function handleRealtimeLogBatch(payload: any) {
-    if (!realtimeLogsEnabled.value)
-      return
+  function handleRealtimeAccountLog(payload: any) {
     const body = (payload && typeof payload === 'object') ? payload : {}
-    if (!isRealtimeAccount(body))
+    const accountId = String(body.accountId || '')
+    if (currentRealtimeAccountId.value && accountId && accountId !== currentRealtimeAccountId.value)
       return
-    const list = Array.isArray(body.logs) ? body.logs : []
-    queueRealtimeLogs(list)
+    pushRealtimeAccountLog(payload)
   }
 
   function handleRealtimeLogsSnapshot(payload: any) {
-    // 筛选启用时实时日志已暂停，全量快照会把筛选结果覆盖回全量日志，
-    // 导致列表在「筛选结果」和「全部日志」之间来回跳。
-    if (!realtimeLogsEnabled.value)
-      return
     const body = (payload && typeof payload === 'object') ? payload : {}
-    if (!isRealtimeAccount(body))
+    const accountId = String(body.accountId || '')
+    if (currentRealtimeAccountId.value && accountId && accountId !== 'all' && accountId !== currentRealtimeAccountId.value)
       return
     const list = Array.isArray(body.logs) ? body.logs : []
-    // 快照是整表替换：先丢掉还没刷出去的增量，再去覆盖，避免新旧混排。
-    dropPendingLogs()
-    const normalized = Array.from({ length: list.length })
-    for (let i = 0; i < list.length; i++)
-      normalized[i] = normalizeLogEntry(list[i])
-    replaceLogs(logs.value, normalized, LOG_CACHE_LIMIT)
+    logs.value = uniqueLogs(list, 'runtime')
+      .map((item: any) => normalizeLogEntry(item))
+      .filter((item: any) => !shouldHideLogEntryInFrontend(item))
+  }
+
+  function handleRealtimeAccountLogsSnapshot(payload: any) {
+    const body = (payload && typeof payload === 'object') ? payload : {}
+    const list = Array.isArray(body.logs) ? body.logs : []
+    accountLogs.value = uniqueLogs(currentRealtimeAccountId.value
+      ? list
+          .filter((item: any) => String(item?.accountId || item?.id || '') === currentRealtimeAccountId.value)
+          .filter((item: any) => !shouldHideLogEntryInFrontend(item))
+      : list.filter((item: any) => !shouldHideLogEntryInFrontend(item)), 'account')
   }
 
   function ensureRealtimeSocket() {
@@ -227,95 +185,48 @@ export const useStatusStore = defineStore('status', () => {
     socket = io('/', {
       path: '/socket.io',
       autoConnect: false,
-      transports: ['websocket'],
+      transports: ['websocket', 'polling'],
+      upgrade: true,
+      timeout: 10000,
+      reconnectionAttempts: 5,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 10000,
       auth: {
         token: tokenRef.value,
       },
     })
 
     socket.on('connect', () => {
-      const wasConnected = hasRealtimeConnectedFlag
-      hasRealtimeConnectedFlag = true
-      if (wasConnected && !realtimeConnected.value)
-        realtimeReconnectCount.value++
-      realtimeReconnecting.value = false
-      lastSubscribedAccount = currentRealtimeAccountId.value || 'all'
-      socket?.emit('subscribe', { accountId: lastSubscribedAccount })
-    })
-
-    socket.on('ready', (payload: any) => {
-      const id = String(payload?.webBuildId || '').trim()
-      if (id)
-        serverWebBuildId.value = id
-    })
-
-    socket.on('panel:version', (payload: any) => {
-      const id = String(payload?.webBuildId || '').trim()
-      if (id)
-        serverWebBuildId.value = id
+      realtimeConnected.value = true
+      if (currentRealtimeAccountId.value) {
+        socket?.emit('subscribe', { accountId: currentRealtimeAccountId.value })
+      }
+      else {
+        socket?.emit('subscribe', { accountId: 'all' })
+      }
     })
 
     socket.on('disconnect', () => {
       realtimeConnected.value = false
-      lastSubscribedAccount = null
     })
 
     socket.on('connect_error', (err) => {
       realtimeConnected.value = false
-      lastSubscribedAccount = null
       console.error('[realtime] 连接失败:', err.message)
     })
 
     socket.on('status:update', handleRealtimeStatus)
     socket.on('log:new', handleRealtimeLog)
-    socket.on('log:batch', handleRealtimeLogBatch)
+    socket.on('account-log:new', handleRealtimeAccountLog)
     socket.on('logs:snapshot', handleRealtimeLogsSnapshot)
+    socket.on('account-logs:snapshot', handleRealtimeAccountLogsSnapshot)
     return socket
   }
 
-  /**
-   * 当前缓存是否已经属于这个账号。
-   *
-   * 首次订阅时 `previousAccountId` 是空串，但缓存里可能已经有内容：
-   * RunLogPanel 挂载时会用 localStorage 里的账号先拉一次首屏日志，
-   * Dashboard 也会先用同一个账号拉状态。这些数据是对的，不能清。
-   * 只有「缓存属于另一个账号」时才必须清空，否则会串号。
-   */
-  function cacheBelongsTo(accountId: string): boolean {
-    const id = String(accountId || '').trim()
-    if (!id)
-      return false
-    if (status.value && String(status.value.accountId || '') && String(status.value.accountId) !== id)
-      return false
-    for (const entry of logs.value) {
-      const owner = String(entry?.accountId || '')
-      if (owner && owner !== id)
-        return false
-    }
-    return true
-  }
-
   function connectRealtime(accountId: string) {
-    const nextAccountId = String(accountId || '').trim()
-    const previousAccountId = currentRealtimeAccountId.value
-    const accountChanged = nextAccountId !== previousAccountId
-    currentRealtimeAccountId.value = nextAccountId
-    // 首次订阅真实账号时不清缓存：面板可能已经用 localStorage 里的账号拉完首屏日志，
-    // 无条件清空会把刚拿到的数据抹掉，表现为「首次打开日志不显示、部分数据空白」。
-    // 真正的换号（缓存属于上一个账号）仍要清，避免串号。
-    if (accountChanged && previousAccountId && !cacheBelongsTo(nextAccountId)) {
-      statusGuard.invalidate()
-      logsGuard.invalidate()
-      status.value = null
-      logs.value = []
-      loading.value = false
-      error.value = ''
-    }
+    currentRealtimeAccountId.value = String(accountId || '').trim()
     if (!tokenRef.value)
       return
-
-    if (nextAccountId && (accountChanged || (!status.value && !loading.value)))
-      void fetchStatus(nextAccountId)
 
     const client = ensureRealtimeSocket()
     client.auth = {
@@ -324,14 +235,9 @@ export const useStatusStore = defineStore('status', () => {
     }
 
     if (client.connected) {
-      const target = currentRealtimeAccountId.value || 'all'
-      if (lastSubscribedAccount !== target) {
-        lastSubscribedAccount = target
-        client.emit('subscribe', { accountId: target })
-      }
+      client.emit('subscribe', { accountId: currentRealtimeAccountId.value || 'all' })
       return
     }
-    lastSubscribedAccount = null
     client.connect()
   }
 
@@ -339,55 +245,50 @@ export const useStatusStore = defineStore('status', () => {
     if (!socket)
       return
     socket.off('connect')
-    socket.off('ready')
-    socket.off('panel:version')
     socket.off('disconnect')
     socket.off('connect_error')
     socket.off('status:update', handleRealtimeStatus)
     socket.off('log:new', handleRealtimeLog)
-    socket.off('log:batch', handleRealtimeLogBatch)
+    socket.off('account-log:new', handleRealtimeAccountLog)
     socket.off('logs:snapshot', handleRealtimeLogsSnapshot)
+    socket.off('account-logs:snapshot', handleRealtimeAccountLogsSnapshot)
     socket.disconnect()
     socket = null
-    lastSubscribedAccount = null
     realtimeConnected.value = false
-    dropPendingLogs()
-    hasRealtimeConnectedFlag = false
-    realtimeReconnecting.value = false
   }
 
   async function fetchStatus(accountId: string) {
     if (!accountId)
       return
-    const ticket = statusGuard.next()
+    const requestedId = String(accountId)
     loading.value = true
     try {
       const { data } = await api.get('/api/status', {
         headers: { 'x-account-id': accountId },
       })
-      if (statusGuard.isStale(ticket))
+      if (!isCurrentAccount(requestedId))
         return
       if (data.ok) {
         status.value = normalizeStatusPayload(data.data)
+        statusAccountId.value = requestedId
         error.value = ''
       }
       else {
-        error.value = getApiErrorMessage(data, '获取状态失败')
+        error.value = data.error
       }
     }
     catch (e: any) {
-      if (!statusGuard.isStale(ticket))
-        error.value = getApiErrorMessage(e, '获取状态失败')
+      error.value = e.message
     }
     finally {
-      if (!statusGuard.isStale(ticket))
-        loading.value = false
+      loading.value = false
     }
   }
 
   async function fetchLogs(accountId: string, options: any = {}) {
     if (!accountId && options.accountId !== 'all')
       return
+    const requestedId = String(accountId || options.accountId || '')
     const params: any = { limit: 100, ...options }
     const headers: any = {}
     if (accountId && accountId !== 'all') {
@@ -397,18 +298,19 @@ export const useStatusStore = defineStore('status', () => {
       params.accountId = 'all'
     }
 
-    // Dashboard 每 10s 轮询，切号 watch 也会立刻拉一次；没有序号守卫时
-    // 旧账号晚到的响应会直接覆盖新账号的 logs，实时推送还会继续往里追加。
-    const ticket = logsGuard.next()
     try {
       const { data } = await api.get('/api/logs', { headers, params })
-      if (logsGuard.isStale(ticket))
+      if (requestedId && requestedId !== 'all' && !isCurrentAccount(requestedId))
         return
       if (data.ok) {
-        // 就地替换而不是换引用：筛选切换时列表不会整段重建。
-        const list = Array.isArray(data.data) ? data.data : []
-        dropPendingLogs()
-        replaceLogs(logs.value, list, LOG_CACHE_LIMIT)
+        const fetchedLogs = Array.isArray(data.data)
+          ? uniqueLogs(data.data
+              .map((item: any) => normalizeLogEntry(item))
+              .filter((item: any) => !shouldHideLogEntryInFrontend(item)), 'runtime')
+          : []
+        logs.value = realtimeConnected.value
+          ? uniqueLogs([...logs.value, ...fetchedLogs], 'runtime').slice(-1000)
+          : fetchedLogs
         error.value = ''
       }
     }
@@ -417,80 +319,69 @@ export const useStatusStore = defineStore('status', () => {
     }
   }
 
-  async function fetchDiamond(accountId: string) {
-    const id = String(accountId || '').trim()
-    if (!id)
-      return
-    const ticket = diamondGuard.next()
-    diamondBalance.value = 0
-
-    try {
-      const { data } = await api.get('/api/diamond', {
-        headers: { 'x-account-id': id },
-        skipErrorToast: true,
-      } as any)
-      if (data.ok && !diamondGuard.isStale(ticket))
-        diamondBalance.value = Math.max(0, Number(data.data?.diamond) || 0)
-    }
-    catch {
-      // Supplementary balance data should not disrupt the dashboard.
-    }
-  }
-
   async function fetchDailyGifts(accountId: string) {
     if (!accountId)
       return
-    const ticket = dailyGiftsGuard.next()
-    dailyGiftsLoading.value = true
-    dailyGiftsError.value = ''
+    const requestedId = String(accountId)
     try {
       const { data } = await api.get('/api/daily-gifts', {
         headers: { 'x-account-id': accountId },
       })
-      if (dailyGiftsGuard.isStale(ticket))
+      if (!isCurrentAccount(requestedId))
         return
       if (data.ok) {
         dailyGifts.value = data.data
       }
-      else {
-        dailyGiftsError.value = getApiErrorMessage(data, '获取每日奖励失败')
+    }
+    catch (e) {
+      console.error('获取每日奖励失败', e)
+    }
+  }
+
+  async function fetchAccountLogs(accountId = '', limit = 100) {
+    const requestedId = String(accountId || '')
+    try {
+      const headers: Record<string, string> = {}
+      if (requestedId)
+        headers['x-account-id'] = requestedId
+      const res = await api.get(`/api/account-logs?limit=${Math.max(1, Number(limit) || 100)}`, { headers })
+      if (Array.isArray(res.data)) {
+        if (requestedId && !isCurrentAccount(requestedId))
+          return
+        const fetchedAccountLogs = uniqueLogs(requestedId
+          ? res.data
+              .filter((item: any) => String(item?.accountId || item?.id || '') === requestedId)
+              .filter((item: any) => !shouldHideLogEntryInFrontend(item))
+          : res.data.filter((item: any) => !shouldHideLogEntryInFrontend(item)), 'account')
+        accountLogs.value = realtimeConnected.value
+          ? uniqueLogs([...accountLogs.value, ...fetchedAccountLogs], 'account').slice(-300)
+          : fetchedAccountLogs
       }
     }
     catch (e) {
-      if (!dailyGiftsGuard.isStale(ticket))
-        dailyGiftsError.value = getApiErrorMessage(e, '获取每日奖励失败')
-    }
-    finally {
-      if (!dailyGiftsGuard.isStale(ticket))
-        dailyGiftsLoading.value = false
+      console.error(e)
     }
   }
 
   function setRealtimeLogsEnabled(enabled: boolean) {
     realtimeLogsEnabled.value = !!enabled
-    // 关掉实时日志时把还没刷出去的增量一并丢掉，否则重新打开会突然冒出一批旧日志。
-    if (!realtimeLogsEnabled.value)
-      dropPendingLogs()
   }
 
   return {
     status,
+    statusAccountId,
+    currentStatusReady,
     logs,
+    accountLogs,
     dailyGifts,
-    dailyGiftsLoading,
-    dailyGiftsError,
-    diamondBalance,
     loading,
     error,
     realtimeConnected,
-    currentAccountConnected,
     realtimeLogsEnabled,
-    realtimeReconnecting,
-    realtimeReconnectCount,
-    serverWebBuildId,
+    clearAccountScopedData,
     fetchStatus,
-    fetchDiamond,
     fetchLogs,
+    fetchAccountLogs,
     fetchDailyGifts,
     setRealtimeLogsEnabled,
     connectRealtime,

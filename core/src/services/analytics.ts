@@ -3,7 +3,7 @@ export {};
  * 数据分析模块 - 作物效率分析
  */
 
-const { getAllPlants, getFruitPrice, getSeedPrice, getItemImageById, getItemById } = require('../config/gameConfig');
+const { getAllPlants, getFruitPrice, getSeedPrice, getItemImageById, getItemById, isInvalidPlant } = require('../config/gameConfig');
 
 function parseGrowTime(growPhases: string): number {
     if (!growPhases) return 0;
@@ -62,9 +62,10 @@ interface PlantRankingResult {
 function getPlantRankings(sortBy: string = 'exp'): PlantRankingResult[] {
     const plants: any[] = getAllPlants();
 
-    // 筛选普通作物；无效植物（白萝卜 29999 等）已由 getAllPlants 按 InvalidPlants.json 过滤。
+    // 筛选普通作物，无效植物（InvalidPlants.json 维护）一律不进收益排行。
     const normalPlants: any[] = plants.filter((p: any) => {
-        return p.seed_id > 0
+        return !isInvalidPlant(p)
+            && p.seed_id > 0
             && p.grow_phases;
     });
 

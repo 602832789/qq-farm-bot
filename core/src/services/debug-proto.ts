@@ -38,7 +38,7 @@ function isDebugProtoEnabled(): boolean {
 }
 
 function normalizeHex(input: unknown): Buffer {
-    const s = String(input || '').replace(/[^0-9a-fA-F]/g, '');
+    const s = String(input || '').replace(/[^0-9a-f]/gi, '');
     if (s.length % 2 !== 0) throw new Error('payloadHex 长度必须是偶数');
     return Buffer.from(s, 'hex');
 }
@@ -73,7 +73,7 @@ async function sendRawProto(payload: DebugProtoPayload = {}): Promise<DebugProto
     const service = String(payload.service || '').trim();
     const method = String(payload.method || '').trim();
     if (!service || !method) throw new Error('缺少 service 或 method');
-    if (!/^[A-Za-z0-9_.]+$/.test(service) || !/^[A-Za-z0-9_]+$/.test(method)) {
+    if (!/^[\w.]+$/.test(service) || !/^\w+$/.test(method)) {
         throw new Error('service / method 含非法字符');
     }
 

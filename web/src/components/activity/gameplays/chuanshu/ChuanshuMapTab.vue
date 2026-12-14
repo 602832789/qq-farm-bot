@@ -68,11 +68,7 @@ watch(cities, (list) => {
     return
   if (list.some(city => city.id === selectedId.value))
     return
-  // 列表非空由上面挡住，但 find 与 list[0] 在类型上仍可能为空，显式兜一层（不用 ! 断言）。
-  const fallback = list.find(city => city.discovered) || list[0]
-  if (!fallback)
-    return
-  selectedId.value = fallback.id
+  selectedId.value = (list.find(city => city.discovered) || list[0])!.id
 }, { immediate: true })
 
 const selected = computed<TravelCityDto | null>(() => (
@@ -264,9 +260,9 @@ function select(city: TravelCityDto) {
 }
 .board {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 320px);
-  gap: 14px;
-  padding: 14px;
+  grid-template-columns: minmax(0, 1fr) 268px;
+  gap: 12px;
+  padding: 12px;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
   background:
@@ -280,15 +276,13 @@ function select(city: TravelCityDto) {
   align-items: center;
   justify-content: center;
   min-width: 0;
-  min-height: 460px;
-  border: 1px solid color-mix(in srgb, var(--ui-primary) 14%, var(--ui-border));
-  border-radius: 14px;
-  background: radial-gradient(ellipse at center, #edf2df 0%, #dfe6cf 72%);
+  border-radius: 12px;
+  background: #dfe6cf;
   overflow: hidden;
 }
 .board__inner {
   position: relative;
-  height: min(62vh, 560px);
+  height: 460px;
   aspect-ratio: 1432 / 1612;
   max-width: 100%;
 }
@@ -323,9 +317,7 @@ function select(city: TravelCityDto) {
   box-shadow:
     0 0 0 1px rgb(150 116 66 / 26%),
     0 5px 14px rgb(60 42 18 / 26%);
-  transition:
-    transform 0.16s ease,
-    box-shadow 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 .pin__fallback {
   display: grid;
@@ -352,7 +344,7 @@ function select(city: TravelCityDto) {
 .pin--on img,
 .pin--on .pin__fallback {
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--ui-primary) 72%, transparent),
+    0 0 0 3px color-mix(in srgb, #d2691e 72%, transparent),
     0 6px 16px rgb(60 42 18 / 28%);
 }
 .pin__label {
@@ -374,11 +366,6 @@ function select(city: TravelCityDto) {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  max-height: min(62vh, 560px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding-right: 2px;
 }
 .detail {
   display: flex;
@@ -503,20 +490,14 @@ function select(city: TravelCityDto) {
   box-shadow: var(--ui-shadow-sm);
   text-align: left;
   cursor: pointer;
-  transition:
-    transform 0.16s ease,
-    box-shadow 0.16s ease,
-    border-color 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
 .city:hover {
   transform: translateY(-2px);
   box-shadow: var(--ui-shadow-md);
 }
 .city--on {
-  border-color: color-mix(in srgb, var(--ui-primary) 54%, var(--ui-border));
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--ui-primary) 10%, transparent),
-    var(--ui-shadow-sm);
+  border-color: color-mix(in srgb, #c96a35 52%, var(--ui-border));
 }
 .city--hidden {
   background: color-mix(in srgb, var(--ui-surface-soft) 62%, var(--ui-surface-solid));
@@ -599,43 +580,8 @@ function select(city: TravelCityDto) {
   .board {
     grid-template-columns: minmax(0, 1fr);
   }
-  .board__stage {
-    min-height: 380px;
-  }
   .board__inner {
-    height: min(62vh, 460px);
-  }
-  .board__side {
-    max-height: none;
-    overflow: visible;
-    padding-right: 0;
-  }
-}
-@media (max-width: 560px) {
-  .board {
-    padding: 8px;
-  }
-  .board__stage {
-    min-height: 320px;
-  }
-  .board__inner {
-    height: 360px;
-  }
-  .pin {
-    width: 64px;
-  }
-  .pin img,
-  .pin__fallback {
-    width: 50px;
-    height: 50px;
-  }
-  .pin--lock img,
-  .pin--lock .pin__fallback {
-    width: 38px;
-    height: 38px;
-  }
-  .cities {
-    grid-template-columns: minmax(0, 1fr);
+    height: 380px;
   }
 }
 </style>

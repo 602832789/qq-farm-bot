@@ -81,24 +81,23 @@ async function requestAd(): Promise<string> {
     return token;
 }
 
-async function reportAd(token: string, result = 0): Promise<{ success: boolean }> {
+async function reportAd(token: string): Promise<void> {
     const body = types.ReportAdRequest.encode(types.ReportAdRequest.create({
         token,
-        result,
+        result: 0,
     })).finish();
     const { body: replyBody } = await sendMsgAsync(IAA_SERVICE, 'ReportAd', body);
     const reply = types.ReportAdReply.decode(replyBody);
-    return { success: reply?.success === true };
+    if (reply?.success !== true) throw businessError('RARE_SHOP_AD_REPORT_FAILED', '广告观看未确认，稀有商店尚未刷新');
 }
 
 /**
  * 看广告刷新：目前不可用，直接返回友好提示，不再发起注定失败的协议请求。
  *
- * 背景（Issue #61 + 2026-12-05/07 实测）：真实客户端流程是 RequestAd → 真看激励视频 →
+ * 背景（Issue #61 + 实测）：真实客户端流程是 RequestAd → 真看激励视频 →
  * 广告平台 S2S 回调游戏服 → 服务端推送 RefreshShopRefreshedNotify。纯协议客户端没有
- * 真实播放，拿不到广告平台回执：ReportAd 要么被网关以 1044006 拒绝，要么 result=1
- * 返回 success=true 但服务端同样不换架。重试、等待、修改 result / ad_unit_id 都无效。
- * 待确认官方广告回执链路（extra 字段语义）或抓到付费刷新请求后再恢复此入口。
+ * 真实播放，拿不到广告平台回执：ReportAd 要么被网关以 1044006 拒绝，要么返回成功
+ * 但服务端同样不换架。重试、等待、修改 result / ad_unit_id 都无效。
  */
 async function refreshWithAd(): Promise<any> {
     return serialize(async () => {

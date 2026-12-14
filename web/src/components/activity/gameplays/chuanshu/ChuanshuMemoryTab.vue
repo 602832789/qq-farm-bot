@@ -150,10 +150,8 @@ function closePicker() {
   pickerKeyword.value = ''
 }
 /**
- * 索要的候选：只列**真的持有这张卡**的好友（count>0），张数多的排前面。
- * GetFriendCardCounts 回包里每一行都带「可交易位」（field 3），但 count（field 2）
- * 缺省就是 0 张；不过滤的话会把整份好友名录铺出来，而游戏里这种卡的弹窗是
- * 「当前暂无满足条件的好友」（2026-12-13 抓包截图对照）。
+ * 索要的候选：只列真的持有这张卡的好友（count>0），张数多的排前面。
+ * 持卡回包里每行都带可交易位，但 count 缺省就是 0 张；不过滤会把「可能持有」的人都铺出来。
  */
 const askRows = computed<PickRow[]>(() => holders.value
   .filter(row => (row.count || 0) > 0)
@@ -165,11 +163,9 @@ const askRows = computed<PickRow[]>(() => holders.value
   }))
   .sort((a, b) => b.count - a.count))
 /**
- * 赠送的候选：就是这张卡的好友持卡回包（CardBookService.GetFriendCardCounts），
- * 全量好友 + 每人持有张数，与游戏「转赠卡片」列表同源、同序。
- * 以前拿同游邀请名单（invites.sent）当好友池：那是旅行面板的产物，邀请列表降级或
- * 为空时赠送面板就整片变成「没有可赠送的好友」，好友顺序也跟着旅行接口走。
- * 昵称由后端随回包补（协议本身只有 uid），缺失时再退回同游名单。
+ * 赠送的候选：直接用持卡回包（GetFriendCardCounts）的好友名录，与游戏内转赠列表同源。
+ * 以前拿同游邀请名单（invites.sent）当对象池，邀请列表降级或为空时这页会整片变空，
+ * 好友顺序也跟着旅行接口走。昵称由后端随回包补，缺的再退回同游名单。
  */
 const giftRows = computed<PickRow[]>(() => holders.value.map(row => ({
   uid: String(row.uid),
@@ -348,7 +344,7 @@ function stars(count: number) {
       </button>
     </div>
 
-    <div v-if="tab === 'cards'" class="memory__body memory__body--cards">
+    <div v-if="tab === 'cards'" class="memory__body">
     <div class="memory__main">
       <section class="panel">
         <header class="panel__head">
@@ -726,8 +722,8 @@ function stars(count: number) {
                 <b>{{ row.name }}</b>
                 <i>{{ row.uid }}</i>
               </span>
-              <span v-if="row.count > 0" class="picker__tag">持有 {{ row.count }} 张</span>
-              <span v-else class="picker__tag picker__tag--soft">持有 0 张</span>
+              <span v-if="row.count > 0" class="picker__tag">持 {{ row.count }} 张</span>
+              <span v-else-if="picker === 'gift'" class="picker__tag picker__tag--soft">未持有</span>
               <button
                 type="button"
                 class="picker__act"
@@ -858,14 +854,6 @@ function stars(count: number) {
   gap: 16px;
   align-items: start;
 }
-.memory__body--cards {
-  grid-template-columns: minmax(0, 1fr) minmax(230px, 260px);
-}
-.memory__body--cards > .memory__side > .panel {
-  padding: 13px;
-  background: color-mix(in srgb, var(--ui-surface-soft) 42%, var(--ui-surface-solid));
-  box-shadow: none;
-}
 .memory__body--single {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -930,8 +918,8 @@ function stars(count: number) {
 }
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
   /* 图鉴固定高度内滚动：卡片再多也只在这个框里翻，不把整页拉长。 */
   max-height: clamp(300px, 50vh, 580px);
   overflow-y: auto;
@@ -1146,14 +1134,6 @@ function stars(count: number) {
 }
 @media (max-width: 1080px) {
   .memory {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .memory__body--cards {
-    grid-template-columns: minmax(0, 1fr) minmax(220px, 260px);
-  }
-}
-@media (max-width: 760px) {
-  .memory__body--cards {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1929,11 +1909,10 @@ function stars(count: number) {
   }
 }
 
-/* 独立日记页：正文优先，宽屏两列、窄屏单列 */
+/* 独立日记页：宽屏排成两列，窄屏回到单列 */
 .memory__diary .diary-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 }
 @media (max-width: 640px) {
   .memory__diary .diary-list {
@@ -1954,25 +1933,21 @@ function stars(count: number) {
 }
 .diary {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
   width: 100%;
-  min-height: 84px;
-  padding: 13px 15px;
-  border: 1px solid color-mix(in srgb, #d8b98a 34%, var(--ui-border));
-  border-radius: 14px;
-  background: linear-gradient(180deg, color-mix(in srgb, #fffdf7 78%, var(--ui-surface-solid)), color-mix(in srgb, #fdf6e7 70%, var(--ui-surface-solid)));
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, #d8b98a 34%, transparent);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fffdf7, #fdf6e7);
   text-align: left;
   cursor: pointer;
-  transition: box-shadow 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
 .diary:hover {
-  border-color: color-mix(in srgb, #b5854a 52%, var(--ui-border));
-  box-shadow: 0 6px 16px color-mix(in srgb, #785a2d 14%, transparent);
-}
-.diary:focus-visible {
-  outline: 2px solid var(--ui-primary);
-  outline-offset: 2px;
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, #b5854a 52%, transparent);
+  box-shadow: 0 6px 16px rgb(120 90 45 / 14%);
 }
 /* 紫色信封：游戏里日记条目的图标 */
 .diary__icon {
@@ -2007,12 +1982,9 @@ function stars(count: number) {
   font-size: 12.5px;
   font-weight: 600;
   color: #4a3b2a;
-  display: -webkit-box;
   overflow: hidden;
-  line-height: 1.5;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .diary__meta {
   display: flex;

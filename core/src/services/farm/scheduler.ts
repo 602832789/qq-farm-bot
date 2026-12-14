@@ -5,12 +5,13 @@ export {};
 
 const { CONFIG } = require('../../config/config');
 const { getPlantById, getItemById } = require('../../config/gameConfig');
-const { isAutomationOn, getAutomation, getFriendQuietHours, getFertilizerBuyOrganicCount, getFertilizerBuyOrganicThresholdHours, getFertilizerBuyNormalCount, getFertilizerBuyNormalThresholdHours, getFertilizerBuyCheckIntervalMinutes } = require('../../models/store');
+const { isAutomationOn, getAutomation, getFertilizerBuyOrganicCount, getFertilizerBuyOrganicThresholdHours, getFertilizerBuyNormalCount, getFertilizerBuyNormalThresholdHours, getFertilizerBuyCheckIntervalMinutes } = require('../../models/store');
 const { getUserState, networkEvents } = require('../../utils/network');
-const { toNum, log, logWarn, logFileOnly, isTransientGatewaySkip, randomDelay, getServerTimeSec } = require('../../utils/utils');
+const { toNum, log, logWarn, randomDelay } = require('../../utils/utils');
 const { createScheduler } = require('../scheduler');
 const { runExclusiveAutomationTask } = require('../automation-lock');
 const { recordOperation } = require('../stats');
+const farmLedger = require('../operation-ledger');
 const { getAllLands, harvest, farming, unlockLand, upgradeLand } = require('./api');
 const {
     analyzeLands,
@@ -23,8 +24,8 @@ const {
     ALL_FERTILIZER_LAND_TYPES,
 } = require('./land-analysis');
 const { autoPlantEmptyLands, getRemainingPlantDelayMs, runFertilizerByConfig } = require('./planting');
+const { isRipeningOnlyMode, runRipeningFertilizer } = require('./ripening');
 const { checkAndBuyFertilizerBoth } = require('../mall');
-const ownMaturity = require('./own-maturity');
 // 延迟加载以打破循环依赖: visit-strategy → farm/index → scheduler → visit-strategy
 function inFarmQuietHours() {
     return require('../friend/visit-strategy').inFarmQuietHours();
@@ -35,29 +36,21 @@ let isCheckingFarm: boolean = false;
 let isFirstFarmCheck: boolean = true;
 let farmLoopRunning: boolean = false;
 let externalSchedulerMode: boolean = false;
-let farmLoopGeneration: number = 0;
+let farmLoopGeneration = 0;
 let automaticPlantPacing: any = { lastPlantAt: null, defer: true };
 const farmScheduler = createScheduler('farm');
-// 两类推送各自节流：以前共用一个节流时间戳和一个 farm_push_check 计时器，
-// 土地推送会把同时到达的社交事件推送直接挤掉（同名计时器会先 clear 旧的）。
-let lastLandsPushTime: number = 0;
-let lastSocialPushTime: number = 0;
-// 自动巡田的整轮软预算：超过就停在阶段边界，剩余动作交下一轮，
-// 不让一次慢请求 / 长施肥循环把整条自动化链路无限期占住。
-const FARM_ROUND_BUDGET_MS = 5 * 60 * 1000;
+let lastPushTime: number = 0;
 
 // ============ 农场循环 ============
 
-function canContinueFarm(generation: number, allowQuietHarvest = false): boolean {
+function canContinueFarm(generation: number): boolean {
     return generation === farmLoopGeneration
-        && !!getUserState().gid && isAutomationOn('farm')
-        && (allowQuietHarvest || !inFarmQuietHours());
+        && !!getUserState().gid && isAutomationOn('farm') && !inFarmQuietHours();
 }
 
-function schedulePlantContinuation(generation: number, pacing: any): void {
+function schedulePlantContinuation(generation: number, pacing: any, delayMs?: number): void {
     if (!farmLoopRunning || !canContinueFarm(generation) || pacing !== automaticPlantPacing || !pacing.deferred) return;
-    // 延迟只能由「配置种植间隔 - 本轮已耗时」决定，外部刷新不得覆盖。
-    farmScheduler.setTimeoutTask('farm_plant_continue', getRemainingPlantDelayMs(pacing), async () => {
+    farmScheduler.setTimeoutTask('farm_plant_continue', delayMs ?? getRemainingPlantDelayMs(pacing), async () => {
         // 计时器会继承创建时的异步上下文，必须独立入队，不能当作旧锁的重入。
         await runExclusiveAutomationTask('farm_plant_continue', async () => {
             if (!farmLoopRunning || !canContinueFarm(generation) || pacing !== automaticPlantPacing) return;
@@ -69,55 +62,32 @@ function schedulePlantContinuation(generation: number, pacing: any): void {
 async function checkFarm(): Promise<boolean> {
     const state = getUserState();
     if (isCheckingFarm || !state.gid || !isAutomationOn('farm')) return false;
-    // 静默时段默认只抢收成熟作物：夜里挂着不收的庄稼是秒偷的重灾区。
-    // harvestOnly 关掉时保持原来的「完全停农场」行为。
-    const quietHarvest = inFarmQuietHours() && getFriendQuietHours().harvestOnly !== false;
-    if (inFarmQuietHours() && !quietHarvest) return false;
+    if (inFarmQuietHours()) return false;
     const generation = farmLoopGeneration;
     const pacing = automaticPlantPacing;
-    // 本轮开头会清掉待触发的分次种植续跑。若本轮没走到种植决策（异常/让路/
-    // 空快照），清掉后必须在 finally 按原剩余间隔接回，否则剩余地块要等下一次
-    // 20~25s 常规巡查，配置的种植间隔形同虚设。
-    const hadPendingContinuation = farmScheduler.has('farm_plant_continue');
     farmScheduler.clear('farm_plant_continue');
     pacing.deferred = false;
-    pacing.plantingResolved = false;
     isCheckingFarm = true;
 
     try {
         // 复用手动操作逻辑
-        const result = await runFarmOperation(quietHarvest ? 'harvest' : 'all', null, false, {
-            generation,
-            pacing,
-            deadlineMs: Date.now() + FARM_ROUND_BUDGET_MS,
-            allowQuietHarvest: quietHarvest,
-        });
+        const result = await runFarmOperation('all', null, false, { generation, pacing });
         isFirstFarmCheck = false;
         return !!(result && result.hadWork);
     } catch (err: any) {
-        if (isTransientGatewaySkip(err)) {
-            // 不是业务失败，只是这一轮自动任务给前台/心跳让路：不进前端日志，下一轮按正常间隔重试。
-            logFileOnly('巡田', `本轮让路: ${err.message}`);
-            return false;
-        }
         logWarn('巡田', `检查失败: ${err.message}`);
         return false;
     } finally {
         isCheckingFarm = false;
-        // 只有「本轮确实走到了种植决策」才相信 pacing.deferred；否则把进入本轮时
-        // 被清掉的续跑接回。剩余间隔为 0 时不重排，交给常规 tick，避免 0ms 空转。
-        if (hadPendingContinuation && !pacing.plantingResolved
-            && farmLoopRunning && canContinueFarm(generation)
-            && pacing === automaticPlantPacing
-            && getRemainingPlantDelayMs(pacing) > 0) {
-            pacing.deferred = true;
-        }
         schedulePlantContinuation(generation, pacing);
     }
 }
 
 async function runMultiSeasonFertilizer(growingLandIds: any[], propagateErrors: boolean = false): Promise<void> {
     if (!isAutomationOn('fertilizer_multi_season')) return;
+    // 不施肥与只临熟催熟模式都不在多季补肥阶段动化肥。
+    const mode = getAutomation().fertilizer;
+    if (mode === 'none' || isRipeningOnlyMode(mode)) return;
     const multiSeasonTargets: number[] = [...new Set(
         (Array.isArray(growingLandIds) ? growingLandIds : []).map((v: any) => toNum(v)).filter(Boolean),
     )];
@@ -143,17 +113,11 @@ async function runMultiSeasonFertilizer(growingLandIds: any[], propagateErrors: 
 }
 
 function autoHarvestLandIds(status: any): number[] {
-    const automation = getAutomation();
-    const excluded = new Set<number>();
-    if (automation.farm_harvest_tiangong === false) {
-        for (const info of status.harvestableInfo || []) {
-            if (Number(getItemById(getPlantById(info.plantId)?.seed_id)?.rarity) === 4) {
-                excluded.add(Number(info.landId));
-            }
-        }
-    }
-    if (!excluded.size) return status.harvestable;
-    return status.harvestable.filter((id: number) => !excluded.has(id));
+    if (getAutomation().farm_harvest_tiangong !== false) return status.harvestable;
+    const tiangongLandIds = new Set(status.harvestableInfo
+        .filter((info: any) => Number(getItemById(getPlantById(info.plantId)?.seed_id)?.rarity) === 4)
+        .map((info: any) => info.landId));
+    return status.harvestable.filter((id: number) => !tiangongLandIds.has(id));
 }
 
 /**
@@ -174,24 +138,25 @@ async function harvestMatureOwnLandsOnce(actions: string[], propagateErrors: boo
     if (lands.length === 0) return 0;
 
     const ownGid = toNum(getUserState().gid);
-    const harvestable = autoHarvestLandIds(analyzeLands(lands, false, ownGid));
+    const analysis = analyzeLands(lands, false, ownGid);
+    const harvestable = autoHarvestLandIds(analysis);
     if (harvestable.length === 0) return 0;
 
     try {
         const harvestReply = await harvest(harvestable);
         actions.push(`施肥后收获${harvestable.length}`);
         recordOperation('harvest', harvestable.length);
+        farmLedger.recordHarvest({
+            harvestCount: harvestable.length,
+            harvestInfo: analysis.harvestableInfo
+                .filter((info: any) => harvestable.includes(toNum(info.landId)))
+                .map((info: any) => ({ landId: toNum(info.landId), plantId: toNum(info.plantId), name: info.name, exp: toNum(info.exp) })),
+        });
         networkEvents.emit('farmHarvested', {
             count: harvestable.length,
             landIds: [...harvestable],
             opType: 'fertilizer_followup',
         });
-        // 宠物资本模式：施肥后跟随收获同样触发召回。
-        try {
-            require('../capital-mode').handleFarmHarvested();
-        } catch (e: any) {
-            logWarn('宠物', `资本模式召回调度失败: ${e?.message || e}`);
-        }
         log('收获', `施肥后立即收获 ${harvestable.length} 块土地`, {
             module: 'farm',
             event: '施肥后收获作物',
@@ -221,37 +186,10 @@ async function runFarmOperation(
     opType: string,
     targetLandIdInput: unknown = null,
     propagateErrors: boolean = false,
-    automatic?: { generation: number; pacing: any; deadlineMs?: number; allowQuietHarvest?: boolean },
+    automatic?: { generation: number; pacing: any },
 ): Promise<{ hadWork: boolean; actions: string[] }> {
-    const roundDeadlineMs = Number(automatic && automatic.deadlineMs) || 0;
-    // 只在阶段边界检查，不打断已经发出去的单个请求；超预算时登记一次提前唤醒，
-    // 剩余动作交给下一轮，避免「本轮做不完、又等 20~25 秒」的叠加延迟。
-    const overBudget = (): boolean => {
-        if (!roundDeadlineMs || Date.now() <= roundDeadlineMs) return false;
-        logWarn('巡田', '本轮已超过整轮时间预算，剩余阶段留到下一轮', {
-            module: 'farm', event: '农场循环', result: 'budget_exceeded',
-        });
-        ownMaturity.requestFarmWakeup('budget_exceeded');
-        return true;
-    };
-    /**
-     * 阶段边界让路检查：除了整轮超预算，本轮中途有作物到点也必须立刻让路。
-     *
-     * 这是「成熟后没被立刻收掉」最隐蔽的一条：一轮种植/施肥/解锁可以跑几十秒，
-     * 而这一轮开头取到的整片快照里那块作物还没熟。等这轮跑完再收，作物已经在
-     * 地里挂了半分钟到一分钟，被人偷完都收完了。整轮超预算只是保险丝，
-     * 真正该让路的是「有作物熟了」这件事本身。
-     */
-    const yieldForMaturity = (): boolean => {
-        if (!ownMaturity.shouldYieldForHarvest('maturity_during_round')) return false;
-        logFileOnly('巡田', '本轮途中有作物到点，剩余阶段让给抢收');
-        return true;
-    };
-    // 手动操作要一次做完整，只有自动轮次才为成熟让路（手动时 overBudget 本来就是关的）。
-    const shouldYieldStage = (): boolean => overBudget() || (!!automatic && yieldForMaturity());
     const landsReply = await getAllLands();
-    // 这一轮已经被停掉或账号换了代次，就别再动任何土地。
-    if (automatic && !canContinueFarm(automatic.generation, automatic.allowQuietHarvest)) return { hadWork: false, actions: [] };
+    if (automatic && !canContinueFarm(automatic.generation)) return { hadWork: false, actions: [] };
     if (!landsReply.lands || landsReply.lands.length === 0) {
         if (opType !== 'all') {
             log('农场', '没有土地数据');
@@ -260,23 +198,12 @@ async function runFarmOperation(
     }
 
     const lands = landsReply.lands;
-    // 整片土地快照是自家成熟时间的权威来源：记录下一块作物的成熟墙钟，
-    // worker 据此把 nextFarmRunAt 提前到成熟点，不必再白等半个轮询周期。
-    ownMaturity.observeOwnFarmMaturity(lands, 'round');
+    // 本轮刚读的地块快照，供补肥与催熟复用；任何写操作（除草/收获/种植/解锁升级）后必须置空，
+    // 否则会对着已经变化的地块施化肥。
+    let fertilizerSnapshot: any[] | undefined = lands;
 
     const state = getUserState();
     const status = analyzeLands(lands, isFirstFarmCheck, state.gid);
-    // 抢收优先：成熟点已经到点（本轮就是被成熟唤醒的）时，守护宠物在「成熟前提前派出」
-    // 的那一轮就已经就位了，这里再调一次只会多花一个往返、把收获整体推后，直接跳过。
-    if (!ownMaturity.isOwnHarvestDue()) {
-        // 宠物资本模式：临近成熟时先派出守护宠物（老版逻辑）。
-        try {
-            await require('../capital-mode').prepareForFarmOperation({ lands, analysis: status, opType,
-                matureAtSec: ownMaturity.getOwnFarmMaturityAtSec() });
-        } catch (e: any) {
-            logWarn('宠物', `资本模式派出检查失败: ${e?.message || e}`);
-        }
-    }
     // 自动巡田的「一键务农」默认会连带清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱），
     // 于是刚放上去的烟花下一轮就被清掉，农场页也看不到待清理项。
     // 打开 skip_auto_social_cleanup 后自动模式不再清理，留给农场主手动点燃；手动「一键务农」不受影响。
@@ -296,7 +223,11 @@ async function runFarmOperation(
     // 摘要
     const statusParts: string[] = [];
     if (status.harvestable.length) statusParts.push(`收:${status.harvestable.length}`);
-    const farmingCount = new Set([...status.needWeed, ...status.needBug, ...status.needInteractionCleanup]).size
+    // 黄金虫（301101）/ 足球（301102）/ 乌云（5006）只有农场主自己能清，好友帮不了。
+    // 这层清理挂在「一键务农」里，开关关掉时自动巡田不再顺手清，manual clear 仍照旧清。
+    const clearInteractionItems = opType !== 'all' || isAutomationOn('golden_bug_clear');
+    const interactionCleanupLandIds: number[] = clearInteractionItems ? status.needInteractionCleanup : [];
+    const farmingCount = new Set([...status.needWeed, ...status.needBug, ...interactionCleanupLandIds]).size
         + socialEventItemIds.length;
     if (farmingCount > 0) statusParts.push(`农:${farmingCount}`);
     if (status.needWater.length) statusParts.push(`水:${status.needWater.length}`);
@@ -308,65 +239,6 @@ async function runFarmOperation(
 
     const actions: string[] = [];
 
-    // ===== 执行收获（必须排在务农/种植/施肥之前）=====
-    // 被偷的窗口从「服务端成熟墙钟」那一刻开始算，收获每多等一个往返就多一分被偷的概率。
-    // 以前一键务农（除草/除虫/浇水）排在收获前面：多花一个往返不说，务农失败/超时还会
-    // 把整轮拖住，成熟作物就干挂着。现在收获先发，务农集合再剔除刚收掉的地块。
-    let harvestedLandIds: number[] = [];
-    let harvestReply: any = null;
-    let postHarvest: any = null;
-    if (opType === 'all' || opType === 'harvest') {
-        const harvestable = opType === 'all' ? autoHarvestLandIds(status) : status.harvestable;
-        if (harvestable.length > 0) {
-            const plannedMatureAtSec = ownMaturity.getOwnFarmMaturityAtSec();
-            try {
-                harvestReply = await harvest(harvestable);
-                // 抢收延迟埋点：服务端成熟墙钟 → 收获回包的时间差。日志里直接能看到
-                // 到底是调度拖了（lagSec 大）还是只是请求往返（lagSec 1~2 秒）。
-                const harvestedAtSec = getServerTimeSec();
-                const lagBaseSec = plannedMatureAtSec > 0 && plannedMatureAtSec <= harvestedAtSec
-                    ? plannedMatureAtSec
-                    : 0;
-                const lagSec = lagBaseSec > 0 ? harvestedAtSec - lagBaseSec : 0;
-                log('收获', `收获完成 ${harvestable.length} 块土地`, {
-                    module: 'farm',
-                    event: '收获作物',
-                    result: 'ok',
-                    count: harvestable.length,
-                    landIds: [...harvestable],
-                    matureAtSec: lagBaseSec || undefined,
-                    lagSec: lagBaseSec > 0 ? lagSec : undefined,
-                });
-                actions.push(`收获${harvestable.length}`);
-                recordOperation('harvest', harvestable.length);
-                harvestedLandIds = [...harvestable];
-                // 这批作物已经收掉，把「到点未收」的计划清掉，后续让路检查不会误判。
-                ownMaturity.consumeDueOwnMaturity();
-                networkEvents.emit('farmHarvested', {
-                    count: harvestable.length,
-                    landIds: [...harvestable],
-                    opType,
-                });
-                // 宠物资本模式：收获完成后召回守护宠物。
-                try {
-                    require('../capital-mode').handleFarmHarvested();
-                } catch (e: any) {
-                    logWarn('宠物', `资本模式召回调度失败: ${e?.message || e}`);
-                }
-            } catch (e: any) {
-                logWarn('收获', e.message, {
-                    module: 'farm',
-                    event: '收获作物',
-                    result: 'error',
-                });
-                // 收获失败时本轮不会铲地也不会补种，别让剩下的动作等下一轮
-                // 20~25 秒才被重试；登记一次提前唤醒即可。
-                ownMaturity.requestFarmWakeup('harvest_failed');
-                if (propagateErrors) throw e;
-            }
-        }
-    }
-
     // 执行一键务农 (除草+除虫+浇水) - 串行执行以降低并发压力
     if (opType === 'all' || opType === 'clear') {
         // 检查是否跳过一键务农（仅自动模式生效，手动clear不受影响）
@@ -375,24 +247,8 @@ async function runFarmOperation(
             ...status.needWeed,
             ...status.needBug,
             ...status.needWater,
-            ...status.needInteractionCleanup,
+            ...interactionCleanupLandIds,
         ])];
-
-        // 收获已经排在务农之前：刚收掉的地块现在是空地，不必（也不能）再除草/浇水，
-        // 留着它们只会让整批 Farming 请求被服务端判成无效地块而整批失败。
-        const harvestedSet = new Set<number>(harvestedLandIds.map((id: number) => toNum(id)));
-        if (harvestedSet.size > 0) {
-            farmingLandIds = farmingLandIds.filter((id: number) => !harvestedSet.has(toNum(id)));
-        }
-
-        // golden_bug_clear：开关关掉时，自家地块上的黄金虫不进务农集合，避免被自动清理。
-        // 开关打开（默认）时行为与之前一致：黄金虫随一键务农一起清掉。
-        if (!isAutomationOn('golden_bug_clear')) {
-            const goldenBugExclude = new Set(status.goldenBugLandIds || []);
-            if (goldenBugExclude.size > 0) {
-                farmingLandIds = farmingLandIds.filter((id: number) => !goldenBugExclude.has(id));
-            }
-        }
 
         const validSingleLandIds = new Set<number>([
             ...status.growing,
@@ -407,27 +263,20 @@ async function runFarmOperation(
             farmingLandIds = targetNeedsFarming || socialEventItemIds.length > 0 ? [targetLandId] : [];
         } else if (socialEventItemIds.length > 0 && farmingLandIds.length === 0) {
             // 青蛙属于农场级事件，但 Farming 仍需携带一块有效作物地；官方单点抓包也是该结构。
-            // 刚收掉的地块要跳过：它已经是空地，带上它整批请求会被服务端拒掉。
-            const fallbackLandId = status.growing[0]
-                || status.harvestable.find((id: number) => !harvestedSet.has(toNum(id)))
-                || status.dead.find((id: number) => !harvestedSet.has(toNum(id)))
-                || 0;
+            const fallbackLandId = status.growing[0] || status.harvestable[0] || status.dead[0] || 0;
             if (fallbackLandId > 0) farmingLandIds = [fallbackLandId];
         }
 
-        // 跳过自家除草/除虫时仍要清理别人放的社交道具，否则道具会一直堆在农场里。
-        const shouldRunFarming = (!skipOwnWeedBug || socialEventItemIds.length > 0) && farmingLandIds.length > 0;
-        if (shouldRunFarming) {
+        if (!skipOwnWeedBug && farmingLandIds.length > 0) {
+            fertilizerSnapshot = undefined;
             try {
                 await farming(farmingLandIds, socialEventItemIds);
                 const parts: string[] = [];
-                if (!skipOwnWeedBug) {
-                    if (status.needWeed.length) parts.push(`草${status.needWeed.length}`);
-                    if (status.needBug.length) parts.push(`虫${status.needBug.length}`);
-                    if (status.needWater.length) parts.push(`水${status.needWater.length}`);
-                    if (status.needInteractionCleanup.length) parts.push(`道具${status.needInteractionCleanup.length}`);
-                }
-                if (socialEventItemIds.length) parts.push(`清理${socialEventItemIds.length}`);
+                if (status.needWeed.length) parts.push(`草${status.needWeed.length}`);
+                if (status.needBug.length) parts.push(`虫${status.needBug.length}`);
+                if (status.needWater.length) parts.push(`水${status.needWater.length}`);
+                if (interactionCleanupLandIds.length) parts.push(`道具${interactionCleanupLandIds.length}`);
+                if (socialEventItemIds.length) parts.push(`青蛙${socialEventItemIds.length}`);
                 actions.push(hasTargetLandId
                     ? `单点务农#${targetLandId}${parts.length ? `(${parts.join('/')})` : ''}`
                     : `一键务农${parts.join('/')}`);
@@ -439,12 +288,50 @@ async function runFarmOperation(
         }
     }
 
+    // 执行收获
+    let harvestedLandIds: number[] = [];
+    let harvestReply: any = null;
+    let postHarvest: any = null;
+    if (opType === 'all' || opType === 'harvest') {
+        const harvestable = opType === 'all' ? autoHarvestLandIds(status) : status.harvestable;
+        if (harvestable.length > 0) {
+            fertilizerSnapshot = undefined;
+            try {
+                harvestReply = await harvest(harvestable);
+                log('收获', `收获完成 ${harvestable.length} 块土地`, {
+                    module: 'farm',
+                    event: '收获作物',
+                    result: 'ok',
+                    count: harvestable.length,
+                    landIds: [...harvestable],
+                });
+                actions.push(`收获${harvestable.length}`);
+                recordOperation('harvest', harvestable.length);
+                farmLedger.recordHarvest({
+                    harvestCount: harvestable.length,
+                    harvestInfo: status.harvestableInfo
+                        .filter((info: any) => harvestable.includes(toNum(info.landId)))
+                        .map((info: any) => ({ landId: toNum(info.landId), plantId: toNum(info.plantId), name: info.name, exp: toNum(info.exp) })),
+                });
+                harvestedLandIds = [...harvestable];
+                networkEvents.emit('farmHarvested', {
+                    count: harvestable.length,
+                    landIds: [...harvestable],
+                    opType,
+                });
+            } catch (e: any) {
+                logWarn('收获', e.message, {
+                    module: 'farm',
+                    event: '收获作物',
+                    result: 'error',
+                });
+                if (propagateErrors) throw e;
+            }
+        }
+    }
+
     // 执行种植
     if (opType === 'all' || opType === 'plant') {
-        if (shouldYieldStage()) return { hadWork: actions.length > 0, actions };
-        // 已走到种植决策：即使最终没有空地可种，也不该触发 checkFarm 的续跑兜底，
-        // 避免「确实没地」时按剩余间隔无限空转。
-        if (automatic) automatic.pacing.plantingResolved = true;
         const allEmptyLands: number[] = [...new Set(status.empty)] as number[];
         let allDeadLands: number[] = [...new Set(status.dead)] as number[];
 
@@ -458,17 +345,18 @@ async function runFarmOperation(
         if (allDeadLands.length > 0 || allEmptyLands.length > 0) {
             try {
                 if (automatic && !canContinueFarm(automatic.generation)) return { hadWork: actions.length > 0, actions };
+                fertilizerSnapshot = undefined;
                 const plantResult = await autoPlantEmptyLands(allDeadLands, allEmptyLands, {
-                    propagateErrors, knownLands: lands, force: opType !== 'all',
+                    propagateErrors, knownLands: lands,
                     pacing: automatic ? automatic.pacing : { lastPlantAt: null, delaySeconds: 0 },
                 });
                 const plantedCount = Array.isArray(plantResult?.plantedLands) ? plantResult.plantedLands.length : 0;
+                const deferredCount = Array.isArray(plantResult?.deferredLandIds) ? plantResult.deferredLandIds.length : 0;
                 if (plantedCount > 0) {
                     actions.push(`种植${plantedCount}`);
                     recordOperation('plant', plantedCount);
                 }
-                // 「预留 N 块地」不是实际动作，计入 hadWork 会让上层误判为本轮有进展、
-                // 提前拉起下一轮巡田，从而造成 2×2 部分空出时的高频重复请求。
+                if (deferredCount > 0) actions.push(`预留${deferredCount}`);
             } catch (e: any) {
                 logWarn('种植', e.message);
                 if (propagateErrors) throw e;
@@ -480,9 +368,9 @@ async function runFarmOperation(
     }
 
     // 执行土地解锁/升级（手动 upgrade 总是执行；自动 all 受开关控制）
-    if (shouldYieldStage()) return { hadWork: actions.length > 0, actions };
     const shouldAutoUpgrade = opType === 'all' && isAutomationOn('land_upgrade');
     if (shouldAutoUpgrade || opType === 'upgrade') {
+        if (status.unlockable.length > 0 || status.upgradable.length > 0) fertilizerSnapshot = undefined;
         if (status.unlockable.length > 0) {
             let unlocked: number = 0;
             for (const landId of status.unlockable) {
@@ -531,15 +419,17 @@ async function runFarmOperation(
     }
 
     if (opType === 'all') {
-        if (shouldYieldStage()) return { hadWork: actions.length > 0, actions };
-        const fertilizerConfig = getAutomation().fertilizer || 'none';
+        if (automatic && !canContinueFarm(automatic.generation)) return { hadWork: actions.length > 0, actions };
+        const automation = getAutomation();
+        const fertilizerConfig = automation.fertilizer || 'none';
         const canApplyNormal = fertilizerConfig === 'normal'
             || fertilizerConfig === 'both'
             || fertilizerConfig === 'smart';
         if (isAutomationOn('fertilizer_multi_season') && canApplyNormal) {
             try {
-                const latest = await getAllLands();
-                const latestLands = Array.isArray(latest && latest.lands) ? latest.lands : [];
+                const latest = fertilizerSnapshot ?? (await getAllLands())?.lands;
+                const latestLands = Array.isArray(latest) ? latest : [];
+                fertilizerSnapshot = latestLands;
                 let targets = getNormalFertilizerTargetsFromLands(latestLands);
                 // 先按施肥土地范围过滤，避免范围外地块每轮都触发"检测到但目标为空"的无效调用。
                 // 过滤规则与 runFertilizerByConfig 内部一致：勾满全部类型视为不限制；确认不了土地类型时跳过本轮。
@@ -564,6 +454,7 @@ async function runFarmOperation(
                         count: targets.length,
                         landIds: targets,
                     });
+                    fertilizerSnapshot = undefined;
                     const result = await runFertilizerByConfig(targets, { reason: 'multi_season', propagateErrors });
                     if (result.normal > 0) actions.push(`补肥${result.normal}`);
                 }
@@ -576,16 +467,12 @@ async function runFarmOperation(
                 if (propagateErrors) throw e;
             }
         }
-        // 巡田施肥（老版口径）：smart 策略照常；另外只要开了「2x2催熟」，即使策略为
-        // 不施肥/普通肥，也要进入施肥流程 —— runFertilizerByConfig 内部会单独催熟 2×2 作物。
-        if (fertilizerConfig === 'smart' || isAutomationOn('fertilizer_2x2_ripen')) {
+        if (fertilizerConfig === 'smart' || isRipeningOnlyMode(fertilizerConfig)) {
             try {
-                const result = await runFertilizerByConfig([], { skipNormal: true, propagateErrors });
-                if (result.organic > 0) {
-                    actions.push(`有机肥${result.organic}`);
+                const count = await runRipeningFertilizer(getAutomation(), fertilizerSnapshot, propagateErrors);
+                if (count > 0) {
+                    actions.push(`催熟${count}`);
                     await harvestMatureOwnLandsOnce(actions, propagateErrors);
-                } else if (result.normal > 0) {
-                    actions.push(`2x2催熟${result.normal}`);
                 }
             } catch (e: any) {
                 logWarn('施肥', `巡田时施肥失败: ${e.message}`);
@@ -606,8 +493,7 @@ async function runFarmOperation(
 function scheduleNextFarmCheck(delayMs: number = CONFIG.farmCheckInterval): void {
     if (externalSchedulerMode) return;
     if (!farmLoopRunning) return;
-    const waitMs = Math.max(0, delayMs);
-    farmScheduler.setTimeoutTask('farm_check_loop', waitMs, async () => {
+    farmScheduler.setTimeoutTask('farm_check_loop', Math.max(0, delayMs), async () => {
         if (!farmLoopRunning) return;
         await runExclusiveAutomationTask('farm_check_loop', checkFarm);
         if (!farmLoopRunning) return;
@@ -629,70 +515,43 @@ function startFarmCheckLoop(options: { externalScheduler?: boolean } = {}): void
     startFertilizerBuyCheckTimer();
 }
 
-const FARM_PUSH_LOCK_WAIT_MS = 30 * 1000;
-
-/** 巡查中 / 计时器落地时撞上巡查的推送不再无声丢弃，改成登记一次提前唤醒。 */
-function markFarmPushDuringCheck(reason: string): void {
-    logFileOnly('巡田', `巡查中收到${reason}，登记延后检查`);
-    ownMaturity.requestFarmWakeup(reason);
-}
-
-function scheduleFarmPushCheck(taskName: string, reason: string): void {
-    farmScheduler.setTimeoutTask(taskName, 100, async () => {
-        if (isCheckingFarm) {
-            markFarmPushDuringCheck(reason);
-            return;
-        }
-        await runExclusiveAutomationTask(taskName, checkFarm, {
-            priority: true,
-            timeoutMs: FARM_PUSH_LOCK_WAIT_MS,
-        });
-    });
-}
-
 function onLandsChangedPush(lands: any[]): void {
-    if (!isAutomationOn('farm_push')) return;
-    // 局部通知也可能带成熟时刻：只收紧计划，不清掉整片快照算出的更晚成熟点。
-    ownMaturity.observeOwnFarmMaturity(lands, 'push');
-    if (isCheckingFarm) {
-        markFarmPushDuringCheck('土地变化推送');
+    if (!isAutomationOn('farm_push')) {
         return;
     }
+    if (isCheckingFarm) return;
     const now: number = Date.now();
-    if (now - lastLandsPushTime < 500) return;
-    lastLandsPushTime = now;
-    const count = Array.isArray(lands) ? lands.length : 0;
-    log('农场', `收到推送: ${count}块土地变化，检查中...`, {
-        module: 'farm', event: '土地推送通知', result: 'trigger_check', count
+    if (now - lastPushTime < 500) return;
+    lastPushTime = now;
+    log('农场', `收到推送: ${lands.length}块土地变化，检查中...`, {
+        module: 'farm', event: '土地推送通知', result: 'trigger_check', count: lands.length
     });
-    scheduleFarmPushCheck('farm_push_check_lands', 'lands_push');
+    farmScheduler.setTimeoutTask('farm_push_check', 100, async () => {
+        if (!isCheckingFarm) await runExclusiveAutomationTask('farm_push_check', checkFarm);
+    });
 }
 
 function onFarmSocialEventsChangedPush(events: any[]): void {
     if (!isAutomationOn('farm_push')) return;
-    if (isCheckingFarm) {
-        markFarmPushDuringCheck('农场社交事件推送');
-        return;
-    }
+    if (isCheckingFarm) return;
     const now: number = Date.now();
-    if (now - lastSocialPushTime < 500) return;
-    lastSocialPushTime = now;
+    if (now - lastPushTime < 500) return;
+    lastPushTime = now;
     const count = Array.isArray(events) ? events.length : 0;
     log('农场', `收到农场社交事件推送: ${count}个，检查中...`, {
         module: 'farm', event: '农场社交事件通知', result: 'trigger_check', count
     });
-    scheduleFarmPushCheck('farm_push_check_social', 'social_push');
+    farmScheduler.setTimeoutTask('farm_push_check', 100, async () => {
+        if (!isCheckingFarm) await runExclusiveAutomationTask('farm_push_check', checkFarm);
+    });
 }
 
 function stopFarmCheckLoop(): void {
     farmLoopRunning = false;
     farmLoopGeneration++;
-    automaticPlantPacing = { lastPlantAt: null, defer: true, plantingResolved: false };
+    automaticPlantPacing = { lastPlantAt: null, defer: true };
     externalSchedulerMode = false;
     farmScheduler.clearAll();
-    ownMaturity.resetOwnFarmMaturity();
-    lastLandsPushTime = 0;
-    lastSocialPushTime = 0;
     networkEvents.removeListener('landsChanged', onLandsChangedPush);
     networkEvents.removeListener('farmSocialEventsChanged', onFarmSocialEventsChangedPush);
     // 停止化肥自动购买检测定时器
@@ -701,44 +560,26 @@ function stopFarmCheckLoop(): void {
 
 function refreshFarmCheckLoop(delayMs: number = 200): void {
     if (!farmLoopRunning) return;
-    // 分次种植的续跑有自己的计时（配置间隔减已耗时），配置下发不能把它压成 200ms，
-    // 否则每轮 config_sync 都会提前叫醒一整轮巡田。setTimeoutTask 同名会先清旧计时器，
-    // 所以这里不手动 clear：守卫不通过时旧计时器原样保留，剩余地块不会被晾到下一轮。
     if (farmScheduler.has('farm_plant_continue')) {
-        schedulePlantContinuation(farmLoopGeneration, automaticPlantPacing);
-    }
-    if (externalSchedulerMode) {
-        // 统一调度器模式下 scheduleNextFarmCheck 会直接 return，配置下发叫不醒农场线。
-        // 登记一次唤醒请求，由 worker 的 resetUnifiedSchedule 消费成短到期线。
-        ownMaturity.requestFarmWakeup('config_sync');
-        return;
+        farmScheduler.clear('farm_plant_continue');
+        schedulePlantContinuation(farmLoopGeneration, automaticPlantPacing, delayMs);
     }
     scheduleNextFarmCheck(delayMs);
 }
 
 // ============ 化肥自动购买定时检测 ============
-// 当前已生效的开关与间隔（用于判断配置下发后是否需要重建）。
-let fertilizerTimerSignature = '';
-
 function startFertilizerBuyCheckTimer(): void {
-    const buyOrganic: boolean = isAutomationOn('fertilizer_buy_organic');
-    const buyNormal: boolean = isAutomationOn('fertilizer_buy_normal');
+    farmScheduler.clear('fertilizer_buy_check');
 
     // 检查是否有开启的化肥购买功能
-    if (!buyOrganic && !buyNormal) {
-        if (fertilizerTimerSignature) stopFertilizerBuyCheckTimer();
+    if (!isAutomationOn('fertilizer_buy_organic') && !isAutomationOn('fertilizer_buy_normal')) {
         return;
     }
 
     // 设置定时检测
     const intervalMinutes: number = getFertilizerBuyCheckIntervalMinutes();
     const intervalMs: number = intervalMinutes * 60 * 1000;
-    const signature: string = `${buyOrganic ? 1 : 0}${buyNormal ? 1 : 0}|${intervalMinutes}`;
-    // 配置没变就不重建：重建会把计时重新起算，频繁保存设置会让巡检永远等不到触发。
-    if (signature === fertilizerTimerSignature && farmScheduler.has('fertilizer_buy_check')) return;
-    fertilizerTimerSignature = signature;
 
-    farmScheduler.clear('fertilizer_buy_check');
     farmScheduler.setIntervalTask('fertilizer_buy_check', intervalMs, () => {
         runExclusiveAutomationTask('fertilizer_buy_check', checkFertilizerBuyOnce).catch(() => null);
     });
@@ -752,7 +593,6 @@ function startFertilizerBuyCheckTimer(): void {
 }
 
 function stopFertilizerBuyCheckTimer(): void {
-    fertilizerTimerSignature = '';
     farmScheduler.clear('fertilizer_buy_check');
     log('农场', '化肥自动购买检测定时器已停止', {
         module: 'farm',
@@ -799,9 +639,4 @@ module.exports = {
     startFertilizerBuyCheckTimer,
     stopFertilizerBuyCheckTimer,
     checkFertilizerBuyOnce,
-    getOwnFarmMaturityDelayMs: ownMaturity.getOwnFarmMaturityDelayMs,
-    getOwnFarmMaturityAtSec: ownMaturity.getOwnFarmMaturityAtSec,
-    isOwnHarvestDue: ownMaturity.isOwnHarvestDue,
-    consumeFarmWakeup: ownMaturity.consumeFarmWakeup,
-    requestFarmWakeup: ownMaturity.requestFarmWakeup,
 };

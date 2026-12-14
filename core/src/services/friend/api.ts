@@ -3,18 +3,16 @@
  */
 
 const { CONFIG } = require('../../config/config');
-const { sendMsgAsync, getUserState, networkEvents, GatewayError } = require('../../utils/network');
+const { sendMsgAsync, getUserState, GatewayError } = require('../../utils/network');
 const { types } = require('../../utils/proto');
 const { toLong, toNum, log, logWarn, sleep, randomDelay } = require('../../utils/utils');
 const { getFarmingSkillGiftCount } = require('../dog-skill-gifts');
-const { recordOperation } = require('../stats');
 const { recordFriendDogFromEnterReply } = require('./pet-cache');
 const {
     syncKnownFriendGidsFromRecentVisitors,
     fetchQqFriendsByKnownGids,
     syncKnownFriendGidsFromFriends,
     getEffectiveKnownQqFriendGids,
-    isInvalidFriendAccessError,
     fetchQqFriendsByLegacyMethod,
     dedupeFriendsByGid,
     buildFriendReply,
@@ -27,17 +25,17 @@ function schedulerRef(): any {
     return _scheduler;
 }
 
-let allFriendsRequests: Partial<Record<'low' | 'normal' | 'sync', Promise<any>>> = {};
-networkEvents.on('disconnected', () => { allFriendsRequests = {}; });
+const allFriendsRequests: Partial<Record<'low' | 'normal' | 'sync', Promise<any>>> = {};
 
 // ============ 好友 API ============
 async function fetchAllFriends(forceSync: boolean, priority: 'low' | 'normal'): Promise<any> {
     const isQQ: boolean = CONFIG.platform === 'qq';
     if (isQQ) {
         await syncKnownFriendGidsFromRecentVisitors(forceSync, priority);
-        const { friends, partial } = await fetchQqFriendsByKnownGids(priority, forceSync);
-        if (friends.length || partial) {
-            return { ...buildFriendReply(friends), partial };
+        const friendsFromKnownGids: any[] = await fetchQqFriendsByKnownGids(priority);
+        if (friendsFromKnownGids.length > 0) {
+            syncKnownFriendGidsFromFriends(friendsFromKnownGids);
+            return buildFriendReply(friendsFromKnownGids);
         }
 
         try {
@@ -61,7 +59,7 @@ async function fetchAllFriends(forceSync: boolean, priority: 'low' | 'normal'): 
         }
     }
 
-    const body: Uint8Array = types.GetAllFriendsRequest.encode(types.GetAllFriendsRequest.create({})).finish();
+    const body: Uint8Array = types.GetAllFriendsRequest.encode(types.GetAllFriendsRequest.create({ global_scene_id: 1 })).finish();
     const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'GetAll', body, { priority });
     return types.GetAllFriendsReply.decode(replyBody);
 }
@@ -69,6 +67,7 @@ async function fetchAllFriends(forceSync: boolean, priority: 'low' | 'normal'): 
 export async function getAllFriends(forceSync: boolean = false, priority: 'low' | 'normal' = 'normal'): Promise<any> {
     // 同优先级好友列表请求合并，避免页面刷新、巡田和后台同步同时重复拉取。
     // 低优先级请求不会阻塞普通请求；反过来低优先级可以复用正在执行的普通请求。
+    // QQ 强制复查走独立的 sync key，不能被在飞的普通请求复用，否则强制刷新读到的还是旧列表。
     const requests = allFriendsRequests;
     const key = forceSync && CONFIG.platform === 'qq' ? 'sync' : priority;
     if (requests.sync) return requests.sync;
@@ -76,13 +75,7 @@ export async function getAllFriends(forceSync: boolean = false, priority: 'low' 
     const current = requests[key];
     if (current) return current;
 
-    const request = (async () => {
-        if (key === 'sync') await Promise.allSettled(Object.values(requests));
-        if (requests !== allFriendsRequests) throw new Error('好友读取中断，账号已断开连接');
-        const reply = await fetchAllFriends(forceSync, priority);
-        if (requests !== allFriendsRequests) throw new Error('好友读取中断，账号已断开连接');
-        return reply;
-    })();
+    const request = fetchAllFriends(forceSync, priority);
     requests[key] = request;
     try {
         return await request;
@@ -206,7 +199,6 @@ export async function helpFarming(friendGid: number, landIds: number[], stopWhen
             if (afterExp <= beforeExp) schedulerRef().autoDisableHelpByExpLimit();
         }
         if (dogSkillGiftCount > 0) {
-            recordOperation('tongQiGift', dogSkillGiftCount);
             log('好友', `帮助好友触发护主犬“同气连枝”，自动获得礼包 x${dogSkillGiftCount}`, {
                 module: 'friend',
                 event: '同气连枝礼包',
@@ -240,20 +232,49 @@ export async function helpFarming(friendGid: number, landIds: number[], stopWhen
     }
 }
 
-export async function stealHarvest(friendGid: number, landIds: number[]): Promise<any> {
-    // is_all 必须为 false：好友农场里只要有一块未成熟/无果的地，is_all=true 的整包请求
-    // 就会被服务端整包判失败（code=1001040 果实被人摘走），批量失败后的逐块降级重试
-    // 因为仍然带 is_all=true 也一样整包失败 ⇒ 每次访问 0 收获。
-    // 自家收获路径（farm/api.ts 的 harvest）保持 is_all=true，不要一起改。
+/** 偷菜失败码：果实已被摘走。属正常并发竞态，不作为异常上抛。 */
+const STEAL_GONE_CODE: number = 1001040;
+
+export interface StealHarvestOutcome {
+    /** confirmed = 至少摘到一块；gone = 整批都已被摘走（正常竞态，非异常）。 */
+    effect: 'confirmed' | 'gone';
+    /** 实际确认摘到的地块；`gone` 时为空数组。 */
+    landIds: number[];
+    /** 原始回包，仅供调试。 */
+    raw?: any;
+    code?: number;
+}
+
+export async function stealHarvest(friendGid: number, landIds: number[]): Promise<StealHarvestOutcome> {
     const body: Uint8Array = types.HarvestRequest.encode(types.HarvestRequest.create({
         land_ids: landIds,
         host_gid: toLong(friendGid),
-        is_all: false,
+        is_all: true,
     })).finish();
-    const { body: replyBody } = await sendMsgAsync('gamepb.plantpb.PlantService', 'Harvest', body);
-    const reply: any = types.HarvestReply.decode(replyBody);
-    schedulerRef().updateOperationLimits(reply.operation_limits);
-    return reply;
+    try {
+        // 1001040 已在底层标记为预期错误：不再打 `[系统] ... code=1001040 果实被人摘走` 的原始协议告警。
+        const { body: replyBody } = await sendMsgAsync('gamepb.plantpb.PlantService', 'Harvest', body, {
+            expectedErrorCodes: [STEAL_GONE_CODE],
+        });
+        const reply: any = types.HarvestReply.decode(replyBody);
+        schedulerRef().updateOperationLimits(reply.operation_limits);
+        // 回包里带了哪些地块就只认可哪些；服务端在某些场景不回 land 列表，此时按请求全部视为成功。
+        const replyLands: any[] = Array.isArray(reply.land) ? reply.land : [];
+        const requested: Set<number> = new Set((landIds || []).map((id: any) => toNum(id)));
+        const confirmed: number[] = [...new Set(replyLands
+            .map((land: any) => toNum(land && land.id))
+            .filter((id: number) => id > 0 && requested.has(id)))];
+        return {
+            effect: 'confirmed',
+            landIds: confirmed.length > 0 ? confirmed : [...requested],
+            raw: reply,
+        };
+    } catch (e: any) {
+        if (e instanceof GatewayError && e.code === STEAL_GONE_CODE) {
+            return { effect: 'gone', landIds: [], code: e.code };
+        }
+        throw e;
+    }
 }
 
 export async function putPlantItems(friendGid: number, landIds: number[], RequestType: any, ReplyType: any, method: string, propagateErrors: boolean = false): Promise<number> {
@@ -315,7 +336,7 @@ export async function putPlantItemsDetailed(friendGid: number, landIds: number[]
                 break;
             }
             failed.push({ landId, reason: e && e.message ? e.message : '未知错误' });
-            if (propagateErrors || isInvalidFriendAccessError(e, true)) throw e;
+            if (propagateErrors) throw e;
         }
 
         if (index < ids.length - 1 && !schedulerRef().isBadOperationLimitReached()) {

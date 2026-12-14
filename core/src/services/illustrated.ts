@@ -16,7 +16,7 @@ const { getAvailableSeeds } = require('./farm');
 const protobuf = require('protobufjs');
 const { sendMsgAsync } = require('../utils/network');
 const { types } = require('../utils/proto');
-const { toNum, toLong } = require('../utils/utils');
+const { toLong, toNum } = require('../utils/utils');
 
 const SERVICE = 'gamepb.illustratedpb.IllustratedService';
 
@@ -55,6 +55,7 @@ function itemDto(input: any): any {
     const name = String(item && item.name || plant && plant.name || getPlantNameBySeedId(seedId));
     return {
         seedId,
+        fruitId: toNum(input && input.fruit_id),
         name,
         image: getItemImageById(seedId),
         rewardCategory: toNum(input && input.rarity),
@@ -176,6 +177,7 @@ function claimIllustratedRewards(type: number, options: {
         const reply = await sendMsgAsync(SERVICE, 'ClaimAllRewardsV2', body, {
             beforeSend: () => {
                 if (options.canContinue && !options.canContinue()) return new Error('图鉴自动领奖已关闭');
+                // 待核对记录必须先落盘再发包：超时/断线/重启都不能盲目重领。
                 options.beforeSend?.(claimable.map((level: any) => toNum(level.level)));
                 return null;
             },

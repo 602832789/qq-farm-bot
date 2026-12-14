@@ -1,41 +1,20 @@
-import crypto from 'node:crypto';
-import { CookieJar, httpRequest, numericCode, parseJson } from './channels/http';
-import { getChannel, isChannelAvailable } from './channels/registry';
+import { CookieJar, httpRequest } from './channels/http';
+import { getChannel } from './channels/registry';
 import type { ChannelCredential, ChannelId, ScanChannel } from './channels/types';
 import { ChannelExchangeError } from './channels/types';
-import { requestLoginBuffer } from './channels/appstore';
-import {
-    AUTH_ACCESS_KEY,
-    requestTokenRefresh,
-    SYZS_CHECK_LOGIN_URL,
-    SYZS_REFRESH_URL,
-    YYB_REFRESH_TOKEN_URL,
-} from './channels/credentials';
 import { getNativeWxLoginCode } from './native-protocol';
+import type { WxCredentialCheckpoint, WxCredentialRefreshOptions, WxCredentialRefreshResult, WxCredentialSnapshot } from './types';
+
+const { sanitizeWxCredentialError } = require('./credential-errors');
 
 const QR_IMAGE_BASE = 'https://open.weixin.qq.com/connect/qrcode/';
 const QR_POLL_URL = 'https://long.open.weixin.qq.com/connect/l/qrconnect';
-const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 7200;
+const DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS = 7200;
 
 export type ScanStatus = 'waiting' | 'scanned' | 'authorized' | 'cancelled' | 'expired';
 
-/** 微信授权凭据：续期只需要 refreshtoken + openid，loginBuffer 用于换游戏登录 Code。 */
-export interface WxCredential {
-    openid: string;
-    refreshtoken: string;
-    accesstoken: string;
-    loginBuffer: string;
-    expires_in: number;
-    expires_at: number;
-    refreshedAt: number;
-}
-
-/**
- * 一次扫码会话。
- * channel/state/jar 由渠道层使用；后面一组字段沿用项目原有的命名，
- * 供 wx-login-routes.ts 的 /code 接口直接写回账号。
- */
 export interface WxLoginSession {
+    /** 本次扫码使用的渠道。 */
     channel: ChannelId;
     /** OAuth state，各渠道要求不同（手游助手必须是数字）。 */
     state: string;
@@ -43,33 +22,48 @@ export interface WxLoginSession {
     uuid: string;
     oauthCode?: string;
     openid?: string;
+    unionid?: string;
     nickname?: string;
     loginBuffer?: string;
-    refreshtoken?: string;
-    accesstoken?: string;
-    expires_in?: number;
-    expires_at?: number;
+    refreshToken?: string;
+    accessToken?: string;
     loginType?: string;
+    expiresAt?: number;
+    expiresIn?: number;
+    observedAt?: number;
     hostAppId?: string;
     providerData?: Record<string, any>;
 }
 
+export class WxCredentialRefreshError extends Error {
+    rotatedCredential?: WxCredentialCheckpoint;
+
+    constructor(message: string, rotatedCredential?: WxCredentialCheckpoint) {
+        super(message);
+        this.name = 'WxCredentialRefreshError';
+        this.rotatedCredential = rotatedCredential;
+    }
+}
+
 const STAGE_LABELS: Record<string, string> = {
-    guid_register: 'guid 激活',
+    guid_register: '扫码会话激活',
     oauth_callback: '微信授权回调',
     login_buffer: '换取登录票据',
     refresh_token: '刷新登录凭据',
     transport: '渠道通信',
     rpc: '渠道指令',
+    WXAuth: '微信授权',
+    RefreshToken: '刷新授权',
 };
 
 /** 已知的渠道失败形态，转成面板可直接操作的中文提示（不回显服务端原文与凭据）。 */
 const KNOWN_ERRORS: Array<[RegExp, string]> = [
-    [/receive pong/i, 'guid 激活未收到网关应答，请检查网络后重试'],
+    [/receive pong/i, '扫码会话激活未收到网关应答，请检查网络后重试'],
     [/state is invalid/i, '扫码会话状态校验失败，请重新打开二维码再扫'],
 ];
 
-function describeChannelError(channel: ScanChannel, error: unknown): string {
+/** 渠道错误转成面板可读文案；保留阶段但不回显服务端原文。 */
+export function describeChannelError(channel: ScanChannel, error: unknown): string {
     if (error instanceof ChannelExchangeError) {
         const stage = STAGE_LABELS[error.stage] || error.stage;
         const suffix = error.code === null ? '' : `（代码 ${error.code}）`;
@@ -85,58 +79,74 @@ function describeChannelError(channel: ScanChannel, error: unknown): string {
     for (const [pattern, text] of KNOWN_ERRORS) {
         if (pattern.test(message)) return text;
     }
-    return message.slice(0, 200) || '微信扫码登录失败';
+    return sanitizeWxCredentialError(error);
 }
 
-function tokenExpiry(expiresIn: unknown, acquiredAt = Date.now()): { expires_in: number; expires_at: number } {
-    const seconds = Number(expiresIn);
-    const expires_in = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : DEFAULT_ACCESS_TOKEN_TTL_SECONDS;
-    return { expires_in, expires_at: acquiredAt + expires_in * 1000 };
-}
-
-function positiveSeconds(value: unknown, fallback = DEFAULT_ACCESS_TOKEN_TTL_SECONDS): number {
-    const parsed = Number.parseInt(String(value ?? ''), 10);
+function positiveSeconds(value: unknown, fallback = DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS): number {
+    const parsed = Number.parseInt(String(value || ''), 10);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/**
- * 续期时解析账号所属渠道。
- * 历史账号没有 wxLoginProvider 字段，它们的凭据全部由应用宝签发，必须按 appstore 端点刷新；
- * 这里不能沿用「新建扫码任务」的默认渠道（手游助手），否则老账号会打错刷新端点。
- */
-function resolveProvider(input: any): ChannelId {
-    const explicit = String(input?.provider || input?.wxLoginProvider || '').trim().toLowerCase();
-    if (explicit === 'gameassist' || explicit === 'ldplayer' || explicit === 'appstore') return explicit;
-    return 'appstore';
-}
-
-interface OAuthTokenSet {
-    openid: string;
-    refreshtoken: string;
-    accesstoken: string;
-    expires_in: number;
-    expires_at: number;
-    refreshedAt: number;
-}
-
-function toOAuthTokenSet(openid: string, accessToken: string, refreshToken: string, expiresIn: unknown, refreshedAt: number): OAuthTokenSet {
-    const expiry = tokenExpiry(expiresIn, refreshedAt);
+function toSnapshot(credential: ChannelCredential): WxCredentialSnapshot {
+    const expiresIn = positiveSeconds(credential.expiresIn);
+    const expiresAt = Number(credential.expiresAt) || Date.now() + expiresIn * 1000;
     return {
-        openid,
-        refreshtoken: refreshToken,
-        accesstoken: accessToken,
-        ...expiry,
-        refreshedAt,
+        openid: String(credential.openid || '').trim(),
+        loginBuffer: String(credential.loginBuffer || '').trim(),
+        refreshToken: String(credential.refreshToken || '').trim(),
+        accessToken: String(credential.accessToken || '').trim(),
+        loginType: String(credential.loginType || 'WX').trim() || 'WX',
+        expiresAt,
+        expiresIn,
+        observedAt: Number(credential.observedAt) || Date.now(),
+        provider: credential.provider,
+        hostAppId: String(credential.hostAppId || '').trim() || undefined,
+        providerData: credential.providerData,
     };
 }
 
+function fromSnapshot(credential: WxCredentialSnapshot, channel: ScanChannel): ChannelCredential {
+    return {
+        provider: (credential.provider || 'appstore') as ChannelId,
+        openid: String(credential.openid || '').trim(),
+        unionid: '',
+        nickname: '',
+        loginBuffer: String(credential.loginBuffer || '').trim(),
+        accessToken: String(credential.accessToken || '').trim(),
+        refreshToken: String(credential.refreshToken || '').trim(),
+        loginType: String(credential.loginType || 'WX').trim() || 'WX',
+        expiresAt: Number(credential.expiresAt) || 0,
+        expiresIn: positiveSeconds(credential.expiresIn),
+        observedAt: Number(credential.observedAt) || Date.now(),
+        hostAppId: String(credential.hostAppId || channel.hostAppId || ''),
+        providerData: credential.providerData,
+    };
+}
+
+export function getWxCredentialSnapshot(session: WxLoginSession): WxCredentialSnapshot {
+    const openid = String(session?.openid || '').trim();
+    const loginBuffer = String(session?.loginBuffer || '').trim();
+    if (!openid || !loginBuffer) throw new Error('WeChat login credential is incomplete');
+    return toSnapshot({
+        provider: session.channel,
+        openid,
+        unionid: String(session.unionid || ''),
+        nickname: String(session.nickname || ''),
+        loginBuffer,
+        accessToken: String(session.accessToken || ''),
+        refreshToken: String(session.refreshToken || ''),
+        loginType: String(session.loginType || 'WX'),
+        expiresAt: Number(session.expiresAt) || 0,
+        expiresIn: positiveSeconds(session.expiresIn),
+        observedAt: Number(session.observedAt) || Date.now(),
+        hostAppId: String(session.hostAppId || ''),
+        providerData: session.providerData,
+    });
+}
+
 export class WxLoginService {
-    /** 按渠道创建二维码会话；不传渠道时用注册表默认项（腾讯手游助手）。 */
     async createQrSession(channelId?: ChannelId | string): Promise<{ session: WxLoginSession; qr: Buffer }> {
         const channel = getChannel(channelId);
-        if (!isChannelAvailable(channel.id)) {
-            throw new Error(`${channel.label}扫码渠道已停用，请改用腾讯手游助手或雷电模拟器`);
-        }
         const jar = new CookieJar();
         // 渠道可能需要先做异步激活（应用宝 guid 注册），再生成 OAuth 地址。
         const spec = await channel.buildOAuth();
@@ -173,16 +183,8 @@ export class WxLoginService {
         throw new Error('Unrecognized WeChat QR polling response');
     }
 
-    /** 用渠道把扫码 Code 换成 loginBuffer；成功后才把字段写回 session。 */
-    async confirm(session: WxLoginSession): Promise<{
-        openid: string;
-        loginBuffer: string;
-        refreshtoken: string;
-        accesstoken: string;
-        expires_in: number;
-        expires_at: number;
-        credential: Record<string, any>;
-    }> {
+    /** 用渠道换扫码 Code 为 loginBuffer；成功后才把字段写回 session。 */
+    async confirm(session: WxLoginSession): Promise<{ openid: string; loginBuffer: string; credential: WxCredentialSnapshot }> {
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
         const channel = getChannel(session.channel);
         let credential: ChannelCredential;
@@ -191,179 +193,72 @@ export class WxLoginService {
         } catch (error: any) {
             throw new Error(describeChannelError(channel, error));
         }
-        const expires_in = positiveSeconds(credential.expiresIn);
-        const expires_at = Number(credential.expiresAt) || Date.now() + expires_in * 1000;
+        const snapshot = toSnapshot(credential);
+        if (!snapshot.openid || !snapshot.loginBuffer) {
+            throw new Error(`${channel.label}返回的微信凭据不完整`);
+        }
+        session.providerData = snapshot.providerData;
+        session.hostAppId = snapshot.hostAppId;
+        session.openid = snapshot.openid;
+        session.nickname = String(credential.nickname || '');
+        session.unionid = String(credential.unionid || '');
+        session.loginBuffer = snapshot.loginBuffer;
+        session.refreshToken = snapshot.refreshToken;
+        session.accessToken = snapshot.accessToken;
+        session.loginType = snapshot.loginType;
+        session.expiresIn = snapshot.expiresIn;
+        session.expiresAt = snapshot.expiresAt;
+        session.observedAt = snapshot.observedAt;
         // 授权完成后 cookie 不再需要，避免长期持有。
         session.jar.clear();
-        session.openid = credential.openid;
-        session.nickname = credential.nickname || '';
-        session.loginBuffer = credential.loginBuffer;
-        session.refreshtoken = credential.refreshToken;
-        session.accesstoken = credential.accessToken;
-        session.loginType = credential.loginType || 'WX';
-        session.expires_in = expires_in;
-        session.expires_at = expires_at;
-        session.hostAppId = credential.hostAppId;
-        session.providerData = credential.providerData;
-        const snapshot = {
-            wxid: session.openid,
-            refreshtoken: session.refreshtoken,
-            accesstoken: session.accesstoken,
-            loginBuffer: session.loginBuffer,
-            expires_in,
-            expires_at,
-            wxLoginProvider: channel.id,
-            canRefresh: channel.canRefresh,
-            hostAppId: credential.hostAppId,
-        };
-        return {
-            openid: session.openid,
-            loginBuffer: session.loginBuffer!,
-            refreshtoken: session.refreshtoken!,
-            accesstoken: session.accesstoken!,
-            expires_in,
-            expires_at,
-            credential: snapshot,
-        };
+        return { openid: snapshot.openid, loginBuffer: snapshot.loginBuffer, credential: snapshot };
     }
 
-    /**
-     * 只滚 OAuth token，不取 loginBuffer。
-     *
-     * 后台保活走这条：官方续期只需要把 access / refresh token 滚到下一轮，
-     * loginBuffer 等真的要换 Code 时再按需取。刷新端点按账号记录的渠道分派：
-     * 手游助手走 syzs，应用宝（含历史账号）走 pc_yyb_auth，雷电没有刷新能力。
-     */
-    async refreshOAuthToken(input: {
-        openid?: string;
-        refreshtoken?: string;
-        accesstoken?: string;
-        provider?: string;
-        wxLoginProvider?: string;
-    }): Promise<OAuthTokenSet> {
-        const openid = String(input?.openid || '').trim();
-        const refreshtoken = String(input?.refreshtoken || '').trim();
-        const accesstoken = String(input?.accesstoken || '').trim();
-        if (!openid || !refreshtoken) throw new Error('缺少刷新凭证（refreshtoken），请重新扫码登录');
-        const provider = resolveProvider(input);
-        const channel = getChannel(provider);
-        if (!channel.canRefresh) {
-            throw new Error(`${channel.label}渠道是一次性票据，不支持自动连回，请重新扫码登录`);
-        }
-        const refreshedAt = Date.now();
-
-        if (provider === 'gameassist') {
-            let tokens = await requestTokenRefresh(
-                { openid, accessToken: accesstoken, refreshToken: refreshtoken, loginType: 'WX' },
-                SYZS_REFRESH_URL, 'syzslogin', '', 35_000,
-            );
-            if (tokens.code === -109) {
-                tokens = await requestTokenRefresh(
-                    { openid, accessToken: accesstoken, refreshToken: refreshtoken, loginType: 'WX' },
-                    SYZS_CHECK_LOGIN_URL, 'syzslogin', '', 35_000,
-                );
-            }
-            if (tokens.code !== 0) {
-                throw new Error(`腾讯手游助手授权续期失败：code=${String(tokens.code)} ${tokens.message}`);
-            }
-            return toOAuthTokenSet(
-                openid,
-                tokens.accessToken || accesstoken,
-                tokens.refreshToken || refreshtoken,
-                tokens.expiresIn,
-                refreshedAt,
-            );
-        }
-
-        // 应用宝 / 历史账号：沿用原有 pc_yyb_auth 端点与签名。
-        const payload = JSON.stringify({
-            userInfo: { openId: openid, refreshToken: refreshtoken, accessToken: accesstoken, loginType: 'WX' },
-        });
-        const timestamp = String(Date.now());
-        const nonce = String(crypto.randomInt(1000, 10000));
-        const signature = crypto.createHash('md5').update(`${payload}${timestamp}${AUTH_ACCESS_KEY}${nonce}`).digest('hex');
-        const response = await httpRequest(YYB_REFRESH_TOKEN_URL, null, {
-            method: 'POST',
-            body: payload,
-            headers: {
-                'Content-Type': 'application/json',
-                'Ual-Access-Businessid': 'pc_yyb_auth',
-                'Ual-Access-Timestamp': timestamp,
-                'Ual-Access-Nonce': nonce,
-                'Ual-Access-Signature': signature,
-                'Cookie': `openid=${openid}; accesstoken=${accesstoken}; refreshtoken=${refreshtoken}`,
-            },
-        });
-        if (response.status < 200 || response.status >= 300) {
-            throw new Error(`微信授权续期请求失败（HTTP ${response.status}）`);
-        }
-        const data: any = parseJson(response.body);
-        const code = numericCode(data?.code);
-        if (code !== 0) throw new Error(`微信授权续期失败：code=${String(data?.code)} msg=${String(data?.msg || '未知错误')}`);
-        const info = data.user_info || data.userInfo || {};
-        const nextAccessToken = String(info.access_token || info.accessToken || '');
-        const nextRefreshToken = String(info.refresh_token || info.refreshToken || refreshtoken);
-        if (!nextAccessToken) throw new Error('微信授权续期响应缺少 access_token');
-        return toOAuthTokenSet(
-            openid,
-            nextAccessToken,
-            nextRefreshToken,
-            info.expires_in ?? info.expiresIn ?? data.expires_in ?? data.expiresIn,
-            refreshedAt,
-        );
-    }
-
-    /**
-     * 用 refreshtoken 续期微信授权，换回新的 accessToken 与 loginBuffer。
-     * refresh token 是滚动凭证：刷新成功后旧 token 立即失效，调用方无论换 Buffer 成败
-     * 都必须持久化新 token（失败时挂在 error.rotated 上，由 wx-credential.ts 落盘）。
-     */
-    async refreshLoginBuffer(input: {
-        openid?: string;
-        refreshtoken?: string;
-        accesstoken?: string;
-        provider?: string;
-        wxLoginProvider?: string;
-    }): Promise<WxCredential> {
-        const provider = resolveProvider(input);
-        const channel = getChannel(provider);
-        if (!channel.canRefresh) {
-            throw new Error(`${channel.label}渠道是一次性票据，不支持自动连回，请重新扫码登录`);
-        }
-        const oauth = await this.refreshOAuthToken({ ...input, provider });
-        const expiry = { expires_in: oauth.expires_in, expires_at: oauth.expires_at };
-        let loginBuffer = '';
-        try {
-            const result = await requestLoginBuffer(
-                { openid: oauth.openid, accessToken: oauth.accesstoken, refreshToken: oauth.refreshtoken },
-                35_000,
-            );
-            loginBuffer = result.loginBuffer;
-            if (!loginBuffer) throw new Error('获取微信登录凭证失败：服务端未返回 loginBuffer');
-        } catch (error: any) {
-            const rolled: any = new Error(error?.message || '获取微信登录凭证失败');
-            rolled.rotated = {
-                openid: oauth.openid,
-                refreshtoken: oauth.refreshtoken,
-                accesstoken: oauth.accesstoken,
-                ...expiry,
-                refreshedAt: oauth.refreshedAt,
-            };
-            throw rolled;
-        }
-        return {
-            openid: oauth.openid,
-            refreshtoken: oauth.refreshtoken,
-            accesstoken: oauth.accesstoken,
-            loginBuffer,
-            ...expiry,
-            refreshedAt: oauth.refreshedAt,
-        };
-    }
-
-    async issueCode(session: WxLoginSession | Pick<WxLoginSession, 'loginBuffer'>, appId: string, accountId?: string): Promise<string> {
+    async issueCode(session: WxLoginSession | Pick<WxCredentialSnapshot, 'loginBuffer'>, appId: string): Promise<string> {
         if (!session.loginBuffer) throw new Error('WeChat login session has not been confirmed');
-        return getNativeWxLoginCode(session.loginBuffer, appId, accountId ? { accountId: String(accountId) } : {});
+        return getNativeWxLoginCode(session.loginBuffer, appId);
+    }
+
+    /**
+     * 按渠道刷新长凭据。服务端轮换成功后，即使随后换 loginBuffer 失败，
+     * 调用方也必须通过 onCredentialsRefreshed 或 rotatedCredential 保存新 token。
+     */
+    async refreshLoginBuffer(credential: WxCredentialSnapshot, options: WxCredentialRefreshOptions = {}): Promise<WxCredentialRefreshResult> {
+        const provider = (credential?.provider || 'appstore') as ChannelId;
+        const channel = getChannel(provider);
+        if (!channel.canRefresh) {
+            throw new Error(`${channel.label}渠道不支持自动连回，掉线后需要重新扫码`);
+        }
+        const base = fromSnapshot(credential, channel);
+        let checkpoint: WxCredentialCheckpoint | null = null;
+        let rotatedTokens = false;
+        const onRotated = async (next: ChannelCredential): Promise<void> => {
+            rotatedTokens = next.refreshToken !== base.refreshToken || next.accessToken !== base.accessToken;
+            checkpoint = { ...toSnapshot({ ...next, loginBuffer: base.loginBuffer }), rotated: rotatedTokens };
+            if (typeof options.onCredentialsRefreshed === 'function') {
+                await options.onCredentialsRefreshed(checkpoint);
+            }
+        };
+        let refreshed: ChannelCredential | null = null;
+        try {
+            const runner = channel.refresh;
+            if (!runner) throw new Error(`${channel.label}渠道不支持刷新凭据`);
+            refreshed = await runner.call(channel, base, {
+                jar: new CookieJar(),
+                state: '',
+                onRotated,
+            });
+        } catch (error: any) {
+            if (error instanceof ChannelExchangeError && error.code === 40030) {
+                throw new WxCredentialRefreshError(`${channel.label}授权已失效，需要重新扫码`, checkpoint || undefined);
+            }
+            throw new WxCredentialRefreshError(describeChannelError(channel, error), checkpoint || undefined);
+        }
+        if (typeof options.shouldContinue === 'function' && !options.shouldContinue()) {
+            throw new WxCredentialRefreshError('微信凭证刷新已取消', checkpoint || undefined);
+        }
+        if (!refreshed) throw new WxCredentialRefreshError('微信凭证刷新未返回结果', checkpoint || undefined);
+        return { ...toSnapshot(refreshed), rotated: rotatedTokens };
     }
 
     destroy(session: WxLoginSession): void {
@@ -372,14 +267,13 @@ export class WxLoginService {
         session.openid = undefined;
         session.nickname = undefined;
         session.loginBuffer = undefined;
-        session.refreshtoken = undefined;
-        session.accesstoken = undefined;
+        session.refreshToken = undefined;
+        session.accessToken = undefined;
         session.loginType = undefined;
-        session.expires_in = undefined;
-        session.expires_at = undefined;
-        session.hostAppId = undefined;
+        session.expiresAt = undefined;
+        session.expiresIn = undefined;
+        session.observedAt = undefined;
         session.providerData = undefined;
+        session.hostAppId = undefined;
     }
 }
-
-export { describeChannelError, resolveProvider };

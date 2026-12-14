@@ -1,7 +1,6 @@
 export {};
 const { findAccountByRef, normalizeAccountRef, resolveAccountId: resolveAccountIdByList } = require('../services/account-resolver');
 const { getSchedulerRegistrySnapshot } = require('../services/scheduler');
-const { getAccountRuntimeState, setAccountRuntimeState } = require('../services/account-runtime-state');
 
 interface DataProviderOptions {
     workers: Record<string, any>;
@@ -18,17 +17,16 @@ interface DataProviderOptions {
     broadcastConfigToWorkers: (accountId?: string) => void;
     buildConfigSnapshotForAccount: (accountId: string) => any;
     broadcastGameConfigReload?: () => void;
-    reloadAllGameConfigs?: () => Promise<{ reloadedWorkers: number; totalWorkers: number }>;
     startWorker: (account: any) => boolean;
     stopWorker: (accountId: string) => void;
     restartWorker: (account: any) => void;
-    /**
-     * 撤销账号「掉线后等待重登」的定时器，由 runtime-engine 注入
-     * （`wx-keepalive.cancelPendingRelogin`）。用注入而不是在这里 require，
-     * 是为了让 data-provider 不反向依赖保活模块——保活模块顶层会加载凭证服务，
-     * 测试里靠 Module._load 注入假实现，多一条静态依赖就会提前把真模块钉进缓存。
-     */
-    cancelPendingRelogin?: (accountId: string) => void;
+    onManualStart?: (accountId: string) => void;
+    onManualStop?: (accountId: string) => void;
+    onAccountDeleted?: (accountId: string) => void;
+    onWxCredentialBound?: (accountId: string, status: any) => void;
+    onWxReloginConfigChanged?: () => void;
+    getWxRecoveryStatus?: (accountId: string) => any;
+    prepareAccountForStart?: (accountId: string, options?: any) => Promise<any | null>;
 }
 
 function createDataProvider(options: DataProviderOptions) {
@@ -50,8 +48,35 @@ function createDataProvider(options: DataProviderOptions) {
         startWorker,
         stopWorker,
         restartWorker,
-        cancelPendingRelogin,
+        onManualStart,
+        onManualStop,
+        onAccountDeleted,
+        onWxCredentialBound,
+        onWxReloginConfigChanged,
+        getWxRecoveryStatus,
+        prepareAccountForStart,
     } = options;
+
+    // 启动/重启需要先异步换 Code；每次操作带序号，等待期间用户停止时迟到结果不得覆盖停止意图。
+    const startIntent = new Map<string, number>();
+
+    function nextIntent(accountId: string): number {
+        const key = String(accountId || '');
+        const next = (startIntent.get(key) || 0) + 1;
+        startIntent.set(key, next);
+        return next;
+    }
+
+    function isCurrentIntent(accountId: string, value: number): boolean {
+        return (startIntent.get(String(accountId || '')) || 0) === value;
+    }
+
+    async function prepareForStart(account: any, accountId: string, freshCode: boolean, failureMessage: string): Promise<any> {
+        if (typeof prepareAccountForStart !== 'function') return account;
+        const prepared = await prepareAccountForStart(accountId, { freshCode });
+        if (!prepared) throw new Error(failureMessage);
+        return prepared;
+    }
 
     function getStoredAccountsList(): any[] {
         const data = getAccounts();
@@ -67,26 +92,6 @@ function createDataProvider(options: DataProviderOptions) {
 
     function findAccountByAnyRef(accountRef: string): any {
         return findAccountByRef(getStoredAccountsList(), accountRef);
-    }
-
-    /** 正在执行「续期后启动」的账号，防止连点/并发请求重复续期滚动 token。 */
-    const pendingStarts = new Set<string>();
-
-    /**
-     * 撤掉账号「掉线后等待重登」的定时器。
-     *
-     * 用户手动「停止」/「启动」/「重启」都是明确的人工意图，必须让自动重登让位：
-     * 等待期内账号没有子进程，`stopWorker` 停不掉这条定时器，到点会把它重新拉起，
-     * 用户看到的就是「点了停止却自己启动了」。
-     */
-    function cancelPendingReloginSafe(accountId: string): void {
-        if (!accountId || typeof cancelPendingRelogin !== 'function') return;
-        try {
-            cancelPendingRelogin(accountId);
-        }
-        catch {
-            // 撤销失败不能影响停止 / 启动流程本身
-        }
     }
 
     return {
@@ -142,12 +147,7 @@ function createDataProvider(options: DataProviderOptions) {
             return { cleared: before - after, accountId };
         },
 
-        getFriendPool: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendPool', accountRef),
-        importFriendPool: (accountRef: string, text: string) => callWorkerApi(resolveAccountRefId(accountRef), 'importFriendPool', text),
-        applyFriendInvites: (accountRef: string, items?: any[], options?: any) => callWorkerApi(resolveAccountRefId(accountRef), 'applyFriendInvites', items || [], options || {}),
-
         getLands: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getLands', true),
-        getCareerProfile: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCareerProfile'),
         getIllustratedSnapshot: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getIllustratedSnapshot'),
         getCollectionsSnapshot: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCollectionsSnapshot'),
         operateCollections: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateCollections', action, input),
@@ -159,10 +159,38 @@ function createDataProvider(options: DataProviderOptions) {
         clearIllustratedNew: (accountRef: string, fruitIds: number[]) => callWorkerApi(resolveAccountRefId(accountRef), 'clearIllustratedNew', fruitIds),
         getSolarCalendar: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getSolarCalendar'),
         operateSolarCalendar: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateSolarCalendar', action, input),
-        getFriends: (accountRef: string, forceSync = false, withStatus = false) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriends', forceSync, true, withStatus),
-        getFriendsCache: (accountRef: string, withStatus = false) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendsCache', withStatus),
+        getFriends: (accountRef: string, forceSync = false) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriends', forceSync, true),
+        getFriendsCache: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendsCache'),
         clearFriendsCache: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'clearFriendsCache'),
         getInteractRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getInteractRecords'),
+        // 密友：读概览与写操作都走同一账号进程，避免主进程直接持有连接。
+        getCloseFriendOverview: (accountRef: string, force?: boolean) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getCloseFriendOverview', force === true)
+        ),
+        applyCloseFriend: (accountRef: string, gid: unknown, relationType?: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'applyCloseFriend', gid, relationType)
+        ),
+        acceptCloseFriend: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'acceptCloseFriend', gid)
+        ),
+        rejectCloseFriend: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'rejectCloseFriend', gid)
+        ),
+        dissolveCloseFriend: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'dissolveCloseFriend', gid)
+        ),
+        setCloseFriendRemark: (accountRef: string, gid: unknown, remark: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'setCloseFriendRemark', gid, remark)
+        ),
+        claimCloseFriendReward: (accountRef: string, gid: unknown, eventType: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimCloseFriendReward', gid, eventType)
+        ),
+        markCloseFriendInteractionsViewed: (accountRef: string, page: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'markCloseFriendInteractionsViewed', page)
+        ),
+        markCloseFriendApplicationsViewed: (accountRef: string, gids: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'markCloseFriendApplicationsViewed', gids)
+        ),
         getFriendLands: (accountRef: string, gid: number) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendLands', gid, true),
         getFriendInteractionItems: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'getFriendInteractionItems', true)
@@ -170,10 +198,8 @@ function createDataProvider(options: DataProviderOptions) {
         useFriendInteractionItemBatch: (accountRef: string, gid: unknown, itemId: unknown, landIds: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'useFriendInteractionItemBatch', gid, itemId, landIds, true)
         ),
-        // 好友农场放置失败（例如同类道具已达同时在场上限）要作为结构化结果回前端，
-        // 由前端说明「只有农场主本人能点燃/清理」，因此不向上抛原始错误。
         useFriendFarmInteractionItem: (accountRef: string, gid: unknown, itemId: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'useFriendFarmInteractionItem', gid, itemId, false)
+            callWorkerApi(resolveAccountRefId(accountRef), 'useFriendFarmInteractionItem', gid, itemId, true)
         ),
         getSelfInteractionItems: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'getSelfInteractionItems', true)
@@ -250,98 +276,21 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         lightConstellation: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'lightConstellation'),
         claimSolarTerm: (accountRef: string, termId: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimSolarTerm', termId),
+        answerSolarTerm: (accountRef: string, termId: unknown, optionIndex: unknown, expectedQuestion: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'answerSolarTerm', termId, optionIndex, expectedQuestion)
+        ),
         getCurrentQingMeiActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentQingMeiActivity'),
         claimQingMeiDailySeed: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimQingMeiDailySeed'),
         startQingMeiBrew: (accountRef: string, ingredients: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'startQingMeiBrew', ingredients),
         continueQingMeiBrew: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'continueQingMeiBrew'),
         settleQingMeiBrew: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'settleQingMeiBrew'),
-        getCurrentYishuHuanfuActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentYishuHuanfuActivity'),
-        queryYishuHuanfuCatalog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuCatalog'),
-        queryYishuHuanfuRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuRecords'),
-        claimYishuHuanfuCommission: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuCommission'),
-        claimYishuHuanfuSeeds: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuSeeds'),
-        queryYishuHuanfuShop: (accountRef: string, friendGid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuShop', friendGid)
-        ),
-        scanYishuHuanfuFriendShops: (accountRef: string, options: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'scanYishuHuanfuFriendShops', options)
-        ),
-        exchangeYishuHuanfuGoods: (accountRef: string, index: unknown, count: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'exchangeYishuHuanfuGoods', index, count)
+        claimQixiBridgeRewards: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimQixiBridgeRewards'),
+        giftQixiSachet: (accountRef: string, friendGid: unknown, messageTextId: unknown = 15) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'giftQixiSachet', friendGid, messageTextId)
         ),
         // 口令 / 礼包码兑换（单账号）。多账号批量在 admin 路由层串行调度。
         redeemGiftCode: (accountRef: string, code: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'redeemGiftCode', code)
-        ),
-        sellYishuHuanfuSweetPotato: (accountRef: string, friendGid: unknown, count: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'sellYishuHuanfuSweetPotato', friendGid, count)
-        ),
-        refreshYishuHuanfuQuote: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshYishuHuanfuQuote'),
-        shareYishuHuanfuShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'shareYishuHuanfuShop'),
-        claimQixiBridgeRewards: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimQixiBridgeRewards'),
-        forgetYishuHuanfuShareKey: (accountRef: string, gid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'forgetYishuHuanfuShareKey', gid)
-        ),
-        importYishuHuanfuShareKey: (accountRef: string, gid: unknown, text: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, text)
-        ),
-        // 川蜀纪行 · 宠物旅行（活动 2026122501）。路由方法名与 activity-center 导出一一对应。
-        getTravelActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelActivity'),
-        getTravelTrip: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelTrip'),
-        getTravelMemory: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMemory'),
-        getTravelInvites: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelInvites'),
-        getTravelMap: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMap'),
-        getTravelDiaries: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelDiaries'),
-        getTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelPass'),
-        claimTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelPass'),
-        placeTravelItem: (accountRef: string, input: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'placeTravelItem', input)
-        ),
-        sendTravelInvite: (accountRef: string, uid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'sendTravelInvite', uid)
-        ),
-        acceptTravelInvite: (accountRef: string, uid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'acceptTravelInvite', uid)
-        ),
-        claimTravelInitialItem: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelInitialItem'),
-        claimTravelLetter: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelLetter'),
-        /** 领取游历结算 / 游历日记奖励（TravelService.ClaimSettle，空请求） */
-        claimTravelSettle: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelSettle'),
-        /** 行囊食物购买：goods_id 来自 Goods.json，num 是购买份数 */
-        buyTravelFood: (accountRef: string, goodsId: unknown, count: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'buyTravelFood', goodsId, count)
-        ),
-        withdrawTravelDog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'withdrawTravelDog'),
-        deployTravelDog: (accountRef: string, dogId: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'deployTravelDog', dogId),
-        /** 明信片碎片解锁 / 好友持卡查询（CardBookService） */
-        unlockTravelCard: (accountRef: string, cardId: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'unlockTravelCard', cardId)
-        ),
-        getTravelCardHolders: (accountRef: string, cardId: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardHolders', cardId)
-        ),
-        /** 明信片社交（CardBookService）：收件箱与赠卡/求卡/收赠卡/同意/谢绝/标已读 */
-        getTravelCardInbox: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardInbox'),
-        giftTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'giftTravelCard', uid, cardId)
-        ),
-        requestTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'requestTravelCard', uid, cardId)
-        ),
-        claimTravelCardGift: (accountRef: string, message: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelCardGift', message)
-        ),
-        agreeTravelCardRequest: (accountRef: string, message: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'agreeTravelCardRequest', message)
-        ),
-        declineTravelCardRequest: (accountRef: string, message: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'declineTravelCardRequest', message)
-        ),
-        markTravelCardsRead: (accountRef: string, ids: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'markTravelCardsRead', ids)
-        ),
-        giftQixiSachet: (accountRef: string, friendGid: unknown, messageTextId: unknown = 15) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'giftQixiSachet', friendGid, messageTextId)
         ),
         exchangeWeatherCollectorBottle: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'exchangeWeatherCollectorBottle')
@@ -367,17 +316,94 @@ function createDataProvider(options: DataProviderOptions) {
         advanceWeatherResearch: (accountRef: string, nodeId: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'advanceWeatherResearch', nodeId)
         ),
+        getMugeActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getMugeActivity'),
+        operateMugeActivity: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateMugeActivity', action, input),
         getMilkTeaActivity: (accountRef: string, page: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'getMilkTeaActivity', page, input),
         operateMilkTeaActivity: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateMilkTeaActivity', action, input),
-        getMilkTeaLegacy: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getMilkTeaLegacy'),
-        operateMilkTeaLegacy: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateMilkTeaLegacy', action, input),
-        milkTeaRecordsLegacy: (accountRef: string, kind: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'milkTeaRecordsLegacy', kind, input),
         getShareRewardActivity: (accountRef: string, activityId: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getShareRewardActivity', activityId),
         operateShareRewardActivity: (accountRef: string, activityId: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateShareRewardActivity', activityId, action, input),
         getAutumnActivity: (accountRef: string, key: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getAutumnActivity', key),
-        getMugeActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getMugeActivity'),
-        operateMugeActivity: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateMugeActivity', action, input),
         operateAutumnActivity: (accountRef: string, key: string, action: string, input: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'operateAutumnActivity', key, action, input),
+        getCurrentYishuHuanfuActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentYishuHuanfuActivity'),
+        queryYishuHuanfuCatalog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuCatalog'),
+        queryYishuHuanfuRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuRecords'),
+        claimYishuHuanfuCommission: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuCommission'),
+        claimYishuHuanfuSeeds: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuSeeds'),
+        queryYishuHuanfuShop: (accountRef: string, friendGid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuShop', friendGid)
+        ),
+        scanYishuHuanfuFriendShops: (accountRef: string, options: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'scanYishuHuanfuFriendShops', options)
+        ),
+        exchangeYishuHuanfuGoods: (accountRef: string, index: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'exchangeYishuHuanfuGoods', index, count)
+        ),
+        sellYishuHuanfuSweetPotato: (accountRef: string, friendGid: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'sellYishuHuanfuSweetPotato', friendGid, count)
+        ),
+        refreshYishuHuanfuQuote: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshYishuHuanfuQuote'),
+        shareYishuHuanfuShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'shareYishuHuanfuShop'),
+        forgetYishuHuanfuShareKey: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'forgetYishuHuanfuShareKey', gid)
+        ),
+        importYishuHuanfuShareKey: (accountRef: string, gid: unknown, text: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, text)
+        ),
+        // 川蜀纪行 · 宠物旅行
+        getTravelActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelActivity'),
+        /** 分区刷新：只发当前 tab 需要的只读请求 */
+        getTravelTrip: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelTrip'),
+        getTravelMemory: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMemory'),
+        getTravelInvites: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelInvites'),
+        getTravelMap: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMap'),
+        getTravelDiaries: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelDiaries'),
+        getTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelPass'),
+        getTravelCardHolders: (accountRef: string, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardHolders', cardId)
+        ),
+        /** 明信片社交（CardBookService）：收件箱与赠卡/求卡/收赠卡/同意/谢绝/标已读 */
+        getTravelCardInbox: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardInbox'),
+        giftTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'giftTravelCard', uid, cardId)
+        ),
+        requestTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'requestTravelCard', uid, cardId)
+        ),
+        claimTravelCardGift: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelCardGift', message)
+        ),
+        agreeTravelCardRequest: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'agreeTravelCardRequest', message)
+        ),
+        declineTravelCardRequest: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'declineTravelCardRequest', message)
+        ),
+        markTravelCardsRead: (accountRef: string, ids: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'markTravelCardsRead', ids)
+        ),
+        claimTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelPass'),
+        placeTravelItem: (accountRef: string, input: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'placeTravelItem', input)
+        ),
+        sendTravelInvite: (accountRef: string, uid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'sendTravelInvite', uid)
+        ),
+        acceptTravelInvite: (accountRef: string, uid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'acceptTravelInvite', uid)
+        ),
+        claimTravelInitialItem: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelInitialItem'),
+        claimTravelLetter: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelLetter'),
+        claimTravelSettle: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelSettle'),
+        buyTravelFood: (accountRef: string, goodsId: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'buyTravelFood', goodsId, count)
+        ),
+        unlockTravelCard: (accountRef: string, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'unlockTravelCard', cardId)
+        ),
+        withdrawTravelDog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'withdrawTravelDog'),
+        deployTravelDog: (accountRef: string, dogId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'deployTravelDog', dogId)
+        ),
         getPropsShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getPropsShop'),
         purchaseProps: (accountRef: string, goodsId: unknown, count: unknown, expectedOffer: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseProps', goodsId, count, expectedOffer)
@@ -393,42 +419,7 @@ function createDataProvider(options: DataProviderOptions) {
         purchaseRareShop: (accountRef: string, index: unknown, count: unknown, expected?: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseRareShop', index, count, expected)
         ),
-        getCloseFriendOverview: (accountRef: string, force?: boolean) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'getCloseFriendOverview', force === true)
-        ),
-        applyCloseFriend: (accountRef: string, gid: unknown, relationType?: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'applyCloseFriend', gid, relationType)
-        ),
-        acceptCloseFriend: (accountRef: string, gid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'acceptCloseFriend', gid)
-        ),
-        rejectCloseFriend: (accountRef: string, gid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'rejectCloseFriend', gid)
-        ),
-        dissolveCloseFriend: (accountRef: string, gid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'dissolveCloseFriend', gid)
-        ),
-        setCloseFriendRemark: (accountRef: string, gid: unknown, remark: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'setCloseFriendRemark', gid, remark)
-        ),
-        // claimedLevel 必须一路透传到 service：上游在 provider 层把第 4 个参数丢了，
-        // 结果 service 只能按 targetLevel - 1 猜「已领等级」，跨级补领（已领 1 级、要领 3 级）会算错。
-        claimCloseFriendReward: (accountRef: string, gid: unknown, targetLevel: unknown, claimedLevel: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'claimCloseFriendReward', gid, targetLevel, claimedLevel)
-        ),
-        markCloseFriendInteractionsViewed: (accountRef: string, page: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'markCloseFriendInteractionsViewed', page)
-        ),
-        markCloseFriendApplicationsViewed: (accountRef: string, gids: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'markCloseFriendApplicationsViewed', gids)
-        ),
         getMysteryShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getMysteryShop'),
-        getMysteryShopHistory: (accountRef: string) => (
-            require('../services/mystery-shop-history').getMysteryShopHistory(resolveAccountRefId(accountRef))
-        ),
-        getPanelNotifications: (accountRef: string) => (
-            require('../services/panel-notification').getPanelNotifications(resolveAccountRefId(accountRef))
-        ),
         purchaseMysteryOffer: (accountRef: string, npcId: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseMysteryOffer', npcId)
         ),
@@ -452,15 +443,6 @@ function createDataProvider(options: DataProviderOptions) {
         fertilizeOwnLand: (accountRef: string, landId: unknown, fertilizerType: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'fertilizeOwnLand', landId, fertilizerType)
         ),
-        removePlant: (accountRef: string, landId: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'removePlant', landId)
-        ),
-        previewRipenAll: (accountRef: string) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'previewRipenAll')
-        ),
-        ripenAllStep: (accountRef: string, token: unknown, cursor: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'ripenAllStep', token, cursor)
-        ),
         fertilizeAllOwnLands: (accountRef: string, fertilizerType: unknown, landIds?: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'fertilizeAllOwnLands', fertilizerType, landIds)
         ),
@@ -468,11 +450,6 @@ function createDataProvider(options: DataProviderOptions) {
         doAnalytics: (accountRef: string, sortBy: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getAnalytics', sortBy),
         buyFertilizer: (accountRef: string, type: string, count: number) => callWorkerApi(resolveAccountRefId(accountRef), 'buyFertilizer', type, count, true),
         checkAndBuyFertilizer: (accountRef: string, options: any) => callWorkerApi(resolveAccountRefId(accountRef), 'checkAndBuyFertilizer', options, true),
-        // 掉线重登配置变更后重新读取一次生效策略（配置本身存在系统设置里）。
-        applyAccountKeepAliveConfig: () => {
-            const { applyWxKeepAliveConfig } = require('../services/wx-keepalive');
-            applyWxKeepAliveConfig();
-        },
         saveSettings: async (accountRef: string, payload: any) => {
             const accountId = resolveAccountRefId(accountRef);
             if (!accountId) {
@@ -488,14 +465,16 @@ function createDataProvider(options: DataProviderOptions) {
 
             copyIfPresent('plantingStrategy');
             if (!Object.hasOwn(snapshot, 'plantingStrategy')) copyIfPresent('strategy', 'plantingStrategy');
+            copyIfPresent('prioritize2x2Crops');
+            copyIfPresent('prioritizeGrowthTasks');
             copyIfPresent('preferredSeedId');
             if (!Object.hasOwn(snapshot, 'preferredSeedId')) copyIfPresent('seedId', 'preferredSeedId');
-            copyIfPresent('capitalMode');
             for (const key of [
                 'automation',
                 'intervals',
                 'friendQuietHours',
                 'stealDelaySeconds',
+                'stealMatureDelayMinutes',
                 'plantOrderRandom',
                 'plantDelaySeconds',
                 'fertilizerBuyOrganicCount',
@@ -504,13 +483,13 @@ function createDataProvider(options: DataProviderOptions) {
                 'fertilizerBuyNormalThresholdHours',
                 'fertilizerBuyCheckIntervalMinutes',
                 'emailClaimHour',
+                'bagSeedPriority',
+                'bagSeedKnownIds',
                 'goldenBugKeepCount',
                 'goldenBugRoundLimit',
-                'bagSeedPriority',
                 'bagSeedMultiLandReservationEnabled',
                 'bagSeedLandTypes',
                 'bagSeedFallbackStrategy',
-                'prioritize2x2Crops',
                 'autoAcceptFriendMinLevel',
                 'autoAcceptRequireOwnLevel',
                 'autoAcceptHarvestStealEnabled',
@@ -590,25 +569,6 @@ function createDataProvider(options: DataProviderOptions) {
             if (typeof broadcastGameConfigReloadOpt === 'function') broadcastGameConfigReloadOpt();
         },
 
-        /**
-         * 官方资源热同步写完覆盖层后调用：主进程先重载自己的配置，
-         * 再把 reload_config 广播给所有 Worker，返回重载到的 Worker 数。
-         */
-        reloadAllGameConfigs: async () => {
-            const { loadConfigs } = require('../config/gameConfig');
-            loadConfigs();
-            // 藏品相关的表由 collections 模块单独缓存，不跟着 loadConfigs 走，得单独刷一次。
-            try {
-                const { reloadCollectionsConfigs } = require('../services/collections');
-                reloadCollectionsConfigs();
-            } catch {
-                // 藏品模块不可用（例如裁剪部署）时不影响主配置重载
-            }
-            const totalWorkers = Object.keys(workers).length;
-            if (typeof broadcastGameConfigReloadOpt === 'function') broadcastGameConfigReloadOpt();
-            return { reloadedWorkers: totalWorkers, totalWorkers };
-        },
-
         setRuntimeAccountName: (accountRef: string, accountName: string) => {
             const accountId = resolveAccountRefId(accountRef);
             if (!accountId) return;
@@ -623,18 +583,6 @@ function createDataProvider(options: DataProviderOptions) {
             data.accounts.forEach((a: any) => {
                 const worker = workers[a.id];
                 a.running = !!worker;
-                // 账号维度的真实状态：登录中 / 等待重登（带倒计时）/ 运行中 / 已掉线 /
-                // 停止中 / 已停止。账本里没有记录时（本次进程还没碰过这个账号）按
-                // 有无子进程回落到「运行中 / 已停止」，与旧版字段语义保持一致。
-                const runtime = getAccountRuntimeState(a.id);
-                if (runtime) {
-                    a.runtimeState = runtime.state;
-                    a.reloginAt = runtime.state === 'relogin_waiting' ? runtime.reloginAt : 0;
-                }
-                else {
-                    a.runtimeState = a.running ? 'running' : 'stopped';
-                    a.reloginAt = 0;
-                }
                 if (worker && worker.status && worker.status.status && worker.status.status.name) {
                     a.nick = worker.status.status.name;
                 }
@@ -645,123 +593,83 @@ function createDataProvider(options: DataProviderOptions) {
             return data;
         },
 
-        /**
-         * 启动账号。
-         *
-         * 返回值是**三态**而不是布尔：`false` 同时被「账号不存在」和「凭证已失效、已跳过启动」
-         * 两种情况用过，路由层只能统一回 404 Account not found —— 用户看到的是「账号找不到」，
-         * 而真实原因是「微信授权过期，要重新扫码」，等于把可操作的信息藏了。
-         */
-        startAccount: async (accountRef: string): Promise<{ ok: boolean; error?: 'ACCOUNT_NOT_FOUND' | 'WX_RESCAN_REQUIRED'; message?: string; accountName?: string }> => {
+        startAccount: async (accountRef: string, startOptions: any = {}) => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
-            if (!acc) return { ok: false, error: 'ACCOUNT_NOT_FOUND' };
-            const id = String(acc.id || accountId || '');
-
-            // 已在运行的账号无需续期，保持原行为。
-            if (workers[id]) return { ok: true };
-
-            // 用户点了「启动」：自动重登的等待应当立即作废，改走这次人工启动。
-            cancelPendingReloginSafe(id);
-
-            // 游戏 Code 是一次性的，账号停止后旧 Code 大概率已失效，
-            // 直接启动会被服务端拒绝而要求重新扫码。
-            const platform = String(acc.platform || '');
-            const loginBuffer = String(acc.loginBuffer || '').trim();
-            const refreshToken = String(acc.refreshtoken || '').trim();
-            // 微信：只要有长效凭证就先换新鲜 Code。旧实现只认 refreshtoken，
-            // 导致「扫码时未回传 refreshtoken、仅有 loginBuffer」的账号被跳过换码，
-            // 重启后拿旧 Code 直连失败，只能重新扫码 —— 这正是部分账号的表现。
-            const canRefreshWxCode = platform === 'wx' && !!(loginBuffer || refreshToken);
-            // QQ：没有滚动凭证，尽力尝试免扫码重签（需 NapCat 提供对应能力），
-            // 不支持时静默回退已保存的 Code，并留下可诊断的账号日志。
-            const canRefreshQqCode = platform === 'qq';
-
-            if (canRefreshWxCode || canRefreshQqCode) {
-                if (pendingStarts.has(id)) return { ok: true };
-                pendingStarts.add(id);
-                try {
-                    if (canRefreshWxCode) {
-                        const { ensureFreshGameCode } = require('../services/wx-credential');
-                        const result = await ensureFreshGameCode(id);
-                        if (result.ok) {
-                            const latest = findAccountByAnyRef(id);
-                            addAccountLog('auto_code_refresh', `账号 ${result.accountName} 启动前已自动续期 Code`, id, result.accountName, { reason: 'manual_start' });
-                            startWorker(latest || acc);
-                            return { ok: true, accountName: result.accountName };
-                        }
-                        // 凭证已被服务端吊销（-109 / ticket 被拒之类）：旧 Code 必然也失效，
-                        // 拿它建连只会被网关回 400，日志里却看起来「启动过又掉线」，很难查。
-                        // 这种情况不再硬连，直接把账号标成掉线并说明要重新扫码，
-                        // 剩下的交给保活（它在自动登录之前就已装好，会按退避策略重试换码）。
-                        if (result.needsRescan) {
-                            addAccountLog(
-                                'auto_code_refresh_failed',
-                                `账号 ${result.accountName} 的微信凭证已失效（${result.error || '需要重新授权'}），已跳过本次启动，需要重新扫码登录`,
-                                id,
-                                result.accountName,
-                                { reason: 'manual_start', needsRescan: true },
-                            );
-                            setAccountRuntimeState(id, 'offline');
-                            return {
-                                ok: false,
-                                error: 'WX_RESCAN_REQUIRED',
-                                message: String(result.error || '微信授权已失效，需要重新扫码登录'),
-                                accountName: String(result.accountName || acc.name || ''),
-                            };
-                        }
-                        addAccountLog('auto_code_refresh_failed', `账号 ${result.accountName} 启动前续期 Code 失败: ${result.error}，尝试用现有 Code 启动`, id, result.accountName, { reason: 'manual_start' });
-                    } else {
-                        const { tryRefreshQqGameCode } = require('../services/qq-credential');
-                        const result = await tryRefreshQqGameCode(id);
-                        if (result.ok) {
-                            const latest = findAccountByAnyRef(id);
-                            const accountName = String((latest && latest.name) || acc.name || '');
-                            addAccountLog('auto_code_refresh', `账号 ${accountName} 启动前已自动重签 QQ Code`, id, accountName, { reason: 'manual_start' });
-                            startWorker(latest || acc);
-                            return { ok: true, accountName };
-                        }
-                        addAccountLog('auto_code_refresh_failed', `账号 ${acc.name} 未能自动重签 QQ Code（${result.error || '未知原因'}），将用已保存的 Code 启动；若提示 Code 失效请重新扫码或填写新 Code`, id, String(acc.name || ''), { reason: 'manual_start' });
-                    }
-                } catch (error: any) {
-                    addAccountLog('auto_code_refresh_failed', `账号 ${acc.name} 启动前续期 Code 异常: ${error?.message || error}，尝试用现有 Code 启动`, id, String(acc.name || ''), { reason: 'manual_start' });
-                } finally {
-                    pendingStarts.delete(id);
-                }
+            if (!acc) return false;
+            const targetId = accountId || String(acc.id || '');
+            const intent = nextIntent(targetId);
+            // 先完成启动前准备再落盘状态：准备失败时账号不应被误标记为自动启动，
+            // 也不应提前取消已经排好的自动连回。
+            const prepared = await prepareForStart(
+                acc,
+                targetId,
+                startOptions.freshCode === true,
+                '微信账号启动前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent) || workers[targetId]) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            // 只有 Worker 真正拉起后才落盘自动启动标记；startWorker 抛错或返回 false 时
+            // 账号保持未启用，避免下次服务重启按错误状态自动恢复。
+            const started = startWorker(prepared);
+            if (started !== false && typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
             }
-
-            startWorker(acc);
-            return { ok: true, accountName: String(acc.name || '') };
+            return true;
         },
 
         stopAccount: (accountRef: string) => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
             if (!acc) return false;
-            if (accountId) {
-                // 用户主动停止 = 明确不想再自动拉起。等待重登阶段账号本身没有子进程，
-                // 只靠 stopWorker 停不掉那条定时器，到点会把它重新启动。
-                cancelPendingReloginSafe(accountId);
-                const hadWorker = !!workers[accountId];
-                stopWorker(accountId);
-                if (!hadWorker) {
-                    // 本来就没在跑：不会有进程退出事件来收尾，直接把状态落成「已停止」。
-                    setAccountRuntimeState(accountId, 'stopped');
-                }
+            const targetId = accountId || String(acc.id || '');
+            nextIntent(targetId);
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: false });
+            }
+            if (typeof onManualStop === 'function') onManualStop(targetId);
+            if (targetId) stopWorker(targetId);
+            return true;
+        },
+
+        restartAccount: async (accountRef: string, restartOptions: any = {}) => {
+            const accountId = resolveAccountRefId(accountRef);
+            const acc = findAccountByAnyRef(accountId || accountRef);
+            if (!acc) return false;
+            const targetId = accountId || String(acc.id || '');
+            const intent = nextIntent(targetId);
+            // 与手动启动一致：重启微信账号同样要用长凭据换全新 Code，绝不重放旧 Code。
+            const prepared = await prepareForStart(
+                acc,
+                targetId,
+                restartOptions.freshCode === true,
+                '微信账号重启前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent)) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            // restartWorker 是同步触发，不会抛出；仅在调用后持久化，与 startAccount 保持一致。
+            restartWorker(prepared);
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
             }
             return true;
         },
 
-        restartAccount: (accountRef: string) => {
-            const accountId = resolveAccountRefId(accountRef);
-            const acc = findAccountByAnyRef(accountId || accountRef);
-            if (!acc) return false;
-            // 手动重启要走确定的路径，别让一条还没到点的自动重登定时器在背后
-            // 再来一次「换码 + 重启」，把刚起来的连接又打断。
-            cancelPendingReloginSafe(accountId);
-            restartWorker(acc);
-            return true;
+        onWxCredentialBound: (accountId: string, status: any) => {
+            if (typeof onWxCredentialBound === 'function') onWxCredentialBound(accountId, status);
         },
+
+        onWxAccountDeleted: (accountId: string) => {
+            if (typeof onAccountDeleted === 'function') onAccountDeleted(accountId);
+        },
+
+        onWxReloginConfigChanged: () => {
+            if (typeof onWxReloginConfigChanged === 'function') onWxReloginConfigChanged();
+        },
+
+        getWxRecoveryStatus: (accountId: string) => (
+            typeof getWxRecoveryStatus === 'function' ? getWxRecoveryStatus(accountId) : null
+        ),
 
         isAccountRunning: (accountRef: string) => {
             const accountId = resolveAccountRefId(accountRef);

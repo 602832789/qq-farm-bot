@@ -1,4 +1,3 @@
-require('./helpers/isolate-data');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -133,4 +132,45 @@ test('配置：巡田不清理互动道具的开关在自动化白名单内，�
     // 默认 false = 跟随一键务农清理（点燃烟花还能拿经验）；打开后自动模式才跳过。
     assert.equal(DEFAULT_ACCOUNT_CONFIG.automation.skip_auto_social_cleanup, false);
     assert.ok(ALLOWED_AUTOMATION_KEYS.has('skip_auto_social_cleanup'));
+});
+
+// ===== 接线静态契约 =====
+test('道具放置接线：路由 / worker / provider / 开关默认值全部到位', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '../..');
+    const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
+
+    const proto = read('core/src/proto/plantpb.proto');
+    assert.match(proto, /int64 expire_time = 4;/);
+
+    const routes = read('core/src/controllers/admin/farm-routes.ts');
+    assert.match(routes, /\/api\/farm\/interaction-items\/use-farm/);
+    assert.match(routes, /\/api\/farm\/interaction-items\/clean-farm/);
+
+    const workerApi = read('core/src/core/worker-api.ts');
+    assert.ok(workerApi.includes("'useSelfFarmPlacementItem'"));
+    assert.ok(workerApi.includes("'cleanOwnFarmPlacementItems'"));
+
+    const provider = read('core/src/runtime/data-provider.ts');
+    assert.ok(provider.includes('useSelfFarmPlacementItem:'));
+    assert.ok(provider.includes('cleanOwnFarmPlacementItems:'));
+
+    const service = read('core/src/services/friend-interaction-items.ts');
+    assert.match(service, /function isFarmPlacementItemMetadata/);
+    assert.match(service, /function isSelfFarmPlacementItemMetadata/);
+    assert.match(service, /async function performSelfFarmPlacementItem/);
+    assert.match(service, /async function cleanOwnFarmPlacementItems/);
+
+    const landAnalysis = read('core/src/services/farm/land-analysis.ts');
+    assert.match(landAnalysis, /function isOwnerCleanableFarmSocialItem/);
+
+    const rules = read('core/src/config/account-config-rules.ts');
+    assert.match(rules, /skip_auto_social_cleanup: false/);
+
+    const types = read('core/src/types/config.ts');
+    assert.match(types, /skip_auto_social_cleanup: boolean;/);
+
+    const scheduler = read('core/src/services/farm/scheduler.ts');
+    assert.match(scheduler, /skipAutoSocialCleanup/);
 });

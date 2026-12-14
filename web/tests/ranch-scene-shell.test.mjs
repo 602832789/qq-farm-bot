@@ -1,132 +1,250 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+// eslint-disable-next-line test/no-import-node-test -- This project uses the Node.js test runner.
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
+import { RANCH_VIEWS } from '../src/utils/ranch.ts'
 
-// 牧场沿用 liyang 版页面：概览 / 个人 / 好友 / 活动 / 商城 / 图鉴 / 分析 / 设置。
-// 侧栏仍保留本地那套「农场 | 牧场」分段开关，切场景时整套菜单随路由切换。
-// 特意不 import src/utils/*.ts：生产镜像是 Node 20，直接引 .ts 会失败。
+const here = dirname(fileURLToPath(import.meta.url))
+const read = rel => readFileSync(resolve(here, rel), 'utf8')
 
-const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8')
-const router = read('../src/router/index.ts')
-const ranchMenu = read('../src/router/ranch-menu.ts')
-const sidebar = read('../src/components/Sidebar.vue')
-const layout = read('../src/layouts/DefaultLayout.vue')
+const host = read('../src/components/ranch/RanchSceneHost.vue')
 const sceneStore = read('../src/stores/scene.ts')
-const store = read('../src/stores/ranch.ts')
-const page = read('../src/views/Ranch.vue')
-const overview = read('../src/views/RanchOverview.vue')
+const sceneSwitch = read('../src/components/ui/SceneSwitch.vue')
+const menu = read('../src/router/menu.ts')
+const layout = read('../src/layouts/DefaultLayout.vue')
+const sidebar = read('../src/components/Sidebar.vue')
+const personalPage = read('../src/views/Personal.vue')
+const shopPage = read('../src/views/Shop.vue')
+const illustratedPage = read('../src/views/Illustrated.vue')
+const friendsPage = read('../src/views/Friends.vue')
+const activityPage = read('../src/views/Activity.vue')
+/** 概览分区不走 RanchSceneHost：它直接读 store 拿基础快照，页面归属在 Dashboard 的概览卡片里。 */
+const overviewPanel = read('../src/components/ranch/RanchOverview.vue')
+const dashboardPage = read('../src/views/Dashboard.vue')
+const animalsPanel = read('../src/components/ranch/RanchAnimalsPanel.vue')
+const ranchShopPanel = read('../src/components/ranch/RanchShopPanel.vue')
+const ranchCansPanel = read('../src/components/ranch/RanchCansPanel.vue')
+const ranchMarketPanel = read('../src/components/ranch/RanchMarketPanel.vue')
+const shopToolbar = read('../src/components/shop/ShopTabToolbar.vue')
+const mugePanel = read('../src/components/activity/MugeActivityPanel.vue')
+const ranchActivitiesPanel = read('../src/components/ranch/RanchActivitiesPanel.vue')
+const ranchIllustratedPanel = read('../src/components/ranch/RanchIllustratedPanel.vue')
+const collectionsPanel = read('../src/components/illustrated/CollectionsPanel.vue')
+const collectionItemCard = read('../src/components/illustrated/CollectionItemCard.vue')
+const petPage = read('../src/views/Pet.vue')
 
-const SECTIONS = ['personal', 'illustrated', 'activity', 'friends', 'mall']
-const PANELS = [
-  'RanchAnimalsPanel',
-  'RanchFacilitiesPanel',
-  'RanchBagPanel',
-  'RanchTaskPanel',
-  'RanchBookPanel',
-  'RanchMallPanel',
-  'RanchFriendsPanel',
-  'RanchActivityPanel',
+const SCENE_PAGES = [
+  ['Personal.vue', personalPage],
+  ['Shop.vue', shopPage],
+  ['Illustrated.vue', illustratedPage],
+  ['Friends.vue', friendsPage],
+  ['Activity.vue', activityPage],
 ]
 
-test('路由注册了牧场的 8 个页面，分区页带 ranchSection', () => {
-  for (const [path, name] of [
-    ['ranch', 'ranch-dashboard'],
-    ['ranch/personal', 'ranch-personal'],
-    ['ranch/illustrated', 'ranch-illustrated'],
-    ['ranch/activity', 'ranch-activity'],
-    ['ranch/friends', 'ranch-friends'],
-    ['ranch/game-mall', 'ranch-game-mall'],
-    ['ranch/analytics', 'ranch-analytics'],
-    ['ranch/settings', 'ranch-settings'],
+/** Activity.vue 自己有一份农场活动轮询的可见性监听，不在这份清单里。 */
+const NO_VISIBILITY_PAGES = SCENE_PAGES.slice(0, 4)
+
+/** 从页面里把 `const NAME = ([...] as const)` 的分区清单取出来，避免测试和源码靠注释对齐。 */
+function viewsIn(name, source) {
+  const matched = source.match(new RegExp(`const ${name}[^=]*=\\s*\\(\\[([^\\]]*)\\] as const\\)`))
+  assert.ok(matched, `页面里找不到 ${name} 分区清单`)
+  return matched[1].split(',').map(item => item.trim().replace(/^'|'$/g, '')).filter(Boolean)
+}
+
+/** 单分区页面直接把分区名写在 <RanchSceneHost view="..."> 上，静态可查。 */
+function hostView(name, source) {
+  const matched = source.match(/<RanchSceneHost[^>]*?\sview="([^"]+)"/s)
+  assert.ok(matched, `${name} 没有静态声明牧场分区`)
+  return matched[1]
+}
+
+/** 概览分区不是页签，只能从它自己的取数调用里确认归属。 */
+function requestedView(name, source) {
+  const matched = source.match(/fetchView\([^,]+,\s*'([^']+)'/)
+  assert.ok(matched, `${name} 没有静态声明请求的牧场分区`)
+  return matched[1]
+}
+
+const placed = [
+  ...viewsIn('RANCH_TABS', personalPage),
+  ...viewsIn('RANCH_SHOP_VIEWS', shopPage),
+  requestedView('RanchOverview.vue', overviewPanel),
+  hostView('Illustrated.vue', illustratedPage),
+  hostView('Friends.vue', friendsPage),
+  hostView('Activity.vue', activityPage),
+]
+
+test('牧场每个分区都只有一个页面归属，既不重复也不遗漏', () => {
+  assert.deepEqual([...placed].sort(), [...RANCH_VIEWS].sort())
+  assert.equal(new Set(placed).size, placed.length)
+})
+
+test('牧场概览随主内容区滚动，卡片与背包保持整齐栅格', () => {
+  const careerPanel = read('../src/components/ranch/RanchCareerPanel.vue')
+  const feedMenu = read('../src/components/ranch/RanchFeedMenu.vue')
+  const bagPanel = read('../src/components/ranch/RanchBagPanel.vue')
+  assert.doesNotMatch(overviewPanel, /md:h-full/, '概览不能再把自己钉死在可视高度内')
+  assert.match(overviewPanel, /grid items-start gap-4 lg:grid-cols-\[minmax\(0,3fr\)_minmax\(280px,1fr\)\]/)
+  assert.match(careerPanel, /lg:grid-cols-2/, '生涯统计与产物排行应并排，避免大块留白')
+  assert.match(feedMenu, /lg:grid-cols-4/, '罐头喂养应压成紧凑的一两行')
+  assert.match(bagPanel, /sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4/, '背包卡片必须用等宽栅格对齐')
+})
+
+test('工具栏页签统一成分段控件，不再用固定宽度和截断外壳', () => {
+  // 换行、不收缩、不截断这三条现在由 tokens.css 的 .segmented / .segmented-item 保证，
+  // 页面只负责套用同一套类名，不再各自拼一份衬壳。
+  const tokens = read('../src/styles/tokens.css')
+  assert.match(tokens, /\.segmented \{[^}]*flex-wrap: wrap/, '分段控件壳必须允许换行')
+  assert.match(tokens, /\.segmented-item \{[^}]*flex: 0 0 auto/, '分段项必须自适应宽度')
+  assert.match(tokens, /\.segmented-item \{[^}]*white-space: nowrap/, '分段项不能截断文字')
+  for (const [name, source] of [
+    ['Illustrated.vue', illustratedPage],
+    ['ShopTabToolbar.vue', shopToolbar],
+    ['MugeActivityPanel.vue', mugePanel],
   ]) {
-    assert.match(router, new RegExp(`path: '${path.replace('/', '\\/')}'[\\s\\S]{0,80}name: '${name}'`), `缺少 ${path} 路由`)
+    assert.doesNotMatch(source, /h-9 inline-flex[^\n]*overflow-hidden/, `${name} 页签壳仍会截断`)
+    assert.doesNotMatch(source, /class="w-(24|28|32)"/, `${name} 仍有固定宽度按钮`)
+    assert.ok(
+      /class="segmented"/.test(source) || /<SegmentedTabs/.test(source),
+      `${name} 未使用统一分段控件`,
+    )
   }
-  for (const section of SECTIONS)
-    assert.match(router, new RegExp(`ranchSection: '${section}'`), `缺少 ${section} 的 ranchSection`)
-  // 旧地址仍能落到新页面
-  assert.match(router, /ranch\/warehouse', redirect: '\/ranch\/personal\?tab=bag'/)
 })
 
-test('牧场页按 route.meta.ranchSection 选分区，8 个面板都挂上了', () => {
-  assert.match(page, /route\.meta\.ranchSection/)
-  for (const panel of PANELS) {
-    assert.match(page, new RegExp(`${panel} = defineAsyncComponent`), `${panel} 没有异步引入`)
-    assert.match(page, new RegExp(`panel: ${panel}`), `${panel} 没有挂进分区`)
-    assert.ok(read(`../src/components/ranch/${panel}.vue`).length > 0, `${panel}.vue 不存在`)
+test('牧场三个商品卡统一为等高栅格和贴底动作区', () => {
+  for (const [name, source] of [
+    ['RanchShopPanel.vue', ranchShopPanel],
+    ['RanchCansPanel.vue', ranchCansPanel],
+    ['RanchMarketPanel.vue', ranchMarketPanel],
+  ]) {
+    assert.match(source, /grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4/, `${name} 栅格未统一`)
+    assert.match(source, /flex h-full flex-col border/, `${name} 卡片未等高`)
+    assert.match(source, /min-h-5 flex-wrap content-start/, `${name} 标签行未定高`)
+    assert.match(source, /mt-auto flex flex-wrap items-end gap-2 pt-3/, `${name} 动作区未贴底`)
   }
-  assert.match(page, /provideRanchActions/)
-  assert.match(page, /RanchQuoteModal/)
+  assert.match(ranchMarketPanel, /mt-auto self-start/, '未归架商品的按钮也要贴底')
 })
 
-test('概览页用牧场场景壳，分析页直连 analytics 视图，策略页仍保留自动化表单', () => {
-  assert.match(overview, /ranch-shared/)
-  assert.match(overview, /RanchGate/)
-  assert.match(overview, /RunLogCard/)
-  const analytics = read('../src/views/RanchAnalytics.vue')
-  assert.match(analytics, /view: 'analytics'/)
-  assert.match(analytics, /api\.get\('\/api\/ranch'/)
-  assert.match(read('../src/views/RanchStrategy.vue'), /AutomationSettingsForm/)
+test('农场仪表盘与牧场概览一样不钉死视口高度', () => {
+  assert.doesNotMatch(dashboardPage, /md:h-full/, '农场侧不能再把自己钉死在可视高度内')
+  assert.doesNotMatch(dashboardPage, /min-h-\[168px\]/, '指标卡不再用固定大高度撑空')
+  assert.match(dashboardPage, /grid items-start gap-5 lg:grid-cols-\[minmax\(0,3fr\)_minmax\(280px,1fr\)\]/)
+  assert.match(dashboardPage, /max-h-\[360px\] min-h-\[180px\]/, '日志区用固定可视高度而不是随视口拉伸')
+  assert.doesNotMatch(dashboardPage, /class="w-3[26]"/, '日志筛选不再用固定宽度')
 })
 
-test('牧场菜单与路由一一对应', () => {
-  const paths = [...ranchMenu.matchAll(/path:\s*'([^']+)'/g)].map(match => match[1])
-  assert.deepEqual(paths, [
-    '/ranch',
-    '/ranch/personal',
-    '/ranch/friends',
-    '/ranch/activity',
-    '/ranch/game-mall',
-    '/ranch/illustrated',
-    '/ranch/analytics',
-    '/ranch/settings',
-  ])
-  // 概览是 /ranch 本身，不能被其它子页抢走高亮。
-  assert.match(ranchMenu, /target === '\/ranch'/)
+test('牧场喂养控件与动物卡片按固定行高对齐', () => {
+  const feedMenu = read('../src/components/ranch/RanchFeedMenu.vue')
+  assert.match(feedMenu, /feed-control-grid/)
+  assert.equal((feedMenu.match(/feed-control-cell(?:--hint)? min-w-0/g) || []).length, 3, '三组选择框共用同一套行高')
+  assert.match(feedMenu, /grid-template-rows: 20px 38px;/)
+  assert.doesNotMatch(feedMenu, /grid items-end/, '提示行数不能再把整组控件顶偏')
+  assert.match(feedMenu, /<BaseSwitch v-model="produceAfterFeed" label="喂养后顺带催产"/, '开关保持默认尺寸，不套选择框外壳')
+  assert.doesNotMatch(feedMenu, /switch-control-shell/, '不能再用外壳把开关撑大')
+  assert.doesNotMatch(feedMenu, /\{\{ produceHint \}\}/, '开关下方不再留大块说明行')
+  assert.match(animalsPanel, /flex h-full flex-col border/)
+  assert.match(animalsPanel, /min-h-11 flex-wrap content-start/, '标签区必须预留两行，避免多一个标签就挤低按钮')
+  assert.match(animalsPanel, /mt-auto flex flex-wrap gap-1\.5 pt-2/, '动作按钮必须贴卡片底部对齐')
 })
 
-test('侧栏保留农场 / 牧场分段开关，导航随场景整套替换', () => {
-  assert.match(sidebar, /SCENE_OPTIONS/)
-  assert.match(sidebar, /key: 'farm', label: '农场'/)
-  assert.match(sidebar, /key: 'ranch', label: '牧场'/)
-  assert.match(sidebar, /sceneStore\.select\(option\)/)
-  assert.match(sidebar, /router\.push\(option === 'ranch' \? '\/ranch' : '\/'\)/)
-  assert.match(sidebar, /ranchMenu\.map/)
-  assert.match(layout, /matchRanchMenu\(route\.path\)/)
-  assert.match(layout, /path\.startsWith\('\/ranch'\) \? 'ranch' : 'farm'/)
+test('牧场活动与图鉴卡片统一为等宽栅格和贴底动作区', () => {
+  for (const [name, source] of [
+    ['RanchActivitiesPanel.vue', ranchActivitiesPanel],
+    ['RanchIllustratedPanel.vue', ranchIllustratedPanel],
+  ]) {
+    assert.doesNotMatch(source, /auto-fill,minmax/, `${name} 仍用不定宽栅格留白`)
+    assert.match(source, /grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4/, `${name} 栅格未统一`)
+    assert.match(source, /flex h-full min-w-0 flex-col/, `${name} 卡片未等高`)
+  }
+  assert.match(ranchActivitiesPanel, /mt-auto w-full pt-2/, '活动页按钮未贴底')
+  assert.equal((ranchIllustratedPanel.match(/mt-auto min-h-5 flex flex-wrap/g) || []).length, 2, '巨大与动物图鉴都要预留标签行')
+  assert.doesNotMatch(ranchIllustratedPanel, /h-9 inline-flex[^\n]*overflow-hidden/, '图鉴页签仍会截断')
+  assert.match(ranchIllustratedPanel, /class="segmented"/)
 })
 
-test('品牌区不再有独立关闭叉，抽屉仍可经遮罩 / ESC / 导航项关闭', () => {
-  assert.doesNotMatch(sidebar, /farm-brand-close|i-carbon-close/)
-  assert.match(layout, /class="farm-drawer-overlay"/)
-  assert.match(sidebar, /@keydown\.esc="appStore\.closeSidebar"/)
-  assert.match(sidebar, /farm-nav-item[\s\S]{0,200}@click="appStore\.closeSidebar"/)
+test('藏品栅格与宠物页不再钉死视口高度', () => {
+  assert.doesNotMatch(collectionsPanel, /h-9 inline-flex[^\n]*overflow-hidden/)
+  // 筛选工具栏随统一头部移到图鉴页，两本书共用同一个分段控件组件
+  assert.match(illustratedPage, /<SegmentedTabs/, '藏品筛选页签未复用统一分段控件')
+  assert.match(collectionsPanel, /grid mt-3 grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6/, '藏品栅格必须与图鉴页列数一致')
+  assert.match(illustratedPage, /grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6/, '图鉴页栅格必须与藏品册列数一致')
+  assert.match(collectionItemCard, /h-full min-h-\[228px\]/, '藏品卡片未撑满栅格')
+  assert.doesNotMatch(petPage, /lg:h-full|lg:flex-1|lg:overflow-hidden/, '宠物页仍把自己钉死在视口高度')
+  assert.match(petPage, /max-h-\[420px\]/, '宠物与狗粮列表应有固定可视高度')
+  assert.match(petPage, /max-h-\[520px\]/, '守护记录应有固定可视高度')
+  assert.match(petPage, /mt-auto h-8 w-full/, '宠物卡片按钮未贴底')
 })
 
-test('场景英文副标题不换行，农场与牧场品牌区高度一致', () => {
-  assert.match(sidebar, /\.farm-brand-caption\s*\{[\s\S]*?white-space:\s*nowrap/)
-  assert.match(sceneStore, /QQ FARM ASSISTANT/)
-  assert.match(sceneStore, /QQ RANCH ASSISTANT/)
-})
-
-test('场景偏好按账号保存，且不发请求', () => {
-  assert.match(sceneStore, /useStorage<Record<string, GameScene>>\(SCENE_KEY, \{\}\)/)
-  assert.match(sceneStore, /function select\(value: GameScene\)/)
+test('场景是全局状态，菜单和页面一起切', () => {
+  assert.match(sceneStore, /defineStore\('scene'/)
+  assert.match(sceneStore, /ref<GameScene>\(localStorage\.getItem\(SCENE_KEY\) === 'ranch' \? 'ranch' : 'farm'\)/)
   assert.match(sceneStore, /function setScene\(value: GameScene\)/)
-  assert.doesNotMatch(sceneStore, /api\.|\$fetch|axios/)
+  assert.doesNotMatch(sceneStore, /api\.|\$fetch|axios/, '场景只是浏览偏好，不该发请求')
+
+  // 场景开关读全局 store，页面不再各带一份 v-model 段控件。
+  assert.match(sceneSwitch, /useSceneStore\(\)/)
+  assert.match(sceneSwitch, /sceneStore\.setScene\(target\.value\)/)
+  assert.doesNotMatch(sceneSwitch, /modelValue/)
+  assert.doesNotMatch(sceneSwitch, /api\.|\$fetch|axios/)
+
+  // 主入口是侧栏顶部那两个按钮；顶栏只在抽屉收起（移动端）留一个紧凑兜底开关。
+  assert.match(sidebar, /<SidebarSceneSwitch \/>/)
+  assert.match(layout, /<SceneSwitch class="lg:hidden" \/>/)
+
+  // 换场景时整站换皮：品牌在侧栏，顶栏跟着菜单换成当前页标题。
+  assert.match(layout, /menuRoutes\.find/, '顶栏标题应来自菜单定义')
+  assert.match(sidebar, /SCENE_BRAND/)
+
+  for (const [name, source] of SCENE_PAGES) {
+    assert.doesNotMatch(source, /SceneSwitch/, `${name} 不该再自带一个场景切换段`)
+    assert.doesNotMatch(source, /ref<'farm' \| 'ranch'>/, `${name} 不该自己存场景`)
+    assert.match(source, /useSceneStore\(\)/, `${name} 没有读全局场景`)
+  }
 })
 
-test('牧场 store 走统一 api 与请求守卫，切号作废在途请求', () => {
-  assert.match(store, /defineStore\('ranch'/)
-  assert.match(store, /api\.get|api\.post/)
-  assert.doesNotMatch(store, /\$fetch|axios|new WebSocket/)
-  assert.match(store, /createRequestGuard\(\)/)
-  assert.match(store, /guard\.isStale\(ticket\)/)
-  assert.match(store, /guard\.invalidate\(\)/)
-  assert.match(store, /\/api\/ranch\/\$\{action\}\/quote/)
+test('牧场不再单列菜单入口，只有农场有的页面在牧场场景里隐藏', () => {
+  assert.doesNotMatch(menu, /views\/Ranch\.vue/, '牧场内容应分散到各场景页，不该再有独立入口')
+  assert.doesNotMatch(menu, /name: 'ranch'/)
+  // 宠物和分析只有农场一套，切到牧场后菜单里留着它们只会显示对不上的农场数据。
+  assert.match(menu, /label: '宠物',[\s\S]{0,120}scenes: \['farm'\]/)
+  assert.match(menu, /label: '分析',[\s\S]{0,120}scenes: \['farm'\]/)
+  assert.match(sidebar, /!item\.scenes \|\| item\.scenes\.includes\(scene\.value\)/)
+  // 停在农场专属页时切场景要跟着菜单走，否则用户看到的是与场景对不上的页面。
+  assert.match(layout, /availablePaths[\s\S]{0,220}router\.replace\('\/personal'\)/)
 })
 
-test('图鉴面板会清理新收集标记，后端提供对应接口', () => {
-  // 上游统一成牧场命名空间：/api/ranch/illustrated/clear-new（普通 + 巨大图鉴共用）。
-  assert.match(read('../src/components/ranch/RanchBookPanel.vue'), /\/api\/ranch\/illustrated\/clear-new/)
-  assert.match(read('../../core/src/controllers/admin/commerce-routes.ts'), /'\/api\/ranch\/illustrated\/clear-new'/)
+test('牧场协议只收在场景壳里，页面不各自复制门控与两阶段提交', () => {
+  for (const [name, source] of SCENE_PAGES) {
+    assert.match(source, /<RanchSceneHost\b/, `${name} 没有牧场场景分支`)
+    assert.doesNotMatch(source, /RanchQuoteDialog/, `${name} 不该自己挂报价弹窗`)
+    assert.doesNotMatch(source, /useRanchStore|acknowledge\(/, `${name} 不该自己管牧场读取与待核对账本`)
+  }
+  // 活动页的可见性监听只服务于农场活动轮询，牧场侧的可见性刷新必须留在场景壳里。
+  for (const [name, source] of NO_VISIBILITY_PAGES)
+    assert.doesNotMatch(source, /visibilitychange/, `${name} 不该自己管牧场读取`)
+  assert.match(host, /import RanchQuoteDialog from/)
+  assert.match(host, /document\.addEventListener\('visibilitychange'/)
+  assert.match(host, /ranchStore\.acknowledge\(/)
+})
+
+test('场景壳按页面要求的分区读取，参数变化才强制重新进场景', () => {
+  // 挂载时沿用上一页残留的 activeView 会读到错误分区。
+  assert.match(host, /onMounted\(\(\) => \{[\s\S]{0,160}?refresh\(props\.view\)/)
+  assert.match(host, /paramsKey = computed\(\(\) => JSON\.stringify\(props\.params \?\? \{\}\)\)/)
+  assert.match(host, /if \(previous\[1\] === key\)\s*switchView\(view, params\)/)
+  assert.match(host, /else\s*refresh\(view, params\)/)
+})
+
+test('停在牧场场景时不重复拉取没有消费方的农场快照', () => {
+  for (const [name, source] of [
+    ['Illustrated.vue', illustratedPage],
+    ['Friends.vue', friendsPage],
+    ['Shop.vue', shopPage],
+    ['Activity.vue', activityPage],
+  ]) {
+    assert.match(source, /scene\.value === 'ranch'\)\n\s*return/, `${name} 没有按全局场景跳过农场读取`)
+    assert.match(source, /watch\(scene,/, `${name} 切回农场场景后没有重新读取`)
+  }
 })

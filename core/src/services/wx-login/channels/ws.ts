@@ -1,12 +1,12 @@
+export {};
+
 import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 
-export {};
-
 /**
- * 极简 WebSocket 客户端：只为「发起一帧并等到应答」服务（应用宝 guid 注册）。
- * 不做多帧分片、关闭握手与消息队列，读完目标帧或超时立即断开。
+ * 极简 WebSocket 客户端：只为「发起一帧并等到应答」服务（扫码会话激活）。
+ * 不做多帧分片、关闭握手与消息队列，读到目标帧或超时立即断开。
  */
 
 export interface WsUrl {
@@ -44,8 +44,8 @@ export function encodeClientFrame(opcode: number, payload: Buffer): Buffer {
     const header: number[] = [0x80 | opcode];
     if (payload.length < 126) {
         header.push(0x80 | payload.length);
-    } else if (payload.length <= 0xFFFF) {
-        header.push(0x80 | 126, payload.length >> 8, payload.length & 0xFF);
+    } else if (payload.length <= 0xffff) {
+        header.push(0x80 | 126, payload.length >> 8, payload.length & 0xff);
     } else {
         header.push(0x80 | 127);
         const big = Buffer.alloc(8);
@@ -67,7 +67,6 @@ export function wsRoundTrip(
     return new Promise((resolve, reject) => {
         let settled = false;
         let socket: net.Socket;
-        let timer: ReturnType<typeof setTimeout>;
         const finish = (error: Error | null, reply?: { opcode: number; payload: Buffer }) => {
             if (settled) return;
             settled = true;
@@ -76,7 +75,7 @@ export function wsRoundTrip(
             if (error) reject(error);
             else resolve(reply!);
         };
-        timer = setTimeout(() => finish(new Error('WebSocket round trip timed out')), timeoutMs);
+        const timer = setTimeout(() => finish(new Error('WebSocket round trip timed out')), timeoutMs);
 
         const open = target.tls
             ? tls.connect({ host: target.host, port: target.port, servername: target.host })
@@ -93,6 +92,7 @@ export function wsRoundTrip(
         let handshakeDone = false;
         let buffer = Buffer.alloc(0);
         function handshake() {
+            if (handshakeDone) return;
             const key = crypto.randomBytes(16).toString('base64');
             const request = [
                 `GET ${target.path} HTTP/1.1`,
@@ -121,12 +121,12 @@ export function wsRoundTrip(
                 open.write(encodeClientFrame(opcode, payload));
             }
             if (buffer.length < 2) return;
-            const opcode0 = buffer[0] & 0x0F;
+            const opcode0 = buffer[0] & 0x0f;
             if (opcode0 === 0x8) {
                 finish(new Error('WebSocket closed by server before reply'));
                 return;
             }
-            const len0 = buffer[1] & 0x7F;
+            const len0 = buffer[1] & 0x7f;
             let offset = 2;
             let length = len0;
             if (len0 === 126) {
@@ -146,15 +146,16 @@ export function wsRoundTrip(
             }
             if (buffer.length < offset + length) return;
             const replyPayload = buffer.subarray(offset, offset + length);
-            finish(null, { opcode: opcode0, payload: Buffer.from(replyPayload) });
             if (opcode0 !== expectOpcode) {
-                // 由调用方判断应答是否可用；这里不做额外重试。
+                finish(new Error(`unexpected WebSocket reply opcode: ${opcode0}`));
+                return;
             }
+            finish(null, { opcode: opcode0, payload: Buffer.from(replyPayload) });
         });
     });
 }
 
 /** 发 PING（opcode 0x09）并等待 PONG（opcode 0x0a）。 */
 export function wsPing(url: string, payload: string, timeoutMs: number): Promise<Buffer> {
-    return wsRoundTrip(url, 0x9, Buffer.from(payload, 'utf8'), 0xA, timeoutMs).then((reply) => reply.payload);
+    return wsRoundTrip(url, 0x9, Buffer.from(payload, 'utf8'), 0xa, timeoutMs).then((reply) => reply.payload);
 }

@@ -1,7 +1,7 @@
+export {};
+
 import crypto from 'node:crypto';
 import { httpRequest, numericCode, parseJson } from './http';
-
-export {};
 
 const YYB_HOST = 'https://yybadaccess.3g.qq.com';
 export const YYB_LOGIN_BUFFER_URL = `${YYB_HOST}/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth`;
@@ -72,7 +72,6 @@ function cleanCookieValue(value: unknown): string {
     return String(value || '').replace(/[\r\n;]/g, '');
 }
 
-/** 渠道共用的 token 滚动请求：不同渠道只在端点 / business / 签名口令上有差异。 */
 export async function requestTokenRefresh(
     tokens: Pick<TokenSet, 'openid' | 'accessToken' | 'refreshToken' | 'loginType'>,
     endpoint: string,

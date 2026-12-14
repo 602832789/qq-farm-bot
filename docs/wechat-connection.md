@@ -1,10 +1,10 @@
 # 微信连接适配与掉线诊断
 
-## 2026-12-12 应用宝扫码链路修复（重新启用）
+## 2026-12-12 应用宝扫码链路修复（重新启用为默认渠道）
 
-应用宝渠道此前因 `pcyyb_oauth` 统一返回 `403 / -107` 被标记失效。经真实抓包定位，403 并非入口关闭，而是该 handler 在授权分支同时校验 5 项，缺任意一项即拒绝：
+此前 `pcyyb_oauth` 统一返回 `403 / -107`，被判定为授权入口关闭。逐项核对后确认 403 来自该 handler 的授权分支校验，缺任意一项即拒绝：
 
-1. **guid 激活**：扫码前须连 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe`（注意 wss 主机是 `yybadaccessuse`，比 HTTP 接口域 `yybadaccess.3g.qq.com` 多一个 `use`，连错主机网关直接 404），发 WebSocket PING 控制帧（opcode 0x09，负载 `{"guid":"<guid>","type":2}`）并等到服务端 PONG（opcode 0x0a）；guid 为 32 位小写十六进制。
+1. **guid 激活**：扫码前须连 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe`（wss 主机是 `yybadaccessuse`，比 HTTP 接口域 `yybadaccess.3g.qq.com` 多一个 `use`），发 WebSocket PING 控制帧（opcode `0x09`，负载 `{"guid":"<guid>","type":2}`）并等到 PONG（opcode `0x0a`）；guid 为 32 位小写十六进制。
 2. **state 与 Cookie 一致**：`qrconnect` 与 `pcyyb_oauth` 的 `state` 必须等于请求携带的 `Cookie: guid`。
 3. **客户端 UA**：`YYBAppClient/5.10.8200.6949`。
 4. **Referer**：OAuth 回调需带 `Referer: https://open.weixin.qq.com/`。
@@ -12,42 +12,32 @@
 
 实现落点：
 
-- 新增 `channels/ws.ts`：极简原生 TLS WebSocket（握手 + 单帧 + 等应答即断开），仅服务 guid 注册。
-- `channels/appstore.ts`：`newAppStoreGuid()` + `registerAppStoreGuid()`（测试可经 `guidRegistrar.current` 注入桩）；`buildOAuth` 改为异步——先注册 guid 再生成 OAuth 地址，`state` 即 guid；`exchange` 把 guid 写入会话 Cookie 并带桌面 UA 与微信 Referer。
-- `channels/types.ts`：`ScanChannel.buildOAuth` 允许返回 Promise（渠道可能需要先做异步激活）。
-- `channels/http.ts`：`CookieJar.absorb` 对带双引号的 cookie 值先去引号再入库（通用修复）。
-- `registry.ts`：`UNAVAILABLE` 清空，应用宝恢复可用；默认渠道仍为腾讯手游助手。
+- 新增 `channels/ws.ts`：极简原生 TLS WebSocket（握手 + 单帧 + 等应答即断开），只服务扫码会话激活。
+- `channels/appstore.ts`：`newAppStoreGuid()` + `registerAppStoreGuid()`（测试可经 `guidRegistrar.current` 注入桩）；`buildOAuth` 改为异步，先注册 guid 再生成 OAuth 地址，`state` 即 guid；`exchange` 把 guid 写入会话 Cookie 并带桌面 UA 与微信 Referer，`providerData.guid` 随凭据留痕。
+- `channels/types.ts`：`ScanChannel.buildOAuth` 允许返回 Promise；`service.ts` 用 `await` 取 spec，并把「未收到 PONG」「state 校验失败」转成可操作提示。
+- `channels/http.ts`：`CookieJar.absorb` 对带双引号的 cookie 值先去引号再入库。
+- `registry.ts`：应用宝移出停用集合并设为默认，下拉顺序改为「应用宝 → 腾讯手游助手 → 雷电模拟器 → QQ 浏览器 → 腾讯电脑管家」；QQ 浏览器与腾讯电脑管家维持停用。
+- 渠道失败不再用「入口已关闭」的固定文案，改按阶段与错误形态给出提示。
 
-## 2026-12-11 微信扫码渠道抽象层
+## 2026-12-11 扫码渠道改为多渠道
 
-应用宝授权入口 `pcyyb_oauth` 在未补齐 guid 激活等校验时统一返回 `403 / -107`（见上节修复），但同一宿主的取 `loginBuffer` 接口一直可用。因此把扫码流程从「写死应用宝」拆成渠道层，界面下拉可选：
+- 应用宝 `pcyyb_oauth` 对任何 code 都返回 `HTTP 403 / -107`，扫码确认阶段必然失败；但 `pcyyb_get_wx_login_buffer_auth` 仍正常（正确签名 + 假 openid 返回 `-101 / 40001`），说明只是“扫码授权入口”被关，不是整条取码链路被封。
+- `core/src/services/wx-login/channels/` 新增渠道层：`buildOAuth()` 生成扫码入口，`exchange()` 把 code 换成 `loginBuffer`，`refresh()` 滚动长凭据。二维码轮询、MMTLS 取码仍复用原实现（`native-protocol.ts` 已按 `loginBuffer` 字段 3 使用宿主 AppID）。
+- 已接入五个渠道：应用宝（保留，默认标记不可用）、腾讯手游助手（默认）、QQ 浏览器、雷电模拟器、腾讯电脑管家。默认渠道可用环境变量 `WX_SCAN_CHANNEL` 覆盖，扫码弹窗也可手动切换。
+- 2026-12-11 真实扫码验收：**腾讯手游助手、雷电模拟器可用**；应用宝 403、QQ 浏览器授权失败、电脑管家真实凭据链路失败。三者统一在 `registry.ts` 的 `UNAVAILABLE` 里标记，`GET /api/wx-login/channels` 返回 `available:false`，`POST /api/wx-login/tasks` 对失效渠道直接 400，避免绕过界面置灰取一个必然失败的二维码。下拉顺序：腾讯手游助手 → 雷电模拟器 → 应用宝 → QQ 浏览器 → 腾讯电脑管家。
+- 凭据记录新增 `provider` / `hostAppId` / `providerData`（管家 `accountId/loginkey/clientGuid`、浏览器 `unionid` 等）。旧记录没有 `provider` 时按应用宝处理，不需要迁移。
+- 自动连回按渠道能力分派：手游助手走 `/v3/syzs_refresh_token` + `check_login`，QQ 浏览器走 PBProxy `RefreshToken`，管家走 `20042` 轮换 `loginkey`；雷电没有刷新接口，`describe().autoReconnect` 为 false，被踢后只提示重新扫码，不排程重试。
+- 雷电只签发票据、不回传微信身份，`openid` 由票据摘要派生（`ld:<16 hex>`），重扫会视为新账号；它也不参与自动连回。
+- 扫码接口新增 `GET /api/wx-login/channels`；`POST /api/wx-login/tasks` 接受 `channel`，响应带 `channel` / `channel_label` / `can_refresh`。
 
-| 顺序 | 渠道 id | 展示 | 状态 |
-| --- | --- | --- | --- |
-| 1 | `gameassist` | 腾讯手游助手 | **默认**，支持自动连回 |
-| 2 | `ldplayer` | 雷电模拟器 | 可用，一次性票据，掉线需重扫 |
-| 3 | `appstore` | 应用宝 | 2026-12-12 修复后恢复可用 |
+## 2026-11-26 微信被踢自动连回
 
-- 后端唯一改动点是 `core/src/services/wx-login/channels/registry.ts`：`CHANNELS` 注册实现、`CHANNEL_ORDER` 决定下拉顺序、`UNAVAILABLE` 标记失效、`DEFAULT_CHANNEL` 设默认。也可用环境变量 `WX_SCAN_CHANNEL` 覆盖默认（显式传参优先）。
-- **新增渠道步骤**：在 `channels/` 下新增一个实现 `ScanChannel` 的文件（`buildOAuth` 生成二维码页、`exchange` 把 code 换成 `loginBuffer` 与长效凭据，可选 `refresh` 实现滚动续期）→ 在 `CHANNELS` 与 `CHANNEL_ORDER` 各加一行。`service.ts`、路由、前端下拉都不用改。
-- 支撑层：`types.ts`（契约与 `loginBufferHostAppId` 宿主校验）、`http.ts`（按域隔离的 `CookieJar` 与重定向跟随）、`credentials.ts`（渠道共用的 token 滚动请求）、`appstore.ts`（`requestLoginBuffer`，被手游助手复用）。
-- 接口：`GET /api/wx-login/channels` 返回渠道列表与默认项；`POST /api/wx-login/tasks` 接受 `channel` 字段，未知或失效渠道直接 400；任务回包带 `channel` / `channel_label` / `can_refresh`。
-- 凭据持久化新增 `wxLoginProvider`，决定续期走哪个刷新端点：手游助手走 `syzs_refresh_token`，应用宝与**历史账号（字段缺省）**走 `pc_yyb_refresh_token_auth`，雷电不参与自动连回（`wx-keepalive` 的 `canRecoverAccount` 与 `wx-credential` 的重扫闸门都会跳过）。
-- 渠道错误按阶段转成面板文案（`微信授权回调` / `换取登录票据` / `刷新登录凭据`），不回显服务端原文与凭证明文。
-
-## 2026-12-01 客户端升到 1.17.1.14，两端 TSDK 又分开了
-
-客户端从 `1.17.1.13_20261117` 升到 `1.17.1.14_20261117`（QQ `updatedAt 1796086382972` / 微信 `1796087455006`），同时官方两端这次**各发各自构建**：
-
-| 平台 | 文件 | 版本 | 大小 | SHA-256 |
-| --- | --- | --- | --- | --- |
-| QQ | `tsdk.wasm` | `v3.9.0.1796042371` | 161,084 B | `01a47de91567f97c7e6b9e3477c73efa86915df40121ba9e5f39e813ce39c984` |
-| 微信 | `tsdk-wx.wasm` | `v3.9.0.1796041765` | 160,875 B | `a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb` |
-
-- 上一版（89 版 `.1796041765`）两端恰好同源，于是 `platform-version-config` 一度改成断言「两端 sha 相同」；这次改回**两端各自钉死** `file` / `version` / `sha256`，避免下次又假设同源。
-- `version` 会写进 wasm 内部再上报，所以版本号与二进制必须成对换；QQ 换包后 `EXPECTED_QQ_CREDENTIAL_BYTES` 按新包重算（连续两次运行一致才固化）。
-- 静态结构没变：仍是 22 个宿主导入、15 个具名导出、`RUNTIME_TABLE` 59 字节、`MERGED_DATA_KEY = 1871261153`、`MERGED_DATA_METADATA = [67371008, 404]`、`QQ_HOST_FEATURE_STATE`（17288 / 17352 / 64 / 1）。
-- 抓包侧证据（`session-1796086327715`）与在线核验数据见 [TSDK Node.js 运行约定](tsdk-runtime.md)。以下历史条目按当时抓包原样保留。
+- 微信扫码确认后，后端把可续期的 `loginBuffer` / `refreshtoken` / `accesstoken` 写入 `data/wx-credentials.json`（文件 0600）；前端和 `accounts.json` 仍只接触一次性 Code。未绑定长凭据的旧账号仍按现有 Code 正常启动（含服务重启自动恢复与手动启动），只是自动连回不可用；重新扫码一次即可启用，凭据交接会校验 `refreshtoken`，缺它不会误报“已就绪”。
+- 收到 `KickoutNotify` 或 WS 400 登录失效时先停止账号，再按 5 分钟 → 30 分钟 → 1 小时 → 3 小时递增退避排程；等待期只滚动长凭据，到点用新 `loginBuffer` 签发全新 Code、更新账号并启动 Worker，绝不重放旧 Code。自定义延迟、有效期和每日上限可在“设置 → 离线设置 → 微信被踢自动连回”配置。
+- 手动启停、删除账号、重新扫码、关闭开关都会取消排程；关闭开关还会取消已经发出请求的在途恢复，但不会停止长凭据保活，微信授权明确失效时阻断自动连回并要求重新扫码。普通 `ws_close` / `heartbeat_timeout` 仍按原策略停止，不触发自动连回，避免网络抖动导致反复顶号。
+- 账号启停状态持久化到 `accounts.json` 的 `autoStart`。手动停止会关闭自动恢复；服务重启后按该状态自动启动。已绑定可复用凭据的微信账号在手动启动、重启和自动恢复前都会先用保存的长凭据换取全新 Code，不重放旧 Code；准备失败不会把账号误标记为自动启动。旧账号缺少该字段时默认视为未启用，与引入该字段前「重启不自动拉起账号」的行为一致；手动启动成功一次后才参与重启恢复。
+- 恢复预算与失败计数只保存在内存，进程重启会清零；重新开启不会补回被取消的排程。systemd 部署应通过 unit 的 `ExecStartPre` 在启动前构建核心 TS，避免重启后加载旧的 `core/dist`；手动部署使用 `pnpm -C core test` 等先构建的入口。
+- 恢复排程、成功、失败、熔断和凭据状态通过账号日志及 `/api/settings/wx-reconnect/status` 展示；响应和日志不包含 Code、Token 或 `loginBuffer` 原文。
 
 ## 2026-11-02 双端分别更新
 

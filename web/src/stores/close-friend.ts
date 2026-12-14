@@ -1,24 +1,19 @@
-import type { RequestTicket } from '@/utils/request-guard'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import api, { getApiErrorMessage } from '@/api'
-import { createRequestGuard } from '@/utils/request-guard'
+import api from '@/api'
+import { useAccountStore } from '@/stores/account'
 
-export interface CloseFriendAvatarFrameDto {
-  frameId: number
-  status: number
-  equipped: number
-  expireTime: number
-}
-
+/**
+ * 密友（CloseFriendService）。
+ *
+ * 字段语义来自 2026-12-05 抓包并与游戏内「亲密详情」截图逐项对拍：
+ * stats 的四个字段就是界面上的「密友天数 / 摘取作物 / 打理农场 / 道具互动」。
+ * 关系类型与称谓选项由后端下发（服务端没有列表接口），页面不写死文案。
+ */
 export interface CloseFriendStatsDto {
-  /** 密友天数 */
   days: number
-  /** 摘取对方作物（颗） */
   stolenCrops: number
-  /** 打理对方农场（次） */
   farmTended: number
-  /** 道具互动（次） */
   itemInteractions: number
 }
 
@@ -27,29 +22,14 @@ export interface CloseFriendDto {
   name: string
   avatarUrl: string
   level: number
-  /** 关系类型：抓包确证 3 = 兄弟 */
   relationType: number
-  /** 只有确证过的类型才有中文名，其它为空串 */
   relationTypeName: string
-  /** 关系等级（界面「兄弟 2 级」）：服务端 f6 */
   relationLevel: number
-  /** 已领取升级奖励到的等级（服务端 f10），小于 relationLevel 说明还有等级奖励可领 */
-  claimedLevel?: number
-  rewardClaimable?: boolean
   intimacy: number
-  /** 距下一级还需的亲密度（1 级 100+400、2 级 540+330） */
+  /** 抓包恒为 400，疑似「本级还差」，进度分母应为 intimacy + intimacyNext。 */
   intimacyNext: number
   remark: string
   stats: CloseFriendStatsDto
-  avatarFrames: CloseFriendAvatarFrameDto[]
-}
-
-export interface CloseFriendListDto {
-  count: number
-  friends: CloseFriendDto[]
-  page: number
-  total: number
-  rawHex: string
 }
 
 export interface CloseFriendApplicationDto {
@@ -62,16 +42,6 @@ export interface CloseFriendApplicationDto {
   status: number
   unread: boolean
   createdAt: number
-  avatarFrames: CloseFriendAvatarFrameDto[]
-}
-
-export interface CloseFriendApplicationListDto {
-  count: number
-  applications: CloseFriendApplicationDto[]
-  unreadCount: number
-  page: number
-  total: number
-  rawHex: string
 }
 
 export interface CloseFriendCandidateDto {
@@ -80,13 +50,6 @@ export interface CloseFriendCandidateDto {
   avatarUrl: string
   level: number
   intimacy: number
-  avatarFrames: CloseFriendAvatarFrameDto[]
-}
-
-export interface CloseFriendCandidateListDto {
-  count: number
-  candidates: CloseFriendCandidateDto[]
-  rawHex: string
 }
 
 export interface CloseFriendInteractionDto {
@@ -101,45 +64,30 @@ export interface CloseFriendInteractionDto {
   eventType: number
   eventLabel: string
   createdAt: number
-  avatarFrames: CloseFriendAvatarFrameDto[]
-}
-
-export interface CloseFriendInteractionListDto {
-  count: number
-  interactions: CloseFriendInteractionDto[]
-  page: number
-  unread: number
-  rawHex: string
 }
 
 export interface WeeklyIntimacyDto {
-  uid: string
-  /** 本周期剩余可获额度（官方字段 f2，抓包 490 / 480） */
+  gid: string
+  /** 本周期剩余可获额度（抓包 490 / 480）。 */
   remaining: number
   limit: number
-  /** 已获 = limit - remaining */
+  /** 已获 = limit - remaining。 */
   gained: number
   periodStart: number
   periodEnd: number
-  flag: number
-  rawHex: string
 }
 
 export interface CloseFriendOverviewDto {
   weeklyLimit: number
-  weekly: WeeklyIntimacyDto | null
+  weeklies: WeeklyIntimacyDto[]
   weeklyError: string | null
-  /** 每个密友各一份额度（额度按「密友 + 互动道具」维度查询） */
-  weeklies: Array<WeeklyIntimacyDto & { gid: string }>
-  /** weekly 属于哪个密友（额度按「密友 + 互动道具」维度查询，只在该密友行内展示） */
-  weeklyGid: string
-  friends: CloseFriendListDto | null
+  friends: { count: number, friends: CloseFriendDto[] } | null
   friendsError: string | null
-  applications: CloseFriendApplicationListDto | null
+  applications: { count: number, applications: CloseFriendApplicationDto[], unreadCount: number } | null
   applicationsError: string | null
-  candidates: CloseFriendCandidateListDto | null
+  candidates: { count: number, candidates: CloseFriendCandidateDto[] } | null
   candidatesError: string | null
-  interactions: CloseFriendInteractionListDto | null
+  interactions: { count: number, interactions: CloseFriendInteractionDto[], unread: number, page: number } | null
   interactionsError: string | null
   fetchedAt: number
   cached: boolean
@@ -148,24 +96,23 @@ export interface CloseFriendOverviewDto {
 export interface CloseFriendRelationOptionDto {
   type: number
   name: string
-  /** 是否已确证（抓包或客户端配置表）；当前 4 种均为 true */
+  /** 已由抓包或客户端配置表确证。 */
   verified: boolean
-  /** 该关系最多可建立的人数（FriendIntimacyRelation.max_count） */
+  /** 该关系最多可建立的人数（配置表 FriendIntimacyRelation.max_count）。 */
   maxCount?: number
-  /** 建立关系所需最低亲密度（FriendIntimacyRelation.min_intimacy） */
+  /** 建立该关系所需的最低亲密度（配置表 min_intimacy）。 */
   minIntimacy?: number
 }
 
-export interface CloseFriendRemarkGroupDto {
-  relationType: number
-  relationName: string
-  options: string[]
-}
-
-/** 由服务端下发的「关系类型 / 称谓」选项，页面不再写死文案。 */
 export interface CloseFriendOptionsDto {
   relations: CloseFriendRelationOptionDto[]
-  remarks: CloseFriendRemarkGroupDto[]
+  remarks: Array<{ relationType: number, relationName: string, options: string[] }>
+  /** 等级阈值来自 FriendIntimacyLevel：100 / 400 / 700 / 1000。 */
+  levels?: Array<{ level: number, intimacyNeed: number, unlockDesc: string }>
+}
+
+function errorText(cause: any, fallback: string) {
+  return String(cause?.response?.data?.error || cause?.response?.data?.message || cause?.message || fallback)
 }
 
 export const useCloseFriendStore = defineStore('close-friend', () => {
@@ -174,12 +121,14 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
   const loading = ref(false)
   const error = ref('')
   const accountId = ref('')
-  // 统一请求守卫：票号 + 账号快照一起校验，切号后旧回包一律作废。
-  const requestGuard = createRequestGuard({ accountId: () => accountId.value })
+  let requestVersion = 0
   let optionsInFlight: Promise<void> | null = null
 
+  function isCurrent(version: number, id: string) {
+    return version === requestVersion && accountId.value === id
+  }
+
   function reset() {
-    requestGuard.invalidate()
     overview.value = null
     error.value = ''
     loading.value = false
@@ -194,26 +143,18 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
       return optionsInFlight
     optionsInFlight = (async () => {
       try {
-        const response = await api.get('/api/close-friend/options', {
-          skipErrorToast: true,
-          timeout: 8000,
-        } as any)
-        if (response.data?.ok)
-          options.value = response.data.data as CloseFriendOptionsDto
+        const { data } = await api.get('/api/close-friend/options')
+        if (data?.ok)
+          options.value = data.data as CloseFriendOptionsDto
       }
       catch {
-        // 静默失败：接口异常时页面仍可用兜底选项渲染
+        // 静默失败：页面仍有兜底选项可用。
       }
       finally {
         optionsInFlight = null
       }
     })()
     return optionsInFlight
-  }
-
-  // 票号 + 当前账号一起校验：切号后旧账号的回包一律作废。
-  function isCurrent(ticket: RequestTicket) {
-    return !requestGuard.isStale(ticket)
   }
 
   async function fetchOverview(id: string, force = false) {
@@ -225,45 +166,39 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
     if (accountId.value !== acc)
       overview.value = null
     accountId.value = acc
-    const ticket = requestGuard.next(acc)
+    const version = ++requestVersion
     loading.value = true
     error.value = ''
     try {
-      const response = await api.get('/api/close-friend', {
+      const { data } = await api.get('/api/close-friend', {
         headers: { 'x-account-id': acc },
         params: force ? { refresh: 'true' } : {},
-        skipErrorToast: true,
-        timeout: 20000,
-      } as any)
-      if (!isCurrent(ticket))
+      })
+      if (!isCurrent(version, acc))
         return
-      if (!response.data?.ok)
-        throw new Error(getApiErrorMessage(response.data, '密友数据加载失败'))
-      overview.value = response.data.data as CloseFriendOverviewDto
+      if (!data?.ok)
+        throw new Error(String(data?.error || '密友数据加载失败'))
+      overview.value = data.data as CloseFriendOverviewDto
     }
     catch (cause: any) {
-      if (!isCurrent(ticket))
+      if (!isCurrent(version, acc))
         return
-      error.value = getApiErrorMessage(cause?.response?.data ?? cause, '密友数据加载失败')
+      error.value = errorText(cause, '密友数据加载失败')
     }
     finally {
-      if (isCurrent(ticket))
+      if (isCurrent(version, acc))
         loading.value = false
     }
   }
 
-  /** 写操作统一走这里：成功后强制刷新概览，失败抛给调用方弹 toast。 */
+  /** 写操作统一走这里：成功后强制刷新概览，失败抛给调用方提示。 */
   async function mutate(url: string, body: Record<string, any>): Promise<void> {
     const acc = String(accountId.value || '').trim()
     if (!acc)
       throw new Error('当前没有选中的账号')
-    const response = await api.post(url, body, {
-      headers: { 'x-account-id': acc },
-      skipErrorToast: true,
-      timeout: 20000,
-    } as any)
-    if (!response.data?.ok)
-      throw new Error(getApiErrorMessage(response.data, '密友操作失败'))
+    const { data } = await api.post(url, body, { headers: { 'x-account-id': acc } })
+    if (!data?.ok)
+      throw new Error(String(data?.error || '密友操作失败'))
     await fetchOverview(acc, true)
   }
 
@@ -287,33 +222,32 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
     return mutate('/api/close-friend/remark', { gid, remark })
   }
 
-  /**
-   * 领取密友「亲密度等级提升」奖励。
-   * level 必须传本次要领取的关系等级（2 级就传 2）：服务端按 (已领等级, 目标等级) 校验，
-   * 固定发 1 级在 2 级以后一定失败（2026-12-11 抓包确认）。
-   */
-  function claimReward(gid: string, level = 1, claimedLevel?: number) {
-    return mutate('/api/close-friend/claim-reward', { gid, level, claimedLevel })
+  /** 领取互动记录里的密友奖励（事件类型 1 = 亲密度等级提升）。 */
+  function claimReward(gid: string, eventType = 1) {
+    return mutate('/api/close-friend/claim-reward', { gid, eventType })
   }
 
-  /** 把互动记录标记已读（服务端按页标记，抓包 f1=1）。 */
-  function markInteractionsViewed(page = 1) {
-    return mutate('/api/close-friend/interactions/viewed', { page })
+  /** 把互动记录标记已读（按页，默认第 1 页；失败静默，不影响浏览）。 */
+  async function markInteractionsViewed(page = 1): Promise<void> {
+    const acc = String(accountId.value || '').trim()
+    if (!acc)
+      return
+    try {
+      const { data } = await api.post('/api/close-friend/interactions/viewed', { page }, { headers: { 'x-account-id': acc } })
+      if (data?.ok)
+        await fetchOverview(acc, true)
+    }
+    catch {
+      // 已读是锦上添花的动作，失败不弹错。
+    }
   }
 
-  /**
-   * 把收到的密友申请标记已读（抓包 f1 = packed gid 列表）。
-   * 后端 `/api/close-friend/applications/viewed` 一直有注册，但前端从来没调过，
-   * 面板上「N 条未读」会一直累积不清零。传空数组时后端直接抛「需要至少一个 GID」，
-   * 所以这里先自己挡掉。
-   */
-  function markApplicationsViewed(gids: Array<string | number>) {
-    const list = (Array.isArray(gids) ? gids : [])
-      .map(gid => String(gid ?? '').trim())
-      .filter(gid => /^[1-9]\d*$/.test(gid))
-    if (list.length === 0)
-      return Promise.resolve()
-    return mutate('/api/close-friend/applications/viewed', { gids: list })
+  /** 账号切换时清掉上一个账号的密友数据，避免串号展示。 */
+  function clearCloseFriendData() {
+    reset()
+    const accountStore = useAccountStore()
+    // 仅用于让订阅方感知账号上下文，实际清理由 reset 完成。
+    void accountStore
   }
 
   return {
@@ -321,9 +255,10 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
     options,
     loading,
     error,
+    reset,
+    clearCloseFriendData,
     fetchOverview,
     fetchOptions,
-    reset,
     apply,
     accept,
     reject,
@@ -331,6 +266,5 @@ export const useCloseFriendStore = defineStore('close-friend', () => {
     setRemark,
     claimReward,
     markInteractionsViewed,
-    markApplicationsViewed,
   }
 })

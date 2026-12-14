@@ -5,7 +5,6 @@ const { getServerTimeSec, toNum } = require('../utils/utils');
 const mallService = require('./mall');
 const mysteryShopService = require('./mystery-shop');
 const rareShopService = require('./rare-shop');
-const { appendMysteryShopHistory } = require('./mystery-shop-history');
 
 let purchaseTail: Promise<void> = Promise.resolve();
 
@@ -282,12 +281,8 @@ async function purchaseProps(goodsIdInput: unknown, countInput: unknown, expecte
             throw businessError('SHOP_OFFER_CHANGED', '道具价格或内容已变化，请刷新后重新确认');
         }
         if (goods.limit && goods.limit.remaining < count) throw businessError('PURCHASE_LIMIT_EXCEEDED', '购买数量超过剩余限购数量');
-        // reward_items 缺失时 rewards 是空数组，裸取 [0] 会抛 TypeError（500）。
-        // 这种情况应该按「商品不可购买」走业务错误，让前端提示刷新，而不是崩在服务端。
-        const rewardItem = goods.rewards[0];
-        if (!rewardItem) throw businessError('GOODS_UNAVAILABLE', '该商品没有可购买的奖励内容，请刷新后重试');
         const amount = goods.price.count * count;
-        const rewardAmount = rewardItem.count * count;
+        const rewardAmount = goods.rewards[0].count * count;
         if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(rewardAmount)) throw businessError('INVALID_PURCHASE_COUNT', '购买数量无效');
         if (amount > 0) {
             let available: number;
@@ -318,7 +313,7 @@ async function purchaseProps(goodsIdInput: unknown, countInput: unknown, expecte
 // 商店 shop_id=8 是游戏内「稀有」页签：4 格轮换种子，看广告可免费刷新一架。
 async function getRareShop(): Promise<any> {
     const info = await rareShopService.getShopInfo();
-    const currencyIds = Array.from(new Set<number>(info.goods
+    const currencyIds: number[] = Array.from(new Set<number>(info.goods
         .map((goods: any) => Math.max(0, toNum(goods.priceId)))
         .filter((id: number) => id > 0)));
     const balances = await currencyBalances(currencyIds);
@@ -405,7 +400,24 @@ async function purchaseRareShop(indexInput: unknown, countInput: unknown, expect
     });
 }
 
-async function getMysteryShop(): Promise<any> {
+/**
+ * 神秘商人读取不加缓存会被打成掉线：日志里出现过 1 分钟 173 次 GetActiveNPC（峰值 30/s），
+ * 服务端随后停止回包，心跳连漏 5 次触发 heartbeat_timeout。
+ * 这里做单飞 + 短 TTL：并发请求共用同一次真实协议调用，短期内重复读取直接返回同一份快照。
+ * 购买流程必须用 force=true 读回包后的状态，否则会拿到下单前的旧快照。
+ */
+const MYSTERY_SHOP_CACHE_TTL_MS = 15000;
+let mysteryShopCacheAt = 0;
+let mysteryShopCacheValue: any = null;
+let mysteryShopInflight: Promise<any> | null = null;
+
+function resetMysteryShopCacheForTest(): void {
+    mysteryShopCacheAt = 0;
+    mysteryShopCacheValue = null;
+    mysteryShopInflight = null;
+}
+
+async function readMysteryShop(): Promise<any> {
     const reply = await mysteryShopService.getActiveNPC();
     const npc = reply?.npc;
     if (!npc || !reply?.is_active) {
@@ -433,11 +445,37 @@ async function getMysteryShop(): Promise<any> {
     };
 }
 
-/** source: 'manual' = 页面手动购买，'auto' = 自动化巡查购买；两者都写交易记录。 */
-async function purchaseMysteryOffer(npcIdInput: unknown, source: string = 'manual'): Promise<any> {
+async function getMysteryShop(force = false): Promise<any> {
+    const now = Date.now();
+    if (!force && mysteryShopCacheValue && now - mysteryShopCacheAt < MYSTERY_SHOP_CACHE_TTL_MS) {
+        return mysteryShopCacheValue;
+    }
+    if (!force && mysteryShopInflight) return mysteryShopInflight;
+
+    const task = readMysteryShop()
+        .then((value) => {
+            mysteryShopCacheAt = Date.now();
+            mysteryShopCacheValue = value;
+            return value;
+        })
+        .finally(() => {
+            if (mysteryShopInflight === task) mysteryShopInflight = null;
+        });
+    mysteryShopInflight = task;
+    try {
+        return await task;
+    } catch (err) {
+        // 失败不写缓存，避免一次超时把后续 15 秒的读取都钉死在错误上。
+        if (mysteryShopInflight === task) mysteryShopInflight = null;
+        throw err;
+    }
+}
+
+async function purchaseMysteryOffer(npcIdInput: unknown): Promise<any> {
     const npcId = positiveInteger(npcIdInput, 'INVALID_MYSTERY_NPC_ID', 'npcId');
     return serializePurchase(async () => {
-        const before = await getMysteryShop();
+        // 购买前的校验要读实时商品，不能用 15 秒缓存，否则可能对着已下架的商品下单。
+        const before = await getMysteryShop(true);
         const offer = before.npc;
         if (!before.active || !offer || offer.id !== npcId) {
             throw businessError('MYSTERY_OFFER_STALE', 'Mystery shop offer is no longer available');
@@ -447,38 +485,21 @@ async function purchaseMysteryOffer(npcIdInput: unknown, source: string = 'manua
         }
 
         await mysteryShopService.buy(npcId);
-        const shop = await getMysteryShop();
+        // 下单后必须绕过缓存读真实状态，否则会拿到下单前的快照误判「未确认」。
+        const shop = await getMysteryShop(true);
         if (shop.active && shop.npc?.id === npcId && shop.npc.reward.count >= offer.reward.count) {
             throw businessError('MYSTERY_PURCHASE_NOT_CONFIRMED', 'Mystery shop purchase was not confirmed');
         }
-        const purchase = {
-            npcId,
-            reward: offer.reward,
-            price: offer.price,
-            originalPrice: offer.originalPrice,
-            discountPercent: offer.discountPercent,
+        return {
+            purchase: {
+                npcId,
+                reward: offer.reward,
+                price: offer.price,
+                originalPrice: offer.originalPrice,
+                discountPercent: offer.discountPercent,
+            },
+            shop,
         };
-        // 老版口径：购买成功后按账号落一条交易记录，供商城页面「购买历史」读取。
-        const accountId = String(process.env.FARM_ACCOUNT_ID || '');
-        if (accountId) {
-            try {
-                appendMysteryShopHistory(accountId, {
-                    npcId,
-                    itemId: offer.reward.id,
-                    itemName: offer.reward.name,
-                    itemImage: offer.reward.image,
-                    itemCount: offer.reward.count,
-                    currencyId: offer.price.id,
-                    currencyName: offer.price.name,
-                    price: offer.price.count,
-                    originalPrice: offer.originalPrice,
-                    discount: offer.discountPercent,
-                }, { reward: { itemId: offer.reward.id, count: offer.reward.count } }, source);
-            } catch {
-                // 记录落盘失败不影响已完成的购买结果。
-            }
-        }
-        return { purchase, shop };
     });
 }
 
@@ -488,6 +509,7 @@ module.exports = {
     getMallCatalog,
     purchaseMallProduct,
     getMysteryShop,
+    resetMysteryShopCacheForTest,
     purchaseMysteryOffer,
     getRareShop,
     refreshRareShop,

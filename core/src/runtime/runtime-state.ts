@@ -10,24 +10,6 @@ interface RuntimeStateOptions {
     operationKeys?: string[];
 }
 
-/**
- * 日志 tag → 模块名。
- *
- * 历史原因：写入日志时 `meta.module` 大部分是空的，真正标识归属的是中文 tag。
- * 若只按 `meta.module` 过滤，「农场/牧场/好友」这些筛选在面板上会一条都筛不出来。
- * 这里做一层归一化，两种来源都能命中。
- */
-const TAG_MODULE: Record<string, string> = {
-    '农场': 'farm',
-    '好友': 'friend',
-    '仓库': 'warehouse',
-    '牧场': 'ranch',
-    '任务': 'task',
-    '系统': 'system',
-    '错误': 'system',
-    'QQ机器人': 'qqbot',
-};
-
 interface LogEntry {
     time: string;
     tag: string;
@@ -125,10 +107,11 @@ function createRuntimeState(options: RuntimeStateOptions) {
         const src = (data && typeof data === 'object') ? data : {};
         const ops = (src.operations && typeof src.operations === 'object') ? { ...src.operations } : {};
         for (const k of operationKeys) {
-            // 只挡 NaN 不够：负数与 Infinity 会原样下发给浏览器（Infinity 经 JSON.stringify
-            // 变成 null，前端再加就会出现 NaN），卡片显示直接错乱。
-            const n = Number(ops[k]);
-            ops[k] = Number.isFinite(n) && n >= 0 ? n : 0;
+            if (ops[k] === undefined || ops[k] === null || Number.isNaN(Number(ops[k]))) {
+                ops[k] = 0;
+            } else {
+                ops[k] = Number(ops[k]);
+            }
         }
         return {
             ...src,
@@ -175,10 +158,6 @@ function createRuntimeState(options: RuntimeStateOptions) {
             sessionExpGained: 0,
             sessionGoldGained: 0,
             sessionCouponGained: 0,
-            sessionGoldBeanGained: 0,
-            runExpGained: 0,
-            runGoldGained: 0,
-            runCouponGained: 0,
             lastExpGain: 0,
             lastGoldGain: 0,
             limits: {},
@@ -207,16 +186,20 @@ function createRuntimeState(options: RuntimeStateOptions) {
             if (Number.isFinite(timeToMs) && Number.isFinite(logMs) && logMs > timeToMs) return false;
             if (tag && String(l.tag || '') !== tag) return false;
             if (moduleName) {
+                // 日志的模块信息多数落在 tag 上（meta.module 常为空），按 tag 归一化后一起匹配，
+                // 否则「按模块筛选」对农场/牧场/任务等日志几乎全部筛不出来。
                 const logModule = String((l.meta || {}).module || '');
-                // 日志的模块信息实际落在 tag 上（meta.module 多为空），按 tag 归一化后一起匹配；
-                // moduleName 支持逗号分隔多选，供「农场」一级模块一次拉 farm/friend/warehouse。
                 const logTag = String(l.tag || '');
+                const TAG_MODULE: Record<string, string> = {
+                    '农场': 'farm', '好友': 'friend', '仓库': 'warehouse',
+                    '牧场': 'ranch', '任务': 'task', '系统': 'system', '错误': 'system',
+                    'QQ机器人': 'qqbot',
+                };
                 const tagModule = TAG_MODULE[logTag] || '';
-                const modules = moduleName.split(',').map(s => s.trim()).filter(Boolean);
-                const matched = modules.some((m) => {
-                    if (m === 'system')
-                        return logModule === 'system' || tagModule === 'system';
-                    return logModule === m || tagModule === m;
+                const modules = String(moduleName).split(',').map(part => part.trim()).filter(Boolean);
+                const matched = modules.some((name) => {
+                    if (name === 'system') return logModule === 'system' || tagModule === 'system';
+                    return logModule === name || tagModule === name;
                 });
                 if (!matched) return false;
             }

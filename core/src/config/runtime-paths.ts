@@ -19,11 +19,8 @@ function getAppRootForWritable(): string {
 }
 
 function getDataDir(): string {
-    // 测试与多实例部署用 FARM_DATA_DIR 指定数据目录；不设时仍是仓库内 data/，
-    // 线上行为完全不变（上游测试也依赖这个开关，别删）。
     const override = String(process.env.FARM_DATA_DIR || '').trim();
-    if (override) return path.resolve(override);
-    return path.join(getAppRootForWritable(), 'data');
+    return override ? path.resolve(override) : path.join(getAppRootForWritable(), 'data');
 }
 
 function ensureDataDir(): string {
@@ -32,44 +29,12 @@ function ensureDataDir(): string {
     return dir;
 }
 
-function getDataFile(...segments: string[]): string {
-    return path.join((module.exports.getDataDir || getDataDir)(), ...segments);
-}
-
-/**
- * 官方资源热同步的覆盖层目录（data/game-config-sync）。
- * 同步器把 CDN 上新版本的配置表与图标写到这里，读取时优先命中，
- * 这样既不动源码目录（Git 保持干净），又能在不重启的情况下生效。
- */
-function getGameConfigOverlayDir(): string {
-    return path.join((module.exports.getDataDir || getDataDir)(), 'game-config-sync');
-}
-
-/**
- * 解析某个游戏配置/资源文件的最终路径：覆盖层有就用覆盖层，否则回落内置目录。
- * 注意只做「整份文件」级别的覆盖，不合并行——同步器写盘前会和内置表比对，
- * 内容一致时直接删掉覆盖文件，避免长期留下与内置表同名的冗余副本。
- */
-function resolveGameConfigFile(...segments: string[]): string {
-    const overlayPath = path.join(getGameConfigOverlayDir(), ...segments);
-    if (fs.existsSync(overlayPath)) {
-        return overlayPath;
-    }
-    return getResourcePath('gameConfig', ...segments);
+function getDataFile(filename: string): string {
+    return path.join(getDataDir(), filename);
 }
 
 function getShareFilePath(): string {
     return path.join(getAppRootForWritable(), 'share.txt');
-}
-
-/**
- * 网页构建产物目录（仓库内的 web/dist）。
- * 只部署网页产物、不起服务端静态托管时，阶段贴图由 `web/scripts/copy-plant-images.mjs`
- * 镜像到 web/dist/game-config/plant_images，出图判定要把这里算进去。
- * 路径与 controllers/admin/index.ts 的 webDist 常量等价（core/src/config → 仓库根）。
- */
-function getWebDistRoot(): string {
-    return path.join(getResourceRoot(), '..', '..', 'web', 'dist');
 }
 
 module.exports = {
@@ -78,8 +43,5 @@ module.exports = {
     getDataDir,
     getDataFile,
     ensureDataDir,
-    getGameConfigOverlayDir,
-    resolveGameConfigFile,
     getShareFilePath,
-    getWebDistRoot,
 };

@@ -1,4 +1,6 @@
 export {};
+// 仅保留加载副作用：shared-state 在这里没有被直接引用，但它的初始化需先于下面的配置模块。
+require('./shared-state');
 const globalConfig = require('./global-config');
 const accountConfig = require('./account-config');
 const accounts = require('./accounts');
@@ -11,14 +13,14 @@ module.exports = {
     setAutomation: accountConfig.setAutomation,
     isAutomationOn: accountConfig.isAutomationOn,
     getPreferredSeed: accountConfig.getPreferredSeed,
-    getCapitalMode: accountConfig.getCapitalMode,
-    setCapitalMode: accountConfig.setCapitalMode,
     getPlantingStrategy: accountConfig.getPlantingStrategy,
+    getPrioritize2x2Crops: accountConfig.getPrioritize2x2Crops,
+    getPrioritizeGrowthTasks: accountConfig.getPrioritizeGrowthTasks,
     getBagSeedPriority: accountConfig.getBagSeedPriority,
+    syncBagSeedPriority: accountConfig.syncBagSeedPriority,
     getBagSeedMultiLandReservationEnabled: accountConfig.getBagSeedMultiLandReservationEnabled,
     getBagSeedLandTypes: accountConfig.getBagSeedLandTypes,
     getBagSeedFallbackStrategy: accountConfig.getBagSeedFallbackStrategy,
-    getPrioritize2x2Crops: accountConfig.getPrioritize2x2Crops,
     getIntervals: accountConfig.getIntervals,
     getFriendQuietHours: accountConfig.getFriendQuietHours,
     getKnownFriendGids: accountConfig.getKnownFriendGids,
@@ -30,10 +32,14 @@ module.exports = {
     getFriendBlacklist: accountConfig.getFriendBlacklist,
     setFriendBlacklist: accountConfig.setFriendBlacklist,
     addFriendToBlacklist: accountConfig.addFriendToBlacklist,
+    // 牧场拜访黑名单与农场好友黑名单相互独立：牧场好友名单本身是单独同步的。
     getRanchFriendBlacklist: accountConfig.getRanchFriendBlacklist,
     setRanchFriendBlacklist: accountConfig.setRanchFriendBlacklist,
     addRanchFriendToBlacklist: accountConfig.addRanchFriendToBlacklist,
     getStealDelaySeconds: accountConfig.getStealDelaySeconds,
+    getStealBlacklist: accountConfig.getStealBlacklist,
+    setStealBlacklist: accountConfig.setStealBlacklist,
+    getStealMatureDelayMinutes: accountConfig.getStealMatureDelayMinutes,
     getPlantOrderRandom: accountConfig.getPlantOrderRandom,
     getPlantDelaySeconds: accountConfig.getPlantDelaySeconds,
     getFertilizerBuyOrganicCount: accountConfig.getFertilizerBuyOrganicCount,
@@ -49,9 +55,6 @@ module.exports = {
     getPlantBlacklist: accountConfig.getPlantBlacklist,
     setPlantBlacklist: accountConfig.setPlantBlacklist,
     getDefaultAccountConfig: accountConfig.getDefaultAccountConfig,
-    getUserDefaultAccountPlan: accountConfig.getUserDefaultAccountPlan,
-    setUserDefaultAccountPlan: accountConfig.setUserDefaultAccountPlan,
-    applyUserDefaultAccountPlan: accountConfig.applyUserDefaultAccountPlan,
 
     // Global config
     getUI: globalConfig.getUI,
@@ -60,10 +63,6 @@ module.exports = {
     setLoginSettings: globalConfig.setLoginSettings,
     getOfflineReminder: globalConfig.getOfflineReminder,
     setOfflineReminder: globalConfig.setOfflineReminder,
-    getQqBotPush: globalConfig.getQqBotPush,
-    setQqBotPush: globalConfig.setQqBotPush,
-    getSmtp: globalConfig.getSmtp,
-    setSmtp: globalConfig.setSmtp,
 
     // Accounts
     getAccounts: accounts.getAccounts,

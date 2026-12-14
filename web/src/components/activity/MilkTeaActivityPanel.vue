@@ -1,299 +1,327 @@
 <script setup lang="ts">
-import type { TeaCandidate, TeaHireRecords, TeaItem, TeaState } from '@/utils/milk-tea'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import api from '@/api'
-import { isWithinActivityWindowMs, MILK_TEA_ACTIVITY_WINDOW, MILK_TEA_AUTOMATION_OPTIONS } from '@/constants/activity-windows'
+import { isWithinActivityWindowMs, MILK_TEA_ACTIVITY_WINDOW } from '@/constants/activity-windows'
 import { useAccountStore } from '@/stores/account'
-import { teaActionReason, teaBalance, teaCandidateAvailable, teaCurrencyImage, teaDate, teaGoodsReason, teaHireReason, teaImage, teaInteger, teaNameValid, teaNumber, teaOpenSlots, teaPhase, teaPlainText, teaPurchaseMax, teaQuickEntries, teaRecentLogs, teaScaleRewards } from '@/utils/milk-tea'
-import { createRequestGuard } from '@/utils/request-guard'
-import MilkTeaAutomationStatus from './MilkTeaAutomationStatus.vue'
+import {
+  buildMilkTeaRequest,
+  buildMilkTeaView,
+  mapMilkTeaShare,
+  MILK_TEA_ACTION_PAGES,
+  MILK_TEA_ENDPOINT,
+  MILK_TEA_MODAL_PAGES,
+  MILK_TEA_MODAL_RECORDS,
+  MILK_TEA_SHARE_ACTIONS,
+  MILK_TEA_SHARE_ACTIVITY_ID,
+  MILK_TEA_SHARE_ENDPOINT,
+  MILK_TEA_TAB_PAGES,
+} from '@/stores/milk-tea'
 import MilkTeaCraftDialog from './MilkTeaCraftDialog.vue'
-import MilkTeaDialog from './MilkTeaDialog.vue'
-import MilkTeaExchangePanel from './MilkTeaExchangePanel.vue'
-import MilkTeaRewardIcon from './MilkTeaRewardIcon.vue'
-import MilkTeaRewardsPanel from './MilkTeaRewardsPanel.vue'
 import MilkTeaShopDialogs from './MilkTeaShopDialogs.vue'
-import MilkTeaShopPanel from './MilkTeaShopPanel.vue'
-import MilkTeaWorkPanel from './MilkTeaWorkPanel.vue'
-import '@/styles/milk-tea-workbench.css'
 
 const emit = defineEmits<{ back: [] }>()
 const accounts = useAccountStore()
-const state = ref<TeaState | null>(null)
+const host = ref<HTMLElement | null>(null)
+const gameWidth = ref('100%')
+let sizeObserver: ResizeObserver | undefined
+let fitFrame: number | undefined
+function scheduleFitGame() {
+  if (fitFrame !== undefined)
+    return
+  fitFrame = requestAnimationFrame(() => {
+    fitFrame = undefined
+    fitGame()
+  })
+}
+function fitGame() {
+  if (!host.value)
+    return
+  let viewport = host.value.parentElement
+  while (viewport && !/auto|scroll/.test(getComputedStyle(viewport).overflowY))
+    viewport = viewport.parentElement
+  if (!viewport)
+    return
+  const bounds = viewport.getBoundingClientRect()
+  const padding = Number.parseFloat(getComputedStyle(viewport).paddingBottom) || 0
+  const top = host.value.getBoundingClientRect().top + viewport.scrollTop
+  const notices = Array.from(host.value.querySelectorAll<HTMLElement>('.milk-message, .milk-error'))
+    .reduce((height, notice) => height + notice.getBoundingClientRect().height, 0)
+  const height = Math.max(0, bounds.top + viewport.clientHeight - padding - top - notices)
+  const width = `${Math.floor(Math.min(620, host.value.clientWidth, height * 900 / 1600))}px`
+  if (gameWidth.value !== width)
+    gameWidth.value = width
+}
+
+/**
+ * 新版后端只按页面下发快照（GET /api/activities/milk-tea?page=…），旧模板仍消费单一
+ * activity 视图；这里保留已抓取的分页快照，按写入先后折叠成旧形状 state。
+ */
+const pages = ref<Array<{ page: string, snapshot: any }>>([])
+// 快乐不独享是同一活动组下的独立实例，单独读一份快照再并回旧 share 段落。
+const share = ref<any | null>(null)
+const shareNotice = ref('')
+const state = computed(() => {
+  if (!pages.value.length)
+    return null
+  return { ...buildMilkTeaView(pages.value), share: share.value, shareUnavailable: shareNotice.value }
+})
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
+const tab = ref<'shop' | 'exchange' | 'work'>('shop')
+const filter = ref('全部')
 const modal = ref('')
 const purchaseCount = ref(1)
-const boostCount = ref(1)
-const records = ref<any>(null)
-const shopName = ref('')
-const craftInitialUids = ref<string[]>([])
-const hireDuration = ref(1)
-const hireSlot = ref(0)
-const automation = ref<Record<string, boolean> | null>(null)
-const logs = ref<any[]>([])
-const contextLoading = ref(false)
-const contextError = ref('')
-const now = ref(Date.now())
-const lastUpdated = ref(0)
-let timer: ReturnType<typeof setInterval> | undefined
-const activityGuard = createRequestGuard()
-const recordsGuard = createRequestGuard()
-const nowSec = computed(() => state.value && lastUpdated.value
-  ? Number(state.value.serverTime) + Math.max(0, now.value - lastUpdated.value) / 1000
-  : now.value / 1000)
-const phase = computed(() => state.value ? teaPhase(state.value, nowSec.value) : null)
-const inWindow = computed(() => isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW, now.value))
-const active = computed(() => inWindow.value && (!state.value || ['business', 'settling'].includes(phase.value || '')))
-const blocked = computed(() => loading.value || busy.value || !accounts.currentAccountId || !active.value)
-const selectedGoods = computed(() => state.value?.goods?.find(good => `goods:${good.id}` === modal.value))
-const purchaseMax = computed(() => selectedGoods.value && state.value && !teaGoodsReason(selectedGoods.value, teaPhase(state.value, nowSec.value)) ? teaPurchaseMax(selectedGoods.value) : 0)
-const boostMax = computed(() => state.value?.shop ? Number(teaInteger(teaBalance(state.value, state.value.shop.sales_item_id))) : 0)
-const boostPreviewCount = computed(() => {
-  const count = Math.floor(Number(boostCount.value))
-  return Number.isSafeInteger(count) && count >= 1 ? Math.min(count, Math.max(1, boostMax.value)) : 1
-})
-const boostPreviewRewards = computed(() => teaScaleRewards(state.value?.shop?.boost_preview_rewards, boostPreviewCount.value))
+const selectedGoods = computed(() => state.value?.goods?.find((good: any) => `goods:${good.id}` === modal.value))
+const purchaseMax = computed(() => Math.max(0, Number(selectedGoods.value?.maxPurchasable || 0)))
 const validPurchase = computed(() => Number.isSafeInteger(purchaseCount.value) && purchaseCount.value >= 1 && purchaseCount.value <= purchaseMax.value)
-const selectedRecipe = computed(() => state.value?.recipes?.find(recipe => `recipe:${recipe.recipe_id}` === modal.value))
-const selectedInteraction = computed(() => state.value?.interactions?.find(interaction => `interact:${interaction.interaction_id}` === modal.value))
-const hireRecords = computed(() => records.value as TeaHireRecords | null)
-const hireCandidates = computed(() => [...(hireRecords.value?.friends || []), ...(hireRecords.value?.robots || [])])
-const availableSlots = computed(() => state.value ? teaOpenSlots(state.value, nowSec.value) : [])
-const selectedDuration = computed(() => state.value?.durations?.find(duration => Number(duration.duration_id) === Number(hireDuration.value)))
-const hireReason = computed(() => state.value ? teaHireReason(state.value, selectedDuration.value, nowSec.value) : '暂无活动数据')
-const quickEntries = computed(() => state.value ? teaQuickEntries(state.value, nowSec.value) : [])
-const automationOptions = computed(() => MILK_TEA_AUTOMATION_OPTIONS.filter(option => !option.businessOnly || phase.value === 'business'))
-const automationEnabled = computed(() => automationOptions.value.filter(option => automation.value?.[option.key]).length)
-const remaining = computed(() => {
-  const seconds = Math.max(0, Number(state.value?.endTime || MILK_TEA_ACTIVITY_WINDOW.endMs / 1000) - nowSec.value)
-  return `${Math.floor(seconds / 86400)} 天 ${Math.floor(seconds % 86400 / 3600)} 小时`
-})
-const modalTitle = computed(() => {
-  if (selectedGoods.value)
-    return '兑换商品'
-  if (selectedRecipe.value)
-    return selectedRecipe.value.recipe_name
-  if (selectedInteraction.value)
-    return selectedInteraction.value.name
-  return ({ create: '开店营业', rename: '修改店名', hireList: '管理员工', boost: '使用宣传喇叭', rules: '活动时间与规则', invite: '原生分享', work: '我的工作', rewards: '活动奖励', fund: '成长基金', exchange: '兑换商店', recipes: '全部配方', automation: '自动化状态' } as Record<string, string>)[modal.value] || '活动详情'
-})
-watch(modal, (kind) => {
+watch(modal, () => {
   purchaseCount.value = 1
-  boostCount.value = 1
-  if (kind === 'create' || kind === 'rename')
-    shopName.value = state.value?.summary.shop_name || '奶茶冲鸭'
 })
 watch(purchaseMax, (maximum) => {
   if (purchaseCount.value > maximum)
     purchaseCount.value = Math.max(1, maximum)
 })
-watch(availableSlots, (slots) => {
-  if (!slots.includes(Number(hireSlot.value)))
-    hireSlot.value = slots[0] ?? 0
-})
 function clampPurchase() {
   purchaseCount.value = Math.min(Math.max(1, purchaseMax.value), Math.max(1, Math.floor(Number(purchaseCount.value) || 1)))
 }
-function clampBoost() {
-  boostCount.value = Math.min(Math.max(1, boostMax.value), Math.max(1, Math.floor(Number(boostCount.value) || 1)))
+function totalCost(cost: any) {
+  return (BigInt(cost.count || 0) * BigInt(Number.isSafeInteger(purchaseCount.value) && purchaseCount.value >= 1 ? purchaseCount.value : 0)).toString()
 }
-function totalCost(cost: TeaItem) {
-  return (teaInteger(cost.count) * BigInt(validPurchase.value ? purchaseCount.value : 0)).toString()
+// records 直接取合并视图里对应的段落，后台动作写回后弹窗会跟着刷新。
+const records = computed(() => {
+  const section = MILK_TEA_MODAL_RECORDS[modal.value]
+  return section ? state.value?.[section] ?? null : null
+})
+const shopName = ref('奶茶冲鸭')
+const now = ref(Date.now())
+let timer: ReturnType<typeof setInterval>
+let generation = 0
+const img = (name: string) => `/activity/milk-tea/${name}.png`
+const currencyIcon = (item: any) => ({ 1001: '/game-config/resource-icons/gold.png', 1004: '/game-config/resource-icons/diamond.png', 1041: img('icon_s4_ticket') } as Record<string, string>)[String(item.id ?? item.itemId)] || item.image || ''
+// 余额缺失表示后端这一页没有取过该项，显示未确认而不是 0。
+function money(id: string) {
+  const entry = state.value?.balances?.find((x: any) => String(x.itemId ?? x.id) === id)
+  return entry?.count == null ? '—' : String(entry.count)
 }
-function close() {
-  if (!busy.value) {
-    modal.value = ''
-    recordsGuard.invalidate()
-  }
+const goods = computed(() => (state.value?.goods || []).filter((g: any) => filter.value === '全部' || (filter.value === '种子' ? g.category_tag === 'seed' : g.category_tag !== 'seed')))
+const recipes = computed(() => (state.value?.recipes || []).filter((x: any) => x.unlocked).sort((a: any, b: any) => Number(a.recipe_id) - Number(b.recipe_id)))
+const shelfRecipes = computed(() => [...recipes.value].sort((a: any, b: any) => Number(b.stock_cups === '-1') - Number(a.stock_cups === '-1') || Number(b.recipe_id) - Number(a.recipe_id)))
+const hireHours = computed(() => {
+  const duration = (state.value?.durations || []).find((x: any) => Number(x.duration_id) === Number(records.value?.duration_id))
+  return duration ? Number(duration.duration_sec) / 3600 : null
+})
+const remaining = computed(() => {
+  const seconds = Math.max(0, (Number(state.value?.endTime || 0) * 1000 - now.value) / 1000)
+  return `${Math.floor(seconds / 86400)}天${Math.floor(seconds % 86400 / 3600)}时`
+})
+const date = (sec: number) => new Date(sec * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+const duration = (sec: number) => `${Math.floor(Math.max(0, sec) / 3600).toString().padStart(2, '0')}:${Math.floor(Math.max(0, sec) % 3600 / 60).toString().padStart(2, '0')}`
+const reason = (e: any) => e?.response?.data?.error || e?.errorMessage || e?.message || e?.error || '活动数据读取失败'
+function applySnapshot(page: string, snapshot: any) {
+  pages.value = [...pages.value.filter(entry => entry.page !== page), { page, snapshot }]
 }
-function acceptActivity(activity: any) {
-  if (!activity || !activity.summary || !Number.isFinite(Number(activity.serverTime))
-    || ![activity.startTime, activity.settleTime, activity.endTime].every((value: unknown) => Number.isFinite(value) && Number(value) > 0)
-    || activity.startTime > activity.settleTime || activity.settleTime > activity.endTime) {
-    throw new Error('活动协议数据不完整，请刷新后重试')
-  }
-  if (['business', 'settling'].includes(teaPhase(activity, Number(activity.serverTime)))
-    && (!Array.isArray(activity.recipes) || !Array.isArray(activity.goods) || !Array.isArray(activity.balances) || !activity.work
-      || (teaInteger(activity.summary.shop_open_at) > 0n && !activity.shop))) {
-    throw new Error('活动内容读取不完整，请刷新后重试')
-  }
-  state.value = activity
-  lastUpdated.value = Date.now()
-  now.value = lastUpdated.value
+async function loadPage(page: string, accountId: string, query: Record<string, any> = {}) {
+  const { data } = await api.get(MILK_TEA_ENDPOINT, {
+    params: { page, ...query },
+    headers: { 'x-account-id': accountId },
+    timeout: 100000,
+  })
+  // 新后端的失败也是 HTTP 200 + { ok: false }，必须自己判。
+  if (!data?.ok || !data.data)
+    throw new Error(data?.error || '活动数据读取失败')
+  return data.data
 }
-async function refreshContext() {
-  if (document.hidden || contextLoading.value || !accounts.currentAccountId || !isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW) || (state.value && !active.value))
-    return
-  const token = activityGuard.snapshot()
-  const accountId = accounts.currentAccountId
-  contextLoading.value = true
-  const result = await Promise.allSettled([
-    api.get('/api/settings', { headers: { 'x-account-id': accountId } }),
-    api.get('/api/logs', { headers: { 'x-account-id': accountId }, params: { module: 'activity', keyword: '奶茶热销中', limit: 6 } }),
-  ])
-  if (activityGuard.isStale(token))
-    return
-  const failures: string[] = []
-  const [settingsResult, logsResult] = result
-  if (settingsResult?.status === 'fulfilled' && settingsResult.value.data.ok && settingsResult.value.data.data?.automation)
-    automation.value = settingsResult.value.data.data.automation
-  else
-    failures.push('自动化状态读取失败')
-  if (logsResult?.status === 'fulfilled' && logsResult.value.data.ok && Array.isArray(logsResult.value.data.data))
-    logs.value = teaRecentLogs(logsResult.value.data.data, String(accountId))
-  else
-    failures.push('执行记录读取失败')
-  contextError.value = failures.join('；')
-  contextLoading.value = false
+async function loadShare(accountId: string) {
+  const { data } = await api.get(`${MILK_TEA_SHARE_ENDPOINT}/${MILK_TEA_SHARE_ACTIVITY_ID}`, {
+    headers: { 'x-account-id': accountId },
+    timeout: 100000,
+  })
+  if (!data?.ok || !data.data)
+    throw new Error(data?.error || '快乐不独享数据读取失败')
+  return data.data
 }
-async function refresh() {
-  if (document.hidden || loading.value || busy.value || !accounts.currentAccountId || !isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW))
-    return
-  const token = activityGuard.snapshot()
-  const accountId = accounts.currentAccountId
-  loading.value = true
+async function syncShare(accountId: string) {
+  const token = generation
   try {
-    const { data } = await api.get('/api/activity/milk-tea', { headers: { 'x-account-id': accountId }, timeout: 100000 })
-    if (activityGuard.isStale(token))
+    const dto = await loadShare(accountId)
+    if (token !== generation || accounts.currentAccountId !== accountId)
       return
-    if (!data.ok || !data.activity)
-      throw new Error(data.error || '活动数据读取失败')
-    acceptActivity(data.activity)
-    error.value = ''
-    void refreshContext()
+    share.value = mapMilkTeaShare(dto)
+    shareNotice.value = ''
   }
   catch (e: any) {
-    if (!activityGuard.isStale(token))
-      error.value = e.response?.data?.error || e.message
-  }
-  finally {
-    if (!activityGuard.isStale(token))
-      loading.value = false
+    if (token !== generation || accounts.currentAccountId !== accountId)
+      return
+    // 读取失败就显式回到未接入提示，不把上一次的进度当成最新值。
+    share.value = null
+    shareNotice.value = reason(e)
   }
 }
-async function act(action: string, params: Record<string, any> = {}) {
-  if (busy.value || loading.value || !accounts.currentAccountId || !isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW))
+async function refresh() {
+  if (loading.value || busy.value || !accounts.currentAccountId || !isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW))
     return
-  now.value = Date.now()
-  const reason = teaActionReason(state.value, action, params, nowSec.value)
-  if (reason) {
-    error.value = reason
+  const token = generation
+  const accountId = accounts.currentAccountId
+  loading.value = true
+  const failures: string[] = []
+  for (const page of MILK_TEA_TAB_PAGES[tab.value] || []) {
+    try {
+      const snapshot = await loadPage(page, accountId)
+      if (token !== generation || accounts.currentAccountId !== accountId)
+        return
+      applySnapshot(page, snapshot)
+    }
+    catch (e: any) {
+      if (token !== generation)
+        return
+      failures.push(reason(e))
+    }
+  }
+  if (token === generation) {
+    error.value = failures[0] || ''
+    loading.value = false
+  }
+  // 后台自动化会领走每日快乐值和档位奖励，弹窗开着时同步这份独立快照，避免页面长期停留在旧进度。
+  if (token === generation && modal.value === 'share' && accounts.currentAccountId === accountId)
+    await syncShare(accountId)
+}
+async function actShare(action: string, accountId: string) {
+  const token = generation
+  busy.value = true
+  error.value = ''
+  try {
+    const { data } = await api.post(`${MILK_TEA_SHARE_ENDPOINT}/${MILK_TEA_SHARE_ACTIVITY_ID}/${action}`, {}, { headers: { 'x-account-id': accountId }, timeout: 190000 })
+    if (token !== generation)
+      return
+    if (!data?.ok)
+      throw new Error(data?.error || '操作失败')
+    // 写回自带最新进度，直接消费它，省掉一次读请求。
+    if (data.data?.activity)
+      share.value = mapMilkTeaShare(data.data.activity)
+    else
+      await syncShare(accountId)
+    if (data.data?.refreshRequired)
+      shareNotice.value = '操作已完成，但最新状态读取失败，请稍候刷新确认，勿重复提交'
+  }
+  catch (e: any) {
+    if (token === generation)
+      error.value = reason(e)
+  }
+  finally {
+    if (token === generation)
+      busy.value = false
+  }
+}
+async function act(action: string, params: any = {}) {
+  if (busy.value || loading.value || !accounts.currentAccountId)
+    return
+  const shareAction = MILK_TEA_SHARE_ACTIONS[action]
+  if (shareAction) {
+    await actShare(shareAction, accounts.currentAccountId)
     return
   }
-  const token = activityGuard.snapshot()
+  const request = buildMilkTeaRequest(action, params, state.value || {})
+  if (!request.action) {
+    error.value = request.error || '当前后端未提供该操作'
+    return
+  }
+  const token = generation
   const accountId = accounts.currentAccountId
   busy.value = true
   error.value = ''
   try {
-    const { data } = await api.post('/api/activity/milk-tea/operate', { accountId, action, params }, { headers: { 'x-account-id': accountId }, timeout: 190000 })
-    if (activityGuard.isStale(token))
+    const { data } = await api.post(`${MILK_TEA_ENDPOINT}/${request.action}`, request.body, { headers: { 'x-account-id': accountId }, timeout: 190000 })
+    if (token !== generation)
       return
-    if (!data.ok)
-      throw new Error(data.error || '操作失败')
-    acceptActivity(data.activity)
-    if (action !== 'upgrade')
+    if (!data?.ok)
+      throw new Error(data?.error || '操作失败')
+    const page = MILK_TEA_ACTION_PAGES[request.action]
+    if (page && data.data?.activity)
+      applySnapshot(page, data.data.activity)
+    if (data.data?.refreshRequired)
+      error.value = '操作已完成，但最新状态读取失败，请稍候刷新确认，勿重复提交'
+    if (!['upgrade', 'fundClaim'].includes(request.action))
       modal.value = ''
-    records.value = null
   }
   catch (e: any) {
-    if (!activityGuard.isStale(token)) {
-      const message = e.response?.data?.error || e.message
-      error.value = action === 'buy' && (e.code === 'ECONNABORTED' || /timeout/i.test(message || ''))
+    if (token === generation) {
+      const message = reason(e)
+      error.value = request.action === 'exchange' && (e.code === 'ECONNABORTED' || /timeout/i.test(message || ''))
         ? '兑换结果暂未确认，请等待数据刷新后核对库存和限购，勿重复提交'
         : message
     }
   }
   finally {
-    if (!activityGuard.isStale(token)) {
-      busy.value = false
-      void refreshContext()
-    }
-  }
-}
-async function loadRecords(kind: string, params: Record<string, unknown> = {}) {
-  if (busy.value || loading.value || !accounts.currentAccountId || !isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW) || !active.value)
-    return
-  const token = activityGuard.snapshot()
-  const ticket = recordsGuard.next()
-  const accountId = accounts.currentAccountId
-  busy.value = true
-  error.value = ''
-  try {
-    const { data } = await api.post('/api/activity/milk-tea/records', { accountId, kind, params }, { headers: { 'x-account-id': accountId }, timeout: 100000 })
-    if (activityGuard.isStale(token) || recordsGuard.isStale(ticket) || modal.value !== kind)
-      return
-    if (!data.ok)
-      throw new Error(data.error || '记录读取失败')
-    records.value = data
-  }
-  catch (e: any) {
-    if (!activityGuard.isStale(token) && !recordsGuard.isStale(ticket))
-      error.value = e.response?.data?.error || e.message
-  }
-  finally {
-    if (!activityGuard.isStale(token) && !recordsGuard.isStale(ticket))
+    if (token === generation)
       busy.value = false
   }
 }
 async function open(kind: string) {
-  if (busy.value || loading.value || !accounts.currentAccountId || !isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW) || !active.value)
+  if (busy.value)
     return
   modal.value = kind
   error.value = ''
-  records.value = null
-  if (kind === 'hireList') {
-    hireDuration.value = Number(state.value?.durations?.[0]?.duration_id || 1)
-    hireSlot.value = availableSlots.value[0] ?? 0
-  }
-  if (['sales', 'rank', 'hireList'].includes(kind))
-    await loadRecords(kind, kind === 'hireList' ? { durationId: hireDuration.value } : {})
-}
-function craft(uids: string[]) {
-  craftInitialUids.value = [...uids]
-  void open('craft')
-}
-function hire(worker: TeaCandidate) {
-  if (!state.value || !hireRecords.value || hireReason.value || !teaCandidateAvailable(worker, nowSec.value)
-    || Number(hireRecords.value.duration_id) !== Number(hireDuration.value)
-    || teaInteger(hireRecords.value.wage_total) <= 0n || teaInteger(teaBalance(state.value, '1041')) < teaInteger(hireRecords.value.wage_total)) {
+  // 快乐不独享读的是独立实例，不属于奶茶分页；其余弹窗必须各自有分页才打开。
+  const page = kind === 'share' ? '' : MILK_TEA_MODAL_PAGES[kind]
+  if (!page)
     return
+  if (!accounts.currentAccountId)
+    return
+  busy.value = true
+  const token = generation
+  const accountId = accounts.currentAccountId
+  try {
+    if (kind === 'share') {
+      await syncShare(accountId)
+      return
+    }
+    const snapshot = await loadPage(page, accountId)
+    if (token !== generation || modal.value !== kind)
+      return
+    applySnapshot(page, snapshot)
   }
-  void act('hire', { targetGid: String(worker.friend.gid), durationId: Number(hireDuration.value), slotIndex: Number(hireSlot.value) })
+  catch (e: any) {
+    if (token === generation)
+      error.value = reason(e)
+  }
+  finally {
+    if (token === generation)
+      busy.value = false
+  }
 }
 function visible() {
-  now.value = Date.now()
   if (!document.hidden)
     void refresh()
 }
 watch(() => accounts.currentAccountId, () => {
-  activityGuard.invalidate()
-  recordsGuard.invalidate()
-  state.value = null
+  generation++
+  pages.value = []
+  share.value = null
+  shareNotice.value = ''
   loading.value = false
   busy.value = false
   modal.value = ''
-  error.value = ''
-  records.value = null
-  automation.value = null
-  logs.value = []
-  contextLoading.value = false
-  contextError.value = ''
-  lastUpdated.value = 0
-  craftInitialUids.value = []
+  void refresh()
+})
+watch(tab, () => {
   void refresh()
 })
 onMounted(() => {
+  sizeObserver = new ResizeObserver(scheduleFitGame)
+  let ancestor: HTMLElement | null = host.value
+  while (ancestor) {
+    sizeObserver.observe(ancestor)
+    ancestor = ancestor.parentElement
+  }
+  window.addEventListener('resize', scheduleFitGame)
+  fitGame()
   void refresh()
   document.addEventListener('visibilitychange', visible)
   timer = setInterval(() => {
     now.value = Date.now()
-    if (!isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW) || (state.value && ['ended', 'upcoming'].includes(teaPhase(state.value, nowSec.value)))) {
-      activityGuard.invalidate()
-      recordsGuard.invalidate()
+    if (!isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW)) {
       clearInterval(timer)
-      modal.value = ''
       emit('back')
       return
     }
@@ -302,297 +330,1012 @@ onMounted(() => {
   }, 15000)
 })
 onUnmounted(() => {
-  activityGuard.invalidate()
-  recordsGuard.invalidate()
+  generation++
+  sizeObserver?.disconnect()
+  window.removeEventListener('resize', scheduleFitGame)
+  if (fitFrame !== undefined)
+    cancelAnimationFrame(fitFrame)
   clearInterval(timer)
   document.removeEventListener('visibilitychange', visible)
 })
 </script>
 
 <template>
-  <section class="milk-workbench" aria-label="奶茶活动工作台" :aria-busy="busy || loading">
-    <header class="tea-workbench-heading">
-      <div class="tea-heading-main">
-        <div class="tea-title-line">
-          <img class="tea-heading-icon" :src="teaImage('icon_s4_milktea_1')" alt="">
-          <h2>{{ state?.title || '奶茶热销中' }}</h2><span class="tea-badge"><span v-if="active" class="tea-dot" />{{ !inWindow ? now < MILK_TEA_ACTIVITY_WINDOW.startMs ? '未开始' : '已结束' : phase === 'settling' ? '结算期' : phase === 'ended' ? '已结束' : phase === 'upcoming' ? '未开始' : '进行中' }}</span>
+  <div ref="host" class="milk-host" :style="{ '--game-width': gameWidth }">
+    <p v-if="!accounts.currentAccountId" class="milk-message">
+      请先选择账号
+    </p>
+    <p v-else-if="!state && loading" class="milk-message">
+      正在加载活动数据…
+    </p>
+    <p v-else-if="!state && !error" class="milk-message">
+      暂无活动数据
+    </p>
+    <p v-if="error" class="milk-error" role="alert">
+      {{ error }}
+    </p>
+    <div v-if="state" class="milk-game" :class="tab" :style="{ backgroundImage: `url(${img(tab === 'shop' ? 'img_s4_mainBg1' : 'img_s4Main_bg')})` }">
+      <header class="milk-header">
+        <button class="back image-button" @click="emit('back')">
+          <img :src="img('img_s4Main_closeBtn')" alt="返回">
+        </button>
+        <img class="logo" :src="img('img_s4Main_logo')" alt="奶茶热销中">
+        <div class="countdown">
+          <span class="countdown-time"><svg viewBox="0 0 32 36" fill="none" aria-hidden="true"><path d="M12 2h8M16 2v4M25 7l2-2" stroke="currentColor" stroke-width="3" stroke-linecap="round" /><circle cx="16" cy="21" r="13" stroke="currentColor" stroke-width="3" /><path d="M16 12v9l5 3" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" /></svg>{{ remaining }}</span><button aria-label="活动规则" @click="open('rules')">
+            ?
+          </button>
         </div>
-        <p class="tea-window">
-          <time>{{ teaDate(state?.startTime || MILK_TEA_ACTIVITY_WINDOW.startMs / 1000) }}</time><span>—</span><time>{{ teaDate(state?.endTime || MILK_TEA_ACTIVITY_WINDOW.endMs / 1000) }}</time><span>UTC+8</span>
-        </p>
-      </div>
-      <div class="tea-header-tools">
-        <!-- 返回入口统一放在工具行首位：沿用空状态里带箭头的文字按钮，
-             替换原来只有箭头、底色发白的方块图标按钮。 -->
-        <button type="button" class="tea-link tea-header-back" @click="emit('back')">
-          <span class="i-carbon-arrow-left" aria-hidden="true" />活动中心
-        </button>
-        <span class="tea-remaining">剩余 {{ remaining }}</span>
-        <button type="button" class="tea-icon-button" aria-label="活动时间与规则" title="活动时间与规则" :disabled="blocked || !state" @click="open('rules')">
-          <span class="i-carbon-information" aria-hidden="true" />
-        </button>
-        <button type="button" class="tea-icon-button" aria-label="刷新活动" title="刷新活动" :disabled="blocked" :aria-busy="loading" @click="refresh">
-          <span :class="loading ? 'i-svg-spinners-180-ring' : 'i-carbon-renew'" aria-hidden="true" />
-        </button>
-        <span v-if="busy" class="tea-operation-status" role="status">正在执行操作…</span>
-      </div>
-    </header>
-    <div v-if="!accounts.currentAccountId" class="tea-state">
-      <span class="i-carbon-user" aria-hidden="true" /><h3>请先选择账号</h3>
-    </div>
-    <div v-else-if="!active" class="tea-state">
-      <span class="i-carbon-locked" aria-hidden="true" /><h3>{{ now < MILK_TEA_ACTIVITY_WINDOW.startMs || phase === 'upcoming' ? '活动尚未开始' : '活动已结束' }}</h3><button type="button" class="tea-button" @click="emit('back')">
-        全部活动
-      </button>
-    </div>
-    <div v-else-if="!state" class="tea-state" :aria-busy="loading">
-      <span v-if="loading" class="i-svg-spinners-180-ring" aria-hidden="true" />
-      <span v-else-if="error" class="i-carbon-warning-alt" aria-hidden="true" />
-      <span v-else class="i-carbon-catalog" aria-hidden="true" />
-      <h3>{{ loading ? '正在加载活动数据…' : error ? '活动数据读取失败' : '暂无活动数据' }}</h3>
-      <p v-if="error" role="alert">
-        {{ error }}
-      </p>
-      <button v-if="!loading" type="button" class="tea-button" @click="refresh">
-        <span class="i-carbon-renew" aria-hidden="true" />重新读取
-      </button>
-    </div>
-    <template v-else>
-      <div class="tea-workspace-layout">
-        <aside class="tea-workspace-nav" aria-label="奶茶活动导航">
-          <img class="tea-workspace-logo" :src="teaImage('img_s4Main_logo')" alt="奶茶热销中">
-          <div class="tea-workspace-current">
-            <span class="i-carbon-store" aria-hidden="true" />我的小店
+        <div class="balances">
+          <div v-if="tab === 'exchange'">
+            <img :src="currencyIcon({ id: '1001' })" alt="金币">{{ money('1001') }}
+          </div><div><img :src="img('img_s4TeaUI_rewardpng')" alt="奶茶券">{{ money('1041') }}</div><div v-if="tab === 'exchange'">
+            <img :src="currencyIcon({ id: '1004' })" alt="钻石">{{ money('1004') }}
           </div>
-          <nav class="tea-quick-entries" aria-label="活动快捷入口">
-            <button v-for="entry in quickEntries" :key="entry.key" type="button" class="tea-quick-entry" :class="{ 'tea-quick-entry--attention': entry.attention }" :disabled="blocked" @click="open(entry.key)">
-              <span :class="entry.icon" aria-hidden="true" /><span><b>{{ entry.name }}</b><small>{{ entry.text }}</small><progress v-if="entry.progress !== null" :value="entry.progress" max="100" :aria-label="`${entry.name}进度`" /></span><span class="i-carbon-chevron-right" aria-hidden="true" />
-            </button>
-          </nav>
-          <button type="button" class="tea-link tea-workspace-auto" :disabled="blocked" @click="open('automation')">
-            <span class="i-carbon-settings-adjust" aria-hidden="true" />自动化状态
+        </div>
+      </header>
+      <main v-if="tab === 'shop' && state.shop" class="shop-scene">
+        <div class="shop-sign" :style="{ backgroundImage: `url(${img('img_s4TeaUI_titleBg')})` }">
+          <div class="shop-level">
+            <b>{{ state.shop.level }}</b><span>店铺等级</span>
+          </div><div>
+            <strong>{{ state.summary?.shop_name || '奶茶小铺' }}</strong><button class="edit image-button" @click="open('rename')">
+              <img :src="img('img_s4TeaUI_editBtn')" alt="修改店名">
+            </button><p>营业额： <img class="revenue-ticket" :src="img('img_s4TeaUI_rewardpng')" alt="奶茶券"> {{ state.shop.total_revenue }}</p>
+          </div><button class="upgrade image-button" @click="open('upgrade')">
+            <img :src="img('img_s4TeaUI_myShop')" alt="店铺升级"><span>店铺升级</span>
+          </button>
+        </div>
+        <div class="drink-shelf">
+          <div v-for="recipe in shelfRecipes" :key="recipe.recipe_id" class="drink">
+            <img :src="recipe.config?.image || img('img_s4TeaUI_tea')" :alt="recipe.recipe_name"><span>{{ recipe.stock_cups === '-1' ? '不限量' : recipe.stock_cups }}</span>
+          </div><div v-for="i in Math.max(0, 6 - shelfRecipes.length)" :key="`locked-${i}`" class="drink locked">
+            <span class="locked-cup"><img :src="img('img_s4_v2_lock')" alt="未解锁"></span>
+          </div>
+        </div>
+        <div class="selling">
+          {{ state.phase === 'settling' ? '结算期' : `正在热卖：每小时${state.shop.effective_cups_per_hour}杯` }}
+        </div>
+        <button class="cashier image-button" :disabled="busy || !state.shop.pending_rewards.some((x: any) => Number(x.count) > 0)" @click="act('cashier')">
+          <div class="cashier-orb">
+            <img :src="img('img_s4TeaUI_rewardpng')" alt="奶茶券"><b>{{ state.shop.pending_rewards.find((x: any) => String(x.id) === '1041')?.count || '0' }}</b>
+          </div><span>领取收益</span>
+        </button>
+        <div class="employees">
+          <div v-for="slot in state.shop.slots" :key="slot.slot_index" class="employee">
+            <strong>{{ slot.employee?.name }}</strong><span>{{ slot.talent_name }}</span><div class="hamster" :style="{ backgroundImage: `url(${img('hamster-idle')})` }" /><b>{{ duration(Number(slot.end_at) - now / 1000) }}后下班</b>
+          </div><button v-if="!state.shop.slots.length" class="employ" @click="open('hireList')">
+            雇佣员工
+          </button><div v-if="Number(state.shop.level) < 3" class="employee locked-worker">
+            <img :src="img('img_s4TeaUI_cangshu_empty')" alt=""><span><img :src="img('img_s4_v2_lock')" alt="未解锁"><br>店铺3级解锁</span>
+          </div>
+        </div>
+        <aside class="shop-actions">
+          <button class="image-button" @click="open('sales')">
+            <img :src="img('img_s4TeaUI_recordBtn')" alt="营业记录"><span>营业记录</span>
+          </button><button class="image-button" @click="open('rank')">
+            <img :src="img('img_s4TeaUI_rankBtn')" alt="排行榜"><span>排行榜</span>
+          </button><button class="image-button" @click="open('share')">
+            <img :src="img('img_s4TeaUI_shareBtn')" alt="快乐不独享"><span>快乐不独享</span>
+          </button><button class="image-button" @click="open('fund')">
+            <img :src="img('img_s4TeaUI_rewardBtn')" alt="成长基金"><span>成长基金</span>
           </button>
         </aside>
-        <div class="tea-workspace-main">
-          <p v-if="error" class="tea-error" role="alert">
-            {{ error }}
-          </p>
-          <div class="tea-shop-surface">
-            <MilkTeaShopPanel v-if="state.shop" :state="state" :now="nowSec" :blocked="blocked" :automation="automation" :logs="logs" :context-loading="contextLoading" :context-error="contextError" @action="act" @open="open" @craft="craft" />
-            <div v-else class="tea-state">
-              <img :src="teaImage('img_s4TeaUpLv_house')" alt="" style="width: 104px; height: 78px"><h3>奶茶小铺尚未开业</h3>
-              <button type="button" class="tea-button tea-button--primary" :disabled="blocked || phase !== 'business'" @click="open('create')">
-                <span class="i-carbon-store" aria-hidden="true" />开店营业
-              </button>
-            </div>
-          </div>
-          <footer class="tea-footer">
-            <span><span class="tea-dot" />{{ loading ? '正在同步…' : `数据更新于 ${teaDate(lastUpdated / 1000)}` }}</span><span>进入结算：{{ teaDate(state.settleTime) }} · UTC+8</span>
-          </footer>
+        <button v-if="!Number(state.summary?.shop_open_at)" class="make gold-button" :disabled="busy" @click="open('create')">
+          开店营业
+        </button>
+        <button v-else class="make gold-button" :disabled="busy || state.phase !== 'business' || state.actionAvailability?.craft === false" :title="state.actionAvailability?.craft === false ? '当前不可制作奶茶' : ''" @click="open('craft')">
+          <span class="make-cup" aria-hidden="true" />制作奶茶
+        </button>
+      </main>
+      <main v-else-if="tab === 'shop'" class="shop-scene">
+        <button class="make gold-button" :disabled="busy" @click="open('create')">
+          开店营业
+        </button>
+      </main>
+      <main v-else-if="tab === 'exchange'" class="paper exchange-paper" :style="{ backgroundImage: `url(${img('img_s4_commonBg')})` }">
+        <div class="shop-filters">
+          <button v-for="name in ['全部', '种子', '装扮']" :key="name" :class="{ selected: filter === name }" @click="filter = name">
+            {{ name }}
+          </button>
         </div>
-      </div>
-    </template>
-
-    <template v-if="state && active">
-      <MilkTeaCraftDialog v-if="modal === 'craft'" :state="state" :now="nowSec" :busy="busy" :loading="loading" :error="error" :initial-uids="craftInitialUids" @close="close" @craft="act('craft', $event)" />
-      <MilkTeaShopDialogs v-else-if="['upgrade', 'levels', 'sales', 'rank'].includes(modal)" :kind="modal" :state="state" :now="nowSec" :records="records" :busy="busy || loading" :error="error" @close="close" @action="act" @records="loadRecords" />
-      <MilkTeaDialog v-else-if="modal" :title="modalTitle" :busy="busy" :wide="['rewards', 'fund', 'exchange', 'recipes'].includes(modal)" @close="close">
-        <p v-if="error" class="tea-error" role="alert">
-          {{ error }}
+        <div class="goods-grid">
+          <button v-for="g in goods" :key="g.id" class="goods" :class="{ unavailable: !g.available }" :style="{ backgroundImage: `url(${img('img_s4Shop_itemBg1')})` }" @click="open(`goods:${g.id}`)">
+            <strong>{{ g.name }}</strong><img :src="g.items[0]?.image || img('img_exchange_item1')" :alt="g.name"><span v-if="!g.unlocked" class="goods-lock">🔒<br>店铺{{ g.conditions.find((x: any) => !x.satisfied)?.target ?? '未知' }}级解锁</span><small>{{ g.limit_label }}{{ g.remaining === null ? '不限购' : `限购${g.remaining}/${g.purchase_limit}` }}</small><b v-if="g.remaining === 0">已售罄</b><b v-else class="goods-costs"><span v-for="cost in g.costs" :key="cost.id"><img v-if="currencyIcon(cost)" :src="currencyIcon(cost)" :alt="cost.name"><span v-else>{{ cost.name }}</span>{{ cost.count }}</span></b>
+          </button>
+        </div>
+        <p v-if="!goods.length" class="goods-empty">
+          {{ loading || busy ? '正在加载兑换商店…' : '暂无兑换商品，或兑换商店未返回' }}
         </p>
-        <MilkTeaWorkPanel v-if="modal === 'work'" :state="state" :now="nowSec" :blocked="blocked" @action="act" @open="open" />
-        <MilkTeaExchangePanel v-else-if="modal === 'exchange'" :state="state" :now="nowSec" :blocked="blocked" @open="open" />
-        <MilkTeaRewardsPanel v-else-if="modal === 'rewards' || modal === 'fund'" :state="state" :blocked="blocked" :section="modal" @action="act" @native="open('invite')" />
-        <template v-else-if="modal === 'automation'">
-          <p v-if="contextError" class="tea-error" role="alert">
-            {{ contextError }}
-          </p>
-          <div class="tea-automation-summary">
-            <b>{{ automation ? `${automationEnabled} 项开启 · ${automationOptions.length - automationEnabled} 项关闭` : contextLoading ? '读取中' : '尚未读取' }}</b><small>状态只读</small>
+      </main>
+      <main v-else-if="state.work" class="paper work-paper" :style="{ backgroundImage: `url(${img('img_s4_commonBg')})` }">
+        <div class="work-scene">
+          <img :src="img('img_S4MyJob_bg_3')" alt=""><div class="work-sign" :style="{ backgroundImage: `url(${img('img_S4MyJob_bg_4')})` }">
+            {{ state.work.my_shift ? '工作中' : '空闲中' }}
           </div>
-          <div v-for="option in automationOptions" :key="option.key" class="tea-automation-row">
-            <span>{{ option.label }}</span><MilkTeaAutomationStatus :enabled="automation ? automation[option.key] === true : null" />
-          </div>
-          <RouterLink class="tea-button" to="/settings?tab=activity-config" @click="close">
-            账号设置<span class="i-carbon-arrow-right" aria-hidden="true" />
-          </RouterLink>
-        </template>
-        <template v-else-if="modal === 'recipes'">
-          <article v-for="recipe in state.recipes" :key="String(recipe.recipe_id)" class="tea-recipe-detail-row">
-            <img :src="recipe.config?.image || teaImage('img_s4TeaUI_tea')" alt=""><div>
-              <b>{{ recipe.recipe_name }}</b><p class="tea-muted">
-                {{ recipe.unlocked ? '已解锁' : '未解锁' }} · {{ teaNumber(recipe.token_price) }} 奶茶券 / 杯
-              </p>
-            </div><button type="button" class="tea-button" :disabled="blocked" @click="open(`recipe:${recipe.recipe_id}`)">
-              配方详情
-            </button>
-          </article>
-        </template>
-        <template v-else-if="modal === 'create' || modal === 'rename'">
-          <label class="tea-label">店名<input v-model="shopName" class="tea-input tea-name-input" maxlength="8" :disabled="blocked" aria-label="店名"></label>
-          <p class="tea-muted">
-            2–8 个字符
-          </p>
-          <p v-if="modal === 'rename' && Number(state.summary.rename_cd_until_at) > nowSec" class="tea-rule-note">
-            下次可修改时间：{{ teaDate(state.summary.rename_cd_until_at) }}
-          </p>
-          <div v-if="modal === 'create' && state.summary.opening_gift_preview?.length" class="tea-rewards">
-            <MilkTeaRewardIcon v-for="item in state.summary.opening_gift_preview" :key="String(item.id)" :item="item" named />
-          </div>
-        </template>
-        <template v-else-if="selectedGoods">
-          <div class="tea-product">
-            <img v-if="selectedGoods.items[0]?.image" :src="selectedGoods.items[0].image" :alt="selectedGoods.name"><div>
-              <b>{{ selectedGoods.name }}</b><p class="tea-muted">
-                {{ selectedGoods.desc }}
-              </p>
-            </div>
-          </div>
-          <h3 class="tea-subheading">
-            兑换内容
-          </h3><div class="tea-rewards">
-            <MilkTeaRewardIcon v-for="item in selectedGoods.items" :key="String(item.id)" :item="item" named />
-          </div>
-          <div class="tea-purchase-quantity">
-            <span>兑换数量</span><div class="tea-stepper">
-              <button type="button" aria-label="减少兑换数量" :disabled="blocked || purchaseCount <= 1 || !purchaseMax" @click="purchaseCount = Math.max(1, purchaseCount - 1)">
-                <span class="i-carbon-subtract" aria-hidden="true" />
-              </button>
-              <input v-model.number="purchaseCount" type="number" min="1" :max="Math.max(1, purchaseMax)" step="1" aria-label="兑换数量" :disabled="blocked || !purchaseMax" @change="clampPurchase">
-              <button type="button" aria-label="增加兑换数量" :disabled="blocked || purchaseCount >= purchaseMax || !purchaseMax" @click="purchaseCount = Math.min(purchaseMax, purchaseCount + 1)">
-                <span class="i-carbon-add" aria-hidden="true" />
-              </button>
-            </div><button type="button" class="tea-link" :disabled="blocked || !purchaseMax" @click="purchaseCount = purchaseMax">
-              最大
+        </div>
+        <template v-if="state.work.my_shift">
+          <h3>{{ state.work.my_shift.shop_name }}</h3><p>{{ state.work.my_shift.talent_name }} · {{ duration(Number(state.work.my_shift.end_at) - now / 1000) }}后下班</p><div class="interactions">
+            <button v-for="interaction in state.interactions" :key="interaction.interaction_id" class="gold-button" :disabled="busy || state.work.interact_done || state.phase !== 'business'" @click="act('interact', { interactionType: interaction.interaction_id })">
+              {{ interaction.name }}
             </button>
           </div>
-          <input v-model.number="purchaseCount" class="tea-purchase-range" type="range" min="1" :max="Math.max(1, purchaseMax)" aria-label="滑动选择兑换数量" :disabled="blocked || purchaseMax <= 1">
-          <p class="tea-muted">
-            {{ selectedGoods.remaining == null ? '不限购' : `剩余限购 ${teaNumber(selectedGoods.remaining)}` }} · 当前最多可兑换 {{ teaNumber(purchaseMax) }}
-          </p>
-          <div class="tea-purchase-costs">
-            <span>合计消耗</span><span v-for="cost in selectedGoods.costs" :key="String(cost.id)" class="tea-price"><img v-if="teaCurrencyImage(cost)" :src="teaCurrencyImage(cost)" :alt="cost.name"><span v-else>{{ cost.name }}</span><b class="tea-number">{{ teaNumber(totalCost(cost)) }}</b></span>
-          </div>
         </template>
-        <template v-else-if="modal === 'hireList'">
-          <div class="tea-hire-options">
-            <fieldset class="tea-hire-durations">
-              <legend>雇佣时长</legend><label v-for="duration in state.durations" :key="duration.duration_id" class="tea-hire-duration"><input v-model.number="hireDuration" type="radio" name="tea-hire-duration" :value="duration.duration_id" :disabled="blocked" @change="loadRecords('hireList', { durationId: hireDuration })"><span><b>{{ duration.duration_sec / 3600 }} 小时</b><small v-for="cost in duration.duration_cost.split(';').filter(Boolean)" :key="cost">{{ teaNumber(cost.split(':')[1]) }} {{ cost.split(':')[0] === '1041' ? '奶茶券' : `物品 ${cost.split(':')[0]}` }} / 人</small></span></label>
-            </fieldset>
-            <label class="tea-label">员工位<select v-model.number="hireSlot" class="tea-select" :disabled="blocked || !availableSlots.length"><option v-if="!availableSlots.length" :value="0">暂无空闲位置</option><option v-for="slot in availableSlots" :key="slot" :value="slot">员工位 {{ slot + 1 }}</option></select></label>
-          </div>
-          <p v-if="hireReason" class="tea-rule-note">
-            {{ hireReason }}
-          </p>
-          <p v-if="busy" class="tea-inline-state">
-            正在读取员工列表…
-          </p>
-          <template v-else-if="hireRecords">
-            <p class="tea-muted">
-              本次工资 {{ teaNumber(hireRecords.wage_total) }} 奶茶券 · 当前余额 {{ teaNumber(teaBalance(state, '1041')) }}
-            </p>
-            <p v-if="!hireCandidates.length" class="tea-inline-state">
-              暂无可雇佣员工
-            </p>
-            <article v-for="worker in hireCandidates" :key="String(worker.friend.gid)" class="tea-hire-candidate">
-              <span class="tea-avatar"><img v-if="worker.is_robot" :src="teaImage('hamster-idle')" alt=""><span v-else class="i-carbon-user" aria-hidden="true" /></span>
-              <div><b>{{ worker.friend.name }}</b><p>{{ worker.talent_name }} · {{ worker.is_robot ? '实习员工' : '好友' }}</p></div>
-              <button type="button" class="tea-button" :disabled="blocked || !!hireReason || !teaCandidateAvailable(worker, nowSec) || teaInteger(hireRecords.wage_total) <= 0n || teaInteger(teaBalance(state, '1041')) < teaInteger(hireRecords.wage_total) || Number(hireRecords.duration_id) !== Number(hireDuration)" @click="hire(worker)">
-                {{ !teaCandidateAvailable(worker, nowSec) ? '暂不可雇佣' : '确认雇佣' }}
-              </button>
-            </article>
+        <button v-else class="gold-button invite" @click="open('invite')">
+          ➤ 邀请好友雇佣我
+        </button>
+        <h3 class="record-title">
+          兼职记录
+        </h3><div v-if="!state.work.slips.length" class="empty-work">
+          <img :src="img('img_s4_null1')" alt=""><p>暂无工作记录</p>
+        </div><div v-for="slip in state.work.slips" :key="slip.shift_id" class="work-record">
+          <strong>{{ slip.shop_name }}</strong><p>{{ date(Number(slip.begin_at)) }} — {{ date(Number(slip.end_at)) }}</p>
+        </div><button v-if="state.summary?.has_unclaimed_wage" class="gold-button" :disabled="busy" @click="act('wages')">
+          领取工资
+        </button>
+      </main>
+      <main v-else class="paper work-paper" :style="{ backgroundImage: `url(${img('img_s4_commonBg')})` }">
+        <p class="work-empty">
+          {{ loading || busy ? '正在加载我的工作数据…' : '暂未读取到打工数据，请点击刷新或稍后再试' }}
+        </p>
+      </main>
+      <nav class="milk-tabs" :style="{ backgroundImage: `url(${img('img_s4Main_bottomBg')})` }">
+        <button v-for="(t, i) in (['shop', 'exchange', 'work'] as const)" :key="t" :class="{ active: tab === t }" @click="tab = t">
+          <img :src="img(`img_s4Main_${tab === t ? 'tabSelect' : 'tab'}${[0, 2, 3][i]}`)" :alt="['我的店铺', '兑换商店', '我的工作'][i]">
+        </button>
+      </nav>
+      <MilkTeaShopDialogs v-if="['upgrade', 'sales', 'rank', 'share', 'fund'].includes(modal)" :kind="modal" :state="state" :records="records" :busy="busy" :error="error" @close="modal = ''" @action="act" />
+      <MilkTeaCraftDialog v-else-if="modal === 'craft'" :state="state" :busy="busy" :loading="loading" :error="error" @close="modal = ''" @craft="act('craft', $event)" />
+      <div v-else-if="modal" class="modal-mask" @click.self="modal = ''">
+        <section class="milk-modal">
+          <button class="modal-close" @click="modal = ''">
+            ×
+          </button>
+          <template v-if="modal === 'create' || modal === 'rename'">
+            <h2>{{ modal === 'create' ? '开店营业' : '修改店名' }}</h2><input v-model="shopName" maxlength="8" aria-label="店名"><button class="gold-button" :disabled="busy" @click="act(modal, { shopName })">
+              确认
+            </button>
           </template>
-        </template>
-        <template v-else-if="modal === 'boost' && state.shop">
-          <div class="tea-product">
-            <img :src="teaImage('icon_s4_boost')" alt=""><div>
-              <b>宣传喇叭 ×{{ boostCount }}</b><p class="tea-muted">
-                现有 {{ teaNumber(teaBalance(state, state.shop.sales_item_id)) }} 个
+
+          <template v-else-if="modal.startsWith('goods:')">
+            <template v-for="g in state.goods.filter((x: any) => `goods:${x.id}` === modal)" :key="g.id">
+              <h2>兑换</h2>
+              <div class="purchase-product">
+                <img v-if="g.items[0]?.image" :src="g.items[0].image" :alt="g.name">
+                <div><strong>{{ g.name }}</strong><p>{{ g.desc }}</p></div>
+              </div>
+              <div class="purchase-controls">
+                <button aria-label="减少兑换数量" :disabled="busy || purchaseCount <= 1 || !purchaseMax" @click="purchaseCount = Math.max(1, Number(purchaseCount) - 1)">
+                  −
+                </button>
+                <input v-model.number="purchaseCount" type="number" min="1" :max="Math.max(1, purchaseMax)" step="1" aria-label="兑换数量" :disabled="busy || !purchaseMax" @change="clampPurchase">
+                <button aria-label="增加兑换数量" :disabled="busy || purchaseCount >= purchaseMax || !purchaseMax" @click="purchaseCount = Math.min(purchaseMax, Number(purchaseCount) + 1)">
+                  ＋
+                </button>
+                <button :disabled="busy || !purchaseMax" @click="purchaseCount = purchaseMax">
+                  最大
+                </button>
+              </div>
+              <input v-model.number="purchaseCount" class="purchase-range" type="range" min="1" :max="Math.max(1, purchaseMax)" step="1" aria-label="滑动选择兑换数量" :disabled="busy || purchaseMax <= 1">
+              <p class="purchase-limit">
+                {{ g.limit_label }}剩余限购 {{ g.remaining === null ? '不限' : g.remaining }} · 当前最多可兑换 {{ purchaseMax }}
               </p>
-            </div>
-          </div>
-          <div class="tea-purchase-quantity">
-            <span>使用数量</span><div class="tea-stepper">
-              <button type="button" aria-label="减少宣传喇叭数量" :disabled="blocked || boostCount <= 1" @click="boostCount = Math.max(1, boostCount - 1)">
-                <span class="i-carbon-subtract" aria-hidden="true" />
+              <div class="purchase-costs">
+                <span v-for="cost in g.costs" :key="cost.id"><img v-if="currencyIcon(cost)" :src="currencyIcon(cost)" :alt="cost.name"><span v-else>{{ cost.name }}</span>{{ totalCost(cost) }}</span>
+              </div>
+              <button class="gold-button" :disabled="busy || loading || !validPurchase || !g.unlocked || g.paid || state.actionAvailability?.exchange === false" :title="state.actionAvailability?.exchange === false ? '兑换商店未开放或已结束' : ''" @click="act('buy', { goodsId: g.id, count: purchaseCount })">
+                {{ g.paid ? '不支持钻石购买' : `兑换 ×${validPurchase ? purchaseCount : 0}` }}
               </button>
-              <input v-model.number="boostCount" type="number" min="1" :max="Math.max(1, boostMax)" step="1" aria-label="宣传喇叭数量" :disabled="blocked || !boostMax" @change="clampBoost">
-              <button type="button" aria-label="增加宣传喇叭数量" :disabled="blocked || boostCount >= boostMax" @click="boostCount = Math.min(boostMax, boostCount + 1)">
-                <span class="i-carbon-add" aria-hidden="true" />
-              </button>
-            </div><button type="button" class="tea-link" :disabled="blocked || !boostMax" @click="boostCount = boostMax">
-              最大
+            </template>
+          </template>
+          <template v-else-if="modal === 'hireList'">
+            <h2>雇佣员工</h2><p v-if="!records">
+              {{ busy ? '加载中…' : '暂无可雇佣员工' }}
+            </p><button v-for="worker in [...(records?.friends || []), ...(records?.robots || [])]" :key="worker.friend?.gid" class="recipe-row" :disabled="busy || Number(worker.state) !== 0 || state.actionAvailability?.hire === false" :title="state.actionAvailability?.hire === false ? '结算期不可雇佣' : ''" @click="act('hire', { targetGid: worker.friend?.gid })">
+              {{ worker.friend?.name }} · {{ worker.talent_name }} · {{ hireHours ? `${hireHours}小时` : '时长未确认' }} 🎟{{ records?.wage_total }}
             </button>
-          </div>
-          <p class="tea-next-unlock">
-            预计售出 {{ teaNumber(teaInteger(state.shop.boost_cups_per_use) * BigInt(boostPreviewCount)) }} 杯
-          </p>
-          <div class="tea-rewards">
-            <MilkTeaRewardIcon v-for="item in boostPreviewRewards" :key="String(item.id)" :item="item" named />
-          </div>
-          <p class="tea-rule-note">
-            仅消耗已有宣传喇叭，不自动补购，不消耗钻石。
-          </p>
-        </template>
-        <template v-else-if="selectedInteraction">
-          <p>{{ teaPlainText(selectedInteraction.des).replace(/\{\d+\}/g, '对应数量') }}</p>
-          <p class="tea-rule-note">
-            本班剩余互动 {{ Math.max(0, Number(state.work.my_shift?.interact_limit || 0) - Number(state.work.my_shift?.interact_count || 0)) }} 次。执行结果以服务端结算为准。
-          </p>
-        </template>
-        <template v-else-if="selectedRecipe">
-          <div class="tea-material-summary">
-            <img :src="selectedRecipe.config?.image || teaImage('img_s4TeaUI_tea')" :alt="selectedRecipe.recipe_name"><div><h3>{{ selectedRecipe.recipe_name }}</h3><p>{{ selectedRecipe.unlocked ? '已解锁' : '未解锁' }}</p></div>
-          </div>
-          <p>{{ teaPlainText(selectedRecipe.config?.drink_desc) }}</p>
-          <div class="tea-purchase-costs">
-            <span>每杯售出价格</span><span class="tea-price"><img :src="teaImage('icon_s4_ticket')" alt="奶茶券">{{ teaNumber(selectedRecipe.token_price) }}</span><span class="tea-price"><img src="/game-config/resource-icons/gold.png" alt="金币">{{ teaNumber(selectedRecipe.coin_price) }}</span>
-          </div>
-          <p v-if="!selectedRecipe.unlocked" class="tea-rule-note">
-            {{ state.levels?.find(level => level.recipe_names?.includes(selectedRecipe!.recipe_name))?.level ? `店铺 ${state.levels.find(level => level.recipe_names?.includes(selectedRecipe!.recipe_name))?.level} 级解锁` : '暂未解锁' }}
-          </p>
-        </template>
-        <template v-else-if="modal === 'rules'">
-          <dl>
-            <div class="tea-effect">
-              <dt>活动开始</dt><dd>{{ teaDate(state.startTime) }}</dd>
-            </div><div class="tea-effect">
-              <dt>进入结算</dt><dd>{{ teaDate(state.settleTime) }}</dd>
-            </div><div class="tea-effect">
-              <dt>活动结束</dt><dd>{{ teaDate(state.endTime) }}</dd>
-            </div><div class="tea-effect">
-              <dt>时区</dt><dd>UTC+8 / Asia/Shanghai</dd>
-            </div>
-          </dl>
-          <p v-if="state.rules" class="tea-rule-note">
-            {{ teaPlainText(state.rules) }}
-          </p>
-          <img :src="teaImage('img_S4_rule1')" alt="活动规则" style="display: block; width: 100%; margin-top: 18px">
-        </template>
-        <p v-else class="tea-rule-note">
-          此功能需要 QQ 原生分享，网页不会直接发送邀请或分享。
-        </p>
-        <template #footer>
-          <button type="button" class="tea-button" :disabled="busy" @click="close">
-            关闭
-          </button>
-          <button v-if="modal === 'create' || modal === 'rename'" type="button" class="tea-button tea-button--primary" :disabled="blocked || !teaNameValid(shopName) || (modal === 'rename' && Number(state.summary.rename_cd_until_at) > nowSec)" @click="act(modal, { shopName: shopName.trim() })">
-            {{ modal === 'create' ? '确认开店' : '保存店名' }}
-          </button>
-          <button v-else-if="selectedGoods" type="button" class="tea-button tea-button--primary" :disabled="blocked || !validPurchase || !!teaGoodsReason(selectedGoods, phase!)" @click="act('buy', { goodsId: selectedGoods.id, count: purchaseCount })">
-            {{ selectedGoods.paid ? '不支持钻石购买' : '确认兑换' }}
-          </button>
-          <button v-else-if="modal === 'boost'" type="button" class="tea-button tea-button--primary" :disabled="blocked || !boostMax || !!teaActionReason(state, 'boost', { count: boostCount }, nowSec)" @click="act('boost', { count: boostCount })">
-            使用 {{ boostCount }} 个
-          </button>
-          <button v-else-if="selectedInteraction" type="button" class="tea-button tea-button--primary" :disabled="blocked || !!teaActionReason(state, 'interact', { interactionType: selectedInteraction.interaction_id }, nowSec)" @click="act('interact', { interactionType: selectedInteraction.interaction_id })">
-            确认互动
-          </button>
-          <button v-else-if="selectedRecipe?.unlocked && selectedRecipe.is_advanced" type="button" class="tea-button tea-button--primary" :disabled="blocked || phase !== 'business'" @click="craft([])">
-            选材制作
-          </button>
-        </template>
-      </MilkTeaDialog>
-    </template>
-  </section>
+          </template>
+
+          <template v-else-if="modal === 'rules'">
+            <h2>活动说明</h2><p>营业期结束：{{ date(state.settleTime) }}</p><p>结算期结束：{{ date(state.endTime) }}</p><img :src="img('img_S4_rule1')" alt="活动规则" style="width:100%">
+          </template>
+
+          <template v-else>
+            <h2>{{ ({ invite: '邀请好友雇佣我' } as any)[modal] }}</h2><p>{{ modal === 'invite' ? '此功能需要 QQ 原生分享' : '' }}</p>
+          </template>
+        </section>
+      </div>
+    </div>
+  </div>
 </template>
+
+<style scoped>
+.milk-host {
+  max-width: 620px;
+  margin: auto;
+}
+.milk-message,
+.milk-error {
+  padding: 18px;
+  text-align: center;
+}
+.milk-error {
+  color: #b42318;
+  background: #fff1e8;
+}
+.milk-game {
+  position: relative;
+  width: var(--game-width, 100%);
+  margin-inline: auto;
+  aspect-ratio: 900/1600;
+  background-size: 100% 100%;
+  overflow: hidden;
+  color: #835535;
+  font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  container-type: inline-size;
+}
+.milk-game.exchange,
+.milk-game.work {
+  background-size: 100% auto;
+  background-repeat: no-repeat;
+  background-color: #eecf91;
+}
+.milk-game button {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background-color: transparent;
+}
+.milk-game button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.image-button img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.image-button {
+  padding: 0;
+}
+.milk-header {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 20%;
+  z-index: 2;
+}
+.back {
+  position: absolute;
+  left: 3%;
+  top: 40%;
+  width: 9%;
+}
+.logo {
+  position: absolute;
+  top: 40%;
+  left: 14%;
+  width: 34%;
+}
+.countdown {
+  position: absolute;
+  top: 68%;
+  left: 11%;
+  display: flex;
+  align-items: center;
+  gap: 2cqw;
+  color: #fff;
+  font-weight: 800;
+  font-size: 3.2cqw;
+}
+.countdown-time {
+  display: flex;
+  align-items: center;
+  gap: 0.7cqw;
+  padding: 0.55cqw 1.8cqw;
+  border-radius: 10cqw;
+  background: #62462ba6;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.countdown-time svg {
+  width: 3cqw;
+  height: 3.4cqw;
+  flex-shrink: 0;
+}
+.countdown button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: #fff7dfed !important;
+  border-radius: 50%;
+  color: #99724e !important;
+  width: 5.8cqw;
+  height: 5.8cqw;
+  box-shadow: 0 0 0 0.65cqw #fff7df55;
+  font-size: 5cqw;
+  font-weight: 900;
+  line-height: 1;
+}
+.balances {
+  position: absolute;
+  right: 4%;
+  top: 40%;
+  width: 20%;
+  font-size: 3.2cqw;
+  font-weight: 900;
+}
+.balances > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #fff9e8dd;
+  border-radius: 30px;
+  margin-bottom: 8%;
+  padding: 0 5%;
+}
+.balances img {
+  width: 34%;
+}
+/* Positions use the full 900 × 1600 game canvas, matching the official portrait view. */
+.milk-game.shop {
+  background-size: 128% auto;
+  background-position: center center;
+  background-repeat: no-repeat;
+}
+.shop-scene {
+  position: absolute;
+  inset: 0;
+}
+.shop-sign {
+  position: absolute;
+  top: 17.6%;
+  left: 5%;
+  width: 90%;
+  height: 8.2%;
+  box-sizing: border-box;
+  padding: 1.4cqw 3cqw;
+  /* The source includes hanging rods and transparent margins above the board. */
+  background-size: 100% 156%;
+  background-position: center 72%;
+  background-repeat: no-repeat;
+  display: grid;
+  grid-template-columns: 19% 60% 21%;
+  align-items: center;
+  color: #fff8de;
+  text-align: center;
+  font-size: 2.8cqw;
+  line-height: 1.2;
+  z-index: 3;
+}
+.shop-sign > div,
+.shop-sign > button {
+  min-width: 0;
+}
+.shop-sign strong {
+  font-size: 3.7cqw;
+  line-height: 1.3;
+}
+.shop-sign p {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7cqw;
+  margin: 0.5cqw 0 0;
+  font-weight: 800;
+}
+.revenue-ticket {
+  width: 4.5cqw;
+  height: 3.2cqw;
+  object-fit: contain;
+}
+.shop-level {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  line-height: 1.1;
+}
+.shop-level b {
+  width: 10cqw;
+  height: 6.5cqw;
+  line-height: 6.5cqw;
+  font-size: 4cqw;
+  background: url('/activity/milk-tea/img_s4TeaUI_hotBg.png') center / contain no-repeat;
+}
+.edit {
+  width: 5cqw;
+  height: 5cqw;
+  vertical-align: middle;
+  margin-left: 1cqw;
+}
+.upgrade {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  font-weight: 800 !important;
+  line-height: 1.1;
+}
+.upgrade img {
+  width: 7cqw;
+  height: 7cqw;
+}
+.drink-shelf {
+  position: absolute;
+  top: 24.5%;
+  left: 9%;
+  right: 9%;
+  height: 8.2%;
+  display: flex;
+  gap: 0.8cqw;
+  overflow: hidden;
+}
+.drink {
+  position: relative;
+  flex: 0 0 17.2%;
+  min-width: 0;
+  box-sizing: border-box;
+  background: linear-gradient(150deg, #fff0c9 75%, #ba9473 75%);
+  border: 0.45cqw solid #d2a157;
+  border-radius: 0 0 1.5cqw 1.5cqw;
+}
+.drink > img {
+  width: 100%;
+  height: 86%;
+  object-fit: contain;
+}
+.drink > span {
+  position: absolute;
+  bottom: 0;
+  right: 5%;
+  font-size: 2.8cqw;
+  line-height: 1.1;
+  color: #fff0d5;
+  font-weight: 900;
+  text-shadow: 0.15cqw 0.15cqw #916d50;
+}
+.drink.locked {
+  display: grid;
+  place-items: start center;
+  background: #fff0c9;
+}
+.drink .locked-cup {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  width: 65%;
+  height: 70%;
+  display: grid;
+  place-items: center;
+  background: #998261;
+  clip-path: polygon(0 0, 100% 0, 82% 100%, 18% 100%);
+}
+.locked-cup img {
+  width: 30%;
+  height: 35%;
+  object-fit: contain;
+}
+.selling {
+  position: absolute;
+  top: 33.2%;
+  left: 20%;
+  right: 20%;
+  font-size: 2.9cqw;
+  line-height: 1.3;
+  text-align: center;
+  font-weight: 900;
+  color: #fff4d9;
+  text-shadow: 0.2cqw 0.2cqw #976744;
+}
+.cashier {
+  position: absolute;
+  top: 41.1%;
+  left: 6%;
+  width: 16%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 3cqw;
+}
+.cashier-orb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  background: url('/activity/milk-tea/img_s4TeaUI_bubble.png') center / 130% 130% no-repeat;
+}
+.cashier-orb > img {
+  position: absolute;
+  left: 15%;
+  top: 15%;
+  width: 70%;
+  height: 60%;
+  object-fit: contain;
+}
+.cashier-orb > b {
+  position: absolute;
+  right: 15%;
+  bottom: 12%;
+  max-width: 80%;
+  font-size: 2.8cqw;
+  color: #fff4d9;
+  text-shadow: 0.2cqw 0.2cqw #915932;
+  line-height: 1;
+}
+.cashier > span {
+  width: 100%;
+  margin-top: -0.5cqw;
+  text-align: center;
+  white-space: nowrap;
+  background: url('/activity/milk-tea/img_s4TeaUI_bubbleBg.png') center / 100% 100% no-repeat;
+  font-weight: 800;
+  line-height: 1.6;
+}
+.employees {
+  position: absolute;
+  top: 38.7%;
+  left: 25%;
+  right: 17%;
+  height: 23.8%;
+  display: flex;
+  align-items: end;
+  gap: 5%;
+}
+.employee {
+  position: relative;
+  width: 50%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  font-size: 3cqw;
+  color: #fff8e4;
+  text-shadow: 0.2cqw 0.2cqw 0.2cqw #694429;
+}
+.employee > strong {
+  flex-shrink: 0;
+  font-size: 3.4cqw;
+  line-height: 1.4;
+}
+.employee > span {
+  flex-shrink: 0;
+  background: #a07853;
+  padding: 0 1.2cqw;
+  border: 0.2cqw solid #d4b38f;
+  border-radius: 2cqw;
+  font-size: 2.5cqw;
+  line-height: 1.4;
+}
+.employee > b {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  background: #4b4741;
+  border: 0.7cqw solid #d6a264;
+  border-radius: 1.5cqw;
+  padding: 0.3cqw 1cqw;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+.hamster {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  margin-bottom: 4cqw;
+  background-size: contain;
+  background-position: center bottom;
+  transform: scaleX(-1);
+  background-repeat: no-repeat;
+}
+.locked-worker {
+  overflow: hidden;
+}
+.locked-worker > img {
+  position: absolute;
+  bottom: 3cqw;
+  width: 100%;
+  height: 76%;
+  object-fit: contain;
+  object-position: center bottom;
+}
+.locked-worker > span {
+  position: absolute;
+  bottom: 24%;
+  padding: 0;
+  width: 100%;
+  text-align: center;
+  background: none;
+  border: 0;
+  color: #f4ba6a;
+  font-weight: 800;
+  font-size: 2.8cqw;
+  white-space: nowrap;
+}
+.locked-worker span img {
+  display: inline-block;
+  width: 5.5cqw;
+  height: 7cqw;
+  margin-bottom: 2cqw;
+}
+.shop-actions {
+  position: absolute;
+  top: 28.4%;
+  right: 1%;
+  width: 15%;
+  display: flex;
+  flex-direction: column;
+  gap: 2.2cqw;
+  z-index: 4;
+}
+.shop-actions button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 2.9cqw;
+  font-weight: 800;
+  line-height: 1.1;
+  color: #fff;
+  text-shadow: 0.2cqw 0.2cqw 0.2cqw #684833;
+  white-space: nowrap;
+}
+.shop-actions img {
+  height: 11cqw;
+}
+.gold-button {
+  background: #ffd062 !important;
+  border: 4px solid #7b4b32 !important;
+  border-radius: 22px;
+  padding: 8px 18px !important;
+  font-weight: 900 !important;
+  box-shadow: inset 0 0 0 3px #ffe5a0;
+  color: #7a4b29 !important;
+}
+.make.gold-button {
+  position: absolute;
+  top: 69.7%;
+  left: 33%;
+  width: 41%;
+  height: 8.2%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1cqw;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 5cqw !important;
+  background: url('/activity/milk-tea/img_s4_btn0.png') center / 100% 100% no-repeat !important;
+}
+.make-cup {
+  width: 5cqw;
+  height: 6cqw;
+  background: #80502d;
+  clip-path: polygon(10% 15%, 68% 15%, 85% 0, 95% 4%, 80% 22%, 90% 28%, 73% 100%, 25% 100%);
+}
+.employ {
+  align-self: center;
+  background: #ffdc84 !important;
+  border-radius: 1.5cqw;
+  padding: 1.5cqw !important;
+}
+.paper {
+  position: absolute;
+  top: 21%;
+  left: 0;
+  right: 0;
+  bottom: 9%;
+  background-size: 100% 100%;
+  padding: 8% 10% 6%;
+  overflow: auto;
+}
+.exchange-paper {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.exchange-paper .shop-filters {
+  flex-shrink: 0;
+}
+.exchange-paper .goods-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-content: start;
+  overscroll-behavior-y: contain;
+}
+.shop-filters {
+  display: flex;
+  border: 3px solid #dca74b;
+  border-radius: 40px;
+  background: #ffdc85;
+  margin: 0 0 4%;
+  padding: 1%;
+}
+.shop-filters button {
+  flex: 1;
+  font-size: 3.5cqw;
+  font-weight: 900;
+  border-radius: 30px;
+  padding: 2% 0;
+}
+.shop-filters .selected {
+  background: #9c6b44;
+  color: #fff;
+}
+.goods-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3cqw 2cqw;
+}
+.goods {
+  position: relative;
+  aspect-ratio: 240/320;
+  background-size: 100% 100%;
+  padding: 6% 5% 8% !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+.goods strong {
+  font-size: 2.8cqw;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.goods > img {
+  width: 85%;
+  height: 52%;
+  object-fit: contain;
+}
+.goods small {
+  font-size: 2.3cqw;
+  font-weight: 700;
+}
+.goods > b {
+  font-size: 2.6cqw;
+  color: #f35e46;
+  overflow-wrap: anywhere;
+}
+.goods-costs,
+.goods-costs > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6cqw;
+}
+.goods-costs {
+  flex-wrap: wrap;
+}
+.goods-costs img {
+  width: 4.5cqw;
+  height: 4.5cqw;
+  object-fit: contain;
+}
+.goods.unavailable {
+  filter: saturate(0.45);
+  opacity: 0.65;
+}
+.goods-lock {
+  position: absolute;
+  top: 35%;
+  text-align: center;
+  font-size: 2.8cqw;
+  font-weight: 900;
+}
+.work-paper {
+  text-align: center;
+}
+.goods-empty,
+.work-empty {
+  margin-top: 8%;
+  text-align: center;
+  font-size: 3.2cqw;
+  font-weight: 900;
+  color: #9b9170;
+}
+.work-scene {
+  position: relative;
+  height: 38%;
+  margin-top: 3%;
+}
+.work-scene > img {
+  width: 90%;
+  height: 100%;
+  object-fit: contain;
+}
+.work-sign {
+  position: absolute;
+  right: -3%;
+  top: 0;
+  width: 40%;
+  height: 23%;
+  background-size: 100% 100%;
+  font-weight: 900;
+  font-size: 3cqw;
+  padding-top: 5%;
+  transform: rotate(10deg);
+  color: #ead3a9;
+}
+.invite {
+  font-size: 3.5cqw !important;
+}
+.record-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 3.5cqw;
+}
+.record-title:before,
+.record-title:after {
+  content: '';
+  flex: 1;
+  border-top: 3px dashed #936647;
+}
+.empty-work {
+  margin-top: 15%;
+  font-size: 3.3cqw;
+  font-weight: 900;
+  color: #9b9170;
+}
+.empty-work img {
+  width: 24%;
+}
+.work-record {
+  border-bottom: 1px dashed #a97d53;
+  font-size: 2.7cqw;
+  padding: 10px;
+}
+.interactions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.milk-tabs {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 10%;
+  background-size: 100% 100%;
+  display: flex;
+  justify-content: space-around;
+  z-index: 4;
+}
+.milk-tabs > button {
+  position: relative;
+  width: 23%;
+  height: 100%;
+  padding: 0;
+}
+.milk-tabs img {
+  position: relative;
+  height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+}
+.milk-tabs .tab-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.modal-mask {
+  position: absolute;
+  inset: 0;
+  background: #39261899;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5%;
+}
+.milk-modal {
+  position: relative;
+  max-height: 86%;
+  width: 100%;
+  overflow: auto;
+  background: #fff3d1;
+  border: 6px solid #a77446;
+  border-radius: 20px;
+  padding: 6%;
+  text-align: center;
+  font-size: 3cqw;
+}
+.milk-modal h2 {
+  font-size: 4cqw;
+}
+.modal-close {
+  position: absolute;
+  right: 3%;
+  top: 0;
+  font-size: 6cqw !important;
+}
+.milk-modal input {
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 20px;
+  background: #fff9e8;
+  border: 2px solid #c6a06b;
+  border-radius: 10px;
+}
+.purchase-product {
+  display: flex;
+  align-items: center;
+  gap: 3cqw;
+  text-align: left;
+}
+.purchase-product > img {
+  width: 16cqw;
+  height: 16cqw;
+  object-fit: contain;
+}
+.purchase-product > div {
+  flex: 1;
+  min-width: 0;
+}
+.purchase-product strong {
+  font-size: 4cqw;
+}
+.purchase-product p {
+  font-size: 2.8cqw;
+  line-height: 1.5;
+}
+.purchase-controls {
+  display: flex;
+  align-items: center;
+  gap: 2cqw;
+  margin-top: 3cqw;
+}
+.purchase-controls button {
+  min-width: 8cqw;
+  min-height: 8cqw;
+  border-radius: 1cqw;
+  background: #eac58b;
+  font-weight: 800;
+}
+.purchase-controls input {
+  min-width: 0;
+  flex: 1;
+  width: 0;
+  text-align: center;
+  font-size: 4cqw;
+  margin: 0;
+  padding: 1cqw;
+}
+.milk-modal .purchase-range {
+  padding: 0;
+  border: 0;
+  width: 100%;
+  margin: 3cqw 0 0;
+  accent-color: #9bc536;
+}
+.purchase-limit {
+  font-size: 2.6cqw;
+  line-height: 1.5;
+}
+.purchase-costs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2cqw;
+  margin: 2cqw 0 3cqw;
+  font-size: 3cqw;
+  font-weight: 800;
+}
+.purchase-costs span {
+  display: flex;
+  align-items: center;
+  gap: 1cqw;
+}
+.purchase-costs img {
+  width: 4cqw;
+  height: 4cqw;
+  object-fit: contain;
+}
+</style>

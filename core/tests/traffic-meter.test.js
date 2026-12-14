@@ -3,11 +3,7 @@ const test = require('node:test');
 
 const {
     TRAFFIC_RETENTION_MS,
-    TRAFFIC_ALERT_PEAK_RPS,
     createTrafficMeter,
-    isTrafficCongested,
-    formatCompact,
-    mergeWindowStats,
 } = require('../dist/utils/traffic-meter');
 
 test('速率按秒分桶：峰值和均值分开，能看出突发', () => {
@@ -60,7 +56,7 @@ test('reset 清空记账，新连接不从上一条连接继承速率', () => {
     for (let i = 0; i < 5; i++) m.recordOutbound('farm', 'Enter', t0);
     m.reset(t0 + 1000);
     assert.equal(m.snapshot(60_000, t0 + 1000).outbound, 0);
-    assert.equal(m.formatWindow(60_000, t0 + 1000).startsWith('rps=0 peak=0/s out=0'), true);
+    assert.equal(m.formatWindow(60_000, t0 + 1000).startsWith('速率 0/s · 峰值 0/s · 发 0 收 0'), true);
 });
 
 test('formatWindow 一行带齐取证字段', () => {
@@ -70,9 +66,10 @@ test('formatWindow 一行带齐取证字段', () => {
     m.recordInbound('push', t0 + 10);
 
     const line = m.formatWindow(10_000, t0 + 10);
-    assert.match(line, /rps=1\.2 peak=12\/s out=12 in\(回包=0,推送=1\)/);
-    assert.match(line, /班次\[farm:12\]/);
-    assert.match(line, /方法\[SellGoodsx12\]/);
+    // 主指标在前，归因在后；收发合起来看失衡，回包/推送分开看服务端是完全不回还是只回推送。
+    assert.match(line, /速率 1\.2\/s · 峰值 12\/s\(0s前\) · 发 12 收 1（回包 0 推送 1）/);
+    assert.match(line, /班次 农场12/);
+    assert.match(line, /方法 SellGoods×12/);
 });
 
 test('formatWindow 带出峰值那一秒距现在几秒：突发和静默是否同秒要能直接读出来', () => {
@@ -81,79 +78,30 @@ test('formatWindow 带出峰值那一秒距现在几秒：突发和静默是否�
     for (let i = 0; i < 10; i++) m.recordOutbound('farm', 'Bag', t0);
     m.recordOutbound('critical', 'Heartbeat', t0 + 5000);
 
-    assert.match(m.formatWindow(10_000, t0 + 5000), /峰值在-5s$/);
-    assert.equal(createTrafficMeter().formatWindow(10_000, t0).includes('峰值在'), false, '没有出站就不该有峰值时刻');
+    assert.match(m.formatWindow(10_000, t0 + 5000), /峰值 10\/s\(5s前\)/);
+    assert.equal(createTrafficMeter().formatWindow(10_000, t0).includes('前)'), false, '没有出站就不该有峰值时刻');
 });
 
-// ============ 常态降噪：只压正常流量，异常仍然即时全额 ============
+test('formatSummary 只给主指标，不带班次与方法：常规每分钟一条不能写成两百字', () => {
+    const m = createTrafficMeter();
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 12; i++) m.recordOutbound('farm', 'SellGoods', t0);
+    m.recordInbound('response', t0 + 10);
 
-function fakeStats(over = {}) {
-    return {
-        windowMs: 60000,
-        outbound: 60,
-        responseIn: 60,
-        pushIn: 5,
-        avgRps: 1,
-        peakRps: 3,
-        peakSec: 100,
-        coveredSec: 60,
-        byClass: [],
-        topMethods: [],
-        ...over,
-    };
-}
-
-test('正常流量不触发即时上报', () => {
-    assert.equal(isTrafficCongested(fakeStats()), false);
+    const line = m.formatSummary(10_000, t0 + 10);
+    assert.match(line, /^速率 1\.2\/s · 峰值 12\/s\(0s前\) · 发 12 收 1（回包 1 推送 0）$/);
+    assert.doesNotMatch(line, /班次|方法/, '摘要不该带归因，异常时才用 formatWindow');
 });
 
-test('峰值达到阈值触发即时上报', () => {
-    assert.equal(isTrafficCongested(fakeStats({ peakRps: TRAFFIC_ALERT_PEAK_RPS })), true);
-    assert.equal(isTrafficCongested(fakeStats({ peakRps: TRAFFIC_ALERT_PEAK_RPS - 1 })), false);
-});
+test('班次代号在日志里换成中文，单次调用不写 ×1', () => {
+    const m = createTrafficMeter();
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 3; i++) m.recordOutbound('friend', 'Visit', t0);
+    m.recordOutbound('farm', 'Bag', t0);
+    m.recordOutbound('critical', 'Heartbeat', t0);
 
-test('在途或排队堆积触发即时上报', () => {
-    assert.equal(isTrafficCongested(fakeStats(), { pending: 3 }), true);
-    assert.equal(isTrafficCongested(fakeStats(), { pending: 2 }), false);
-    assert.equal(isTrafficCongested(fakeStats(), { queued: 1 }), true);
-});
-
-test('有出站但零回包触发即时上报', () => {
-    assert.equal(isTrafficCongested(fakeStats({ outbound: 5, responseIn: 0 })), true);
-    assert.equal(isTrafficCongested(fakeStats({ outbound: 3, responseIn: 0 })), false, '少量出站不足以定性');
-});
-
-test('紧凑格式不含班次与方法明细', () => {
-    const text = formatCompact(fakeStats({ byClass: [['farm', 40]], topMethods: [['Harvest', 20]] }), '常态');
-    assert.match(text, /常态 1min/);
-    assert.match(text, /out=60/);
-    assert.doesNotMatch(text, /班次/);
-    assert.doesNotMatch(text, /方法/);
-});
-
-test('mergeWindowStats 累加总量并按总时长算均值', () => {
-    const merged = mergeWindowStats([
-        fakeStats({ outbound: 60, responseIn: 60, pushIn: 5, peakRps: 4 }),
-        fakeStats({ outbound: 120, responseIn: 118, pushIn: 9, peakRps: 6 }),
-        fakeStats({ outbound: 0, responseIn: 0, pushIn: 0, peakRps: 1 }),
-    ]);
-    assert.equal(merged.outbound, 180);
-    assert.equal(merged.responseIn, 178);
-    assert.equal(merged.pushIn, 14);
-    assert.equal(merged.peakRps, 6, '取整段内最大峰值');
-    assert.equal(merged.windowMs, 180000);
-    assert.equal(merged.avgRps, 1, '180 次 / 180s');
-});
-
-test('空窗口合并不除零', () => {
-    const merged = mergeWindowStats([]);
-    assert.equal(merged.windowMs, 0);
-    assert.equal(merged.avgRps, 0);
-    assert.equal(merged.peakRps, 0);
-});
-
-test('空快照不会被判定为拥塞', () => {
-    const snap = createTrafficMeter().snapshot(60000);
-    assert.equal(snap.outbound, 0);
-    assert.equal(isTrafficCongested(snap), false);
+    const line = m.formatWindow(10_000, t0 + 10);
+    assert.match(line, /班次 好友3 农场1 关键1/);
+    assert.match(line, /方法 Visit×3 Bag Heartbeat/, '只调用一次的方法不该出现 ×1');
+    assert.doesNotMatch(line, /farm:|friend:/, '不得再输出英文班次代号');
 });

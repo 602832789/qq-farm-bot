@@ -8,9 +8,9 @@ const hex = (value) => Buffer.from(String(value || ''), 'hex');
 /**
  * 明信片卡册（CardBookService）协议回归。
  *
- * 字节全部来自 2026-12-11 的抓包「明信片索要和解锁2.har」：
+ * 字节全部来自 2026-12-11 的两份抓包（「明信片索要和解锁2.har」与「图标解锁.har」）：
  *   GetDailyQuota        空 -> 08031001（{1:3, 2:1}）
- *   GetFriendCardCounts  回包 40B，4 个好友各 1 张
+ *   GetFriendCardCounts  回包 40B，4 个好友只带可交易位
  *   UnlockCardByFragment 请求解密后 4B = {1:card_id}，回包 err=1000019
  * 注意 SEND body 在抓包里是密文（e9d25b81），所以请求侧只能断言长度与 round-trip，
  * 不能用抓包 hex 直接比对。
@@ -57,7 +57,7 @@ test('GetCardBook 回包（图标解锁.har 原始 24B）解析出已收录的�
     assert.equal(Number(reply.cards[0].field_4), 1796984502);
     assert.equal(Number(reply.cards[0].field_6), 90003);
     assert.equal(Number(reply.cards[0].field_8), 90031);
-    // 卡册为空时回包 0B（早前抓包实测），解析结果同样是空列表
+    // 卡册为空时回包 0B，解析结果同样是空列表
     assert.equal(types.bookReply.decode(hex('')).cards.length, 0);
 });
 
@@ -95,7 +95,7 @@ test('GetFriendCardCounts 回包（抓包原始 40B）解出 4 个好友，且�
             ['1238250224', 0, 1],
         ],
     );
-    // 服务端一旦真的下发张数（field 2），必须解成 count 而不是别位
+    // 一旦真的下发张数（field 2），必须解成 count 而不是别位
     const withCount = types.holdersReply.decode(hex('120a08c3cbd6e30310031801'));
     assert.equal(Number(withCount.counts[0].count), 3);
     assert.equal(Number(withCount.counts[0].valid), 1);

@@ -1,10 +1,10 @@
+export {};
+
 import { httpRequest } from './http';
 import { requestLoginBuffer } from './appstore';
-import { requestTokenRefresh, SYZS_CHECK_LOGIN_URL, SYZS_REFRESH_URL } from './credentials';
+import { SYZS_CHECK_LOGIN_URL, SYZS_REFRESH_URL, requestTokenRefresh } from './credentials';
 import type { ChannelCredential, ExchangeContext, OAuthSpec, RefreshContext, ScanChannel } from './types';
 import { ChannelExchangeError } from './types';
-
-export {};
 
 const OAUTH_APP_ID = 'wxef99873dbfab493c';
 /** 手游助手是 Androws 重编译产物，宿主身份与应用宝相同，登录票据接口也共用。 */
@@ -64,9 +64,8 @@ function parseCookieText(raw: string): Map<string, string> {
 function cookiesFromHtml(html: string): Map<string, string> {
     const out = new Map<string, string>();
     const pattern = /document\.cookie\s*=\s*["']([^"']+)["']/g;
-    // 用 for 而不是 while (match = exec(...)) —— 后者会被 no-cond-assign 判为
-    // 「条件里赋值」，而这里确实需要边匹配边推进 lastIndex。
-    for (let match = pattern.exec(html); match !== null; match = pattern.exec(html)) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(html)) !== null) {
         for (const [name, value] of parseCookieText(match[1])) out.set(name, value);
     }
     return out;
@@ -93,16 +92,15 @@ function buildCallbackCredential(source: Map<string, string>, json: any, now: nu
 
 function assertScope(scope: string): void {
     if (scope && !scope.includes('snsapi_runtime_pcsdk')) {
-        // 少了运行时授权只能拿到普通登录态，换 loginBuffer 会被服务端以 10002 拒绝。
+        // 少了运行时授权只能拿到普通登录态，换 loginBuffer 会被上游以 10002 拒绝。
         throw new ChannelExchangeError('gameassist', 'oauth_callback', 'missing snsapi_runtime_pcsdk scope');
     }
 }
 
-/** 腾讯手游助手：当前默认且可用的扫码渠道，支持自动连回。 */
 export const gameassistChannel: ScanChannel = {
     id: 'gameassist',
     label: '腾讯手游助手',
-    description: '微信扫码 · 支持自动连回',
+    description: '微信扫码 · 与应用宝同宿主',
     hostAppId: HOST_APP_ID,
     canRefresh: true,
 

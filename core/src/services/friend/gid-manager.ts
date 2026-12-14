@@ -3,7 +3,7 @@
  */
 
 const { parentPort } = require('node:worker_threads');
-const { sendMsgAsync, getUserState, getGatewayLoad, networkEvents, GatewayError } = require('../../utils/network');
+const { sendMsgAsync, getGatewayLoad, getUserState, GatewayError, GatewayBusyError } = require('../../utils/network');
 const { isGatewayHealthyForBusiness, isGatewayYieldError } = require('../../utils/low-priority-gate');
 const { types } = require('../../utils/proto');
 const { toNum, toLong, log, logWarn, randomDelay } = require('../../utils/utils');
@@ -15,10 +15,6 @@ const {
 } = require('../../models/store');
 const { getInteractRecords } = require('../interact');
 
-/**
- * 整份名单的读取什么时候不该继续：网关让路、队列里已有请求在排队、或者网关已经不健康。
- * 这些都不是「这位好友有问题」，继续逐批排下去只会把故障连接压得更死。
- */
 function shouldStopFriendRead(error: any): boolean {
     return isGatewayYieldError(error) || String(error.message).includes('stage=pending')
         || !isGatewayHealthyForBusiness(getGatewayLoad());
@@ -33,27 +29,6 @@ const INVALID_KNOWN_FRIEND_GID_COOLDOWN_MS: number = 24 * 60 * 60 * 1000;
 
 let lastVisitorGidSyncAt: number = 0;
 const invalidKnownFriendGidCooldownUntil: Map<number, number> = new Map();
-const SUMMARY_RETRY_MS = 30 * 60_000;
-const missingSummaries = new Map<number, { retryAt: number; checking: boolean }>();
-let summaryGeneration = 0;
-
-function resetSummarySession(): void {
-    summaryGeneration++;
-    missingSummaries.clear();
-}
-networkEvents.on('disconnected', resetSummarySession);
-
-export function canScanFriend(gid: number): boolean {
-    return !missingSummaries.has(gid) && (invalidKnownFriendGidCooldownUntil.get(gid) ?? 0) <= Date.now();
-}
-
-export function hasDueFriendSummary(): boolean {
-    const now = Date.now();
-    for (const entry of missingSummaries.values()) {
-        if (!entry.checking && entry.retryAt <= now) return true;
-    }
-    return false;
-}
 
 // ============ 内部工具函数 ============
 
@@ -77,9 +52,15 @@ export function pruneInvalidKnownFriendGidCooldown(nowMs: number = Date.now()): 
     }
 }
 
+export function clearInvalidKnownFriendGidMarks(gids: any[]): void {
+    for (const gid of normalizeFriendGids(gids)) {
+        invalidKnownFriendGidCooldownUntil.delete(gid);
+    }
+}
+
 export function markKnownFriendGidInvalid(friendGid: any, nowMs: number = Date.now()): void {
-    const gid: number = Number(toNum(friendGid));
-    if (!Number.isSafeInteger(gid) || gid <= 0) return;
+    const gid: number = toNum(friendGid);
+    if (!gid) return;
     invalidKnownFriendGidCooldownUntil.set(gid, nowMs + INVALID_KNOWN_FRIEND_GID_COOLDOWN_MS);
 }
 
@@ -90,35 +71,6 @@ export function getInvalidKnownFriendGidSet(nowMs: number = Date.now()): Set<num
 
 export function clearAllInvalidKnownFriendGidCooldowns(): void {
     invalidKnownFriendGidCooldownUntil.clear();
-    resetSummarySession();
-}
-
-export function parseRpcErrorCode(error: any): number {
-    if (Number(error?.code) > 0) return Number(error.code);
-    const message: string = String((error && error.message) || error || '');
-    const match: RegExpMatchArray | null = message.match(/code=(\d+)/i);
-    return match ? (Number.parseInt(match[1], 10) || 0) : 0;
-}
-
-function isTransientNetworkError(error: any): boolean {
-    const message: string = String((error && error.message) || error || '');
-    if (!message) return false;
-    return [
-        '连接未打开',
-        '请求超时',
-        '请求已中断',
-        '连接关闭',
-        '连接已在加密途中关闭',
-        'worker exited',
-    ].some(keyword => message.includes(keyword));
-}
-
-export function isInvalidFriendAccessError(error: any, entered: boolean): boolean {
-    const code = parseRpcErrorCode(error);
-    if (!code || isTransientNetworkError(error)) return false;
-    const message = String(error?.errorMessage || error?.message || '');
-    if (code === 1001048 || /不是好友|非好友|好友关系不存在|not (?:a |your )?friends?\b/i.test(message)) return true;
-    return !entered && /(?:好友|玩家|用户|农场|GID)(?:已被删除|已删除|不存在|无效)|无效的?(?:好友|GID)|(?:friend|user|farm) not found|invalid (?:friend|gid)/i.test(message);
 }
 
 function getKnownFriendGidSyncIntervalMs(): number {
@@ -135,11 +87,8 @@ function getKnownFriendGidSyncRetryMs(): number {
 export function normalizeFriendGids(values: any[]): number[] {
     const normalized: number[] = [];
     for (const item of (Array.isArray(values) ? values : [])) {
-        // `toNum` 只是 Long→number 的转换：`Infinity || 0` 仍是 Infinity，`<= 0` 也拦不住；
-        // 数字字符串则会被原样返回（`'77' || 0 === '77'`）。统一 Number() 一次再判安全整数：
-        // 放过去的话会走到 toLong()，而 Long.fromNumber(Infinity) 是 int64 最大值，请求静默发错人。
-        const value: number = Number(toNum(item));
-        if (!Number.isSafeInteger(value) || value <= 0) continue;
+        const value: number = toNum(item);
+        if (value <= 0) continue;
         if (normalized.includes(value)) continue;
         normalized.push(value);
     }
@@ -156,8 +105,8 @@ export function dedupeFriendsByGid(friends: any[]): any[] {
     const result: any[] = [];
     const seen: Set<number> = new Set();
     for (const friend of (Array.isArray(friends) ? friends : [])) {
-        const gid: number = Number(toNum(friend && friend.gid));
-        if (!Number.isSafeInteger(gid) || gid <= 0 || seen.has(gid)) continue;
+        const gid: number = toNum(friend && friend.gid);
+        if (gid <= 0 || seen.has(gid)) continue;
         seen.add(gid);
         result.push(friend);
     }
@@ -175,11 +124,13 @@ export function buildFriendReply(friends: any[]): any {
 // ============ 公开函数 ============
 
 export function syncKnownFriendGidsFromFriends(friends: any[]): number[] {
-    const invalid = getInvalidKnownFriendGidSet();
-    const selfGid = toNum(getUserState().gid);
-    const fetchedGids = normalizeFriendGids(friends.map(friend => friend.gid))
-        .filter(gid => gid !== selfGid && !invalid.has(gid));
+    const selfGid: number = toNum(getUserState().gid);
+    const fetchedGids: number[] = normalizeFriendGids((Array.isArray(friends) ? friends : []).map(friend => friend && friend.gid))
+        // 回包偶尔把自己也列进来，不能把自身 GID 写进已知好友，否则会尝试拜访自己。
+        .filter((gid: number) => gid !== selfGid);
     if (fetchedGids.length === 0) return [];
+
+    clearInvalidKnownFriendGidMarks(fetchedGids);
 
     const current: number[] = normalizeFriendGids(getKnownFriendGids());
     const merged: number[] = normalizeFriendGids([...current, ...fetchedGids]);
@@ -200,12 +151,13 @@ export function syncKnownFriendGidsFromFriends(friends: any[]): number[] {
 
 export function getEffectiveKnownQqFriendGids(): number[] {
     const currentKnownGids: number[] = normalizeFriendGids(getKnownFriendGids());
+    clearInvalidKnownFriendGidMarks(currentKnownGids);
     const accountId: string = process.env.FARM_ACCOUNT_ID || '';
 
     const invalidGidSet: Set<number> = getInvalidKnownFriendGidSet();
     const blacklistSet: Set<number> = new Set(getFriendBlacklist(accountId));
-    const selfGid = toNum(getUserState().gid);
-    return currentKnownGids.filter(gid => gid !== selfGid && !invalidGidSet.has(gid) && !blacklistSet.has(gid));
+    const selfGid: number = toNum(getUserState().gid);
+    return currentKnownGids.filter((gid: number) => gid !== selfGid && !invalidGidSet.has(gid) && !blacklistSet.has(gid));
 }
 
 export async function syncKnownFriendGidsFromRecentVisitors(force: boolean = false, priority: 'low' | 'normal' = 'normal'): Promise<number[]> {
@@ -257,6 +209,7 @@ export async function syncKnownFriendGidsFromRecentVisitors(force: boolean = fal
             ...getFriendBlacklist(accountId),
         ]);
     } catch (e: any) {
+        if (shouldStopFriendRead(e)) throw e;
         const retryMs: number = getKnownFriendGidSyncRetryMs();
         const intervalMs: number = getKnownFriendGidSyncIntervalMs();
         if (now - lastVisitorGidSyncAt >= retryMs) {
@@ -272,15 +225,15 @@ export async function syncKnownFriendGidsFromRecentVisitors(force: boolean = fal
 }
 
 export function removeKnownFriendGid(friendGid: any, friendName?: string, reason: string = ''): boolean {
-    const gid: number = Number(toNum(friendGid));
-    if (!Number.isSafeInteger(gid) || gid <= 0) return false;
+    const gid: number = toNum(friendGid);
+    if (!gid) return false;
 
     const current: number[] = normalizeFriendGids(getKnownFriendGids());
     const next: number[] = current.filter((item: number) => item !== gid);
     markKnownFriendGidInvalid(gid);
-    missingSummaries.delete(gid);
-    if (next.length === current.length) return false;
-    applyConfigSnapshot({ knownFriendGids: next }, { persist: false });
+    if (next.length !== current.length) {
+        applyConfigSnapshot({ knownFriendGids: next }, { persist: false });
+    }
 
     const sent: boolean = postToMaster({
         type: 'known_friend_gid_remove',
@@ -288,7 +241,7 @@ export function removeKnownFriendGid(friendGid: any, friendName?: string, reason
         friendName: friendName || `GID:${gid}`,
         reason: String(reason || ''),
     });
-    if (!sent) {
+    if (!sent && next.length !== current.length) {
         applyConfigSnapshot({ knownFriendGids: next }, { persist: true });
     }
 
@@ -303,16 +256,11 @@ export function removeKnownFriendGid(friendGid: any, friendName?: string, reason
     return true;
 }
 
-/**
- * 按场景读取指定 GID 的好友名单（从 liyang 版移植，适配本地请求封装）。
- * sceneId=1 农场 / 2 牧场；牧场好友同步必须带 global_scene_id，否则拿到的是农场名单。
- */
 export async function fetchFriendsByGids(gids: number[], sceneId: 1 | 2, priority: 'low' | 'normal' = 'normal'): Promise<any[]> {
-    if (!types.GetGameFriendsRequest || !types.GetAllFriendsReply)
-        throw new Error('GetGameFriends 接口类型未加载');
-    if (gids.length === 0)
-        return [];
-    const body: Uint8Array = types.GetGameFriendsRequest.encode(types.GetGameFriendsRequest.create({
+    if (!isGatewayHealthyForBusiness(getGatewayLoad())) {
+        throw new GatewayBusyError('好友列表读取已让路，等待连接恢复');
+    }
+    const body = types.GetGameFriendsRequest.encode(types.GetGameFriendsRequest.create({
         gids: gids.map((gid: number) => toLong(gid)),
         global_scene_id: sceneId,
     })).finish();
@@ -320,65 +268,30 @@ export async function fetchFriendsByGids(gids: number[], sceneId: 1 | 2, priorit
     return extractReplyFriends(types.GetAllFriendsReply.decode(replyBody));
 }
 
-/** 按场景拉取全量好友回包（用于牧场侧按 big_farm_status 过滤）。 */
 export async function fetchAllFriendsForScene(sceneId: 1 | 2, priority: 'low' | 'normal' = 'normal'): Promise<any> {
-    if (!types.GetAllFriendsRequest || !types.GetAllFriendsReply)
-        throw new Error('GetAll 接口类型未加载');
-    const body: Uint8Array = types.GetAllFriendsRequest.encode(types.GetAllFriendsRequest.create({ global_scene_id: sceneId })).finish();
+    const body = types.GetAllFriendsRequest.encode(types.GetAllFriendsRequest.create({ global_scene_id: sceneId })).finish();
     const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'GetAll', body, { priority });
     return types.GetAllFriendsReply.decode(replyBody);
 }
 
-export async function fetchQqFriendsByKnownGids(priority: 'low' | 'normal' = 'normal', forceSync = false) {
+export async function fetchQqFriendsByKnownGids(priority: 'low' | 'normal' = 'normal'): Promise<any[]> {
     if (!types.GetGameFriendsRequest || !types.GetAllFriendsReply) {
         throw new Error('GetGameFriends 接口类型未加载');
     }
 
     const knownGids: number[] = getEffectiveKnownQqFriendGids();
-    if (forceSync) {
-        for (const gid of knownGids) {
-            if (missingSummaries.get(gid)?.retryAt === Infinity) missingSummaries.delete(gid);
-        }
+    if (knownGids.length === 0) {
+        return [];
     }
-    const generation = summaryGeneration;
-    const known = new Set(knownGids);
-    for (const gid of missingSummaries.keys()) {
-        if (!known.has(gid)) missingSummaries.delete(gid);
-    }
+
     const allFriends: any[] = [];
-    let partial = false;
-    const due = knownGids.filter(gid => (missingSummaries.get(gid)?.retryAt ?? 0) <= Date.now());
-    for (let i = 0; i < due.length; i += QQ_FRIEND_LIST_BATCH_SIZE) {
-        if (generation !== summaryGeneration) break;
-        const batch = due.slice(i, i + QQ_FRIEND_LIST_BATCH_SIZE).filter(gid => {
-            const entry = missingSummaries.get(gid);
-            return !entry || (!entry.checking && entry.retryAt <= Date.now());
-        });
-        if (!batch.length) continue;
-        const retries = new Map(batch.filter(gid => missingSummaries.has(gid)).map(gid => [gid, missingSummaries.get(gid)!]));
-        for (const entry of retries.values()) entry.checking = true;
+    for (let i: number = 0; i < knownGids.length; i += QQ_FRIEND_LIST_BATCH_SIZE) {
+        const batch: number[] = knownGids.slice(i, i + QQ_FRIEND_LIST_BATCH_SIZE);
         try {
-            const rows = await fetchFriendsByGids(batch, 1, priority);
-            if (generation !== summaryGeneration) break;
-            const requested = new Set(batch);
-            const returned = new Set<number>();
-            for (const friend of rows) {
-                const gid = toNum(friend.gid);
-                if (!requested.has(gid) || invalidKnownFriendGidCooldownUntil.has(gid)) continue;
-                returned.add(gid);
-                allFriends.push(friend);
-                missingSummaries.delete(gid);
-            }
-            for (const gid of batch) {
-                if (returned.has(gid) || invalidKnownFriendGidCooldownUntil.has(gid)) continue;
-                const entry = missingSummaries.get(gid);
-                if (!entry) missingSummaries.set(gid, { retryAt: Date.now() + SUMMARY_RETRY_MS, checking: false });
-                else if (entry === retries.get(gid)) entry.retryAt = Infinity;
-            }
+            allFriends.push(...await fetchFriendsByGids(batch, 1, priority));
         } catch (e: any) {
             // 连接异常影响整份名单，不继续把剩余几百位好友逐批排到故障连接上。
             if (shouldStopFriendRead(e)) throw e;
-            partial = true;
             logWarn('好友', `QQ 新好友接口分批请求失败(${i + 1}-${i + batch.length}/${knownGids.length}): ${e.message}`, {
                 module: 'friend',
                 event: '好友列表接口',
@@ -386,16 +299,13 @@ export async function fetchQqFriendsByKnownGids(priority: 'low' | 'normal' = 'no
                 method: 'GetGameFriends',
                 batchSize: batch.length,
             });
-        } finally {
-            for (const entry of retries.values()) entry.checking = false;
         }
-        if (i + QQ_FRIEND_LIST_BATCH_SIZE < due.length) {
+        if (i + QQ_FRIEND_LIST_BATCH_SIZE < knownGids.length) {
             await randomDelay(500, 1000);
         }
     }
 
-    const friends = dedupeFriendsByGid(allFriends);
-    return { friends, partial: partial || friends.length < knownGids.length };
+    return dedupeFriendsByGid(allFriends);
 }
 
 export async function fetchQqFriendsByLegacyMethod(priority: 'low' | 'normal' = 'normal'): Promise<any[]> {
@@ -406,19 +316,18 @@ export async function fetchQqFriendsByLegacyMethod(priority: 'low' | 'normal' = 
         const syncReq: any = types.SyncAllRequest || types.SyncAllFriendsRequest;
         const syncRep: any = types.SyncAllReply || types.SyncAllFriendsReply;
         if (!syncReq || !syncRep) throw new Error('SyncAll 接口类型未加载');
-        const body: Uint8Array = syncReq.encode(syncReq.create({ open_ids: [] })).finish();
+        const body: Uint8Array = syncReq.encode(syncReq.create({ open_ids: [], global_scene_id: 1 })).finish();
         const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'SyncAll', body, { priority });
         return extractReplyFriends(syncRep.decode(replyBody));
     } catch (e: any) {
+        if (shouldStopFriendRead(e)) throw e;
         if (e instanceof GatewayError || e?.name === 'GatewayError' || typeof e?.errorMessage === 'string') lastGatewayError = e;
         errors.push(`SyncAll: ${e.message}`);
     }
 
     try {
         if (!types.GetAllFriendsRequest || !types.GetAllFriendsReply) throw new Error('GetAll 接口类型未加载');
-        const body: Uint8Array = types.GetAllFriendsRequest.encode(types.GetAllFriendsRequest.create({})).finish();
-        const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'GetAll', body, { priority });
-        return extractReplyFriends(types.GetAllFriendsReply.decode(replyBody));
+        return extractReplyFriends(await fetchAllFriendsForScene(1, priority));
     } catch (e: any) {
         if (e instanceof GatewayError || e?.name === 'GatewayError' || typeof e?.errorMessage === 'string') lastGatewayError = e;
         errors.push(`GetAll: ${e.message}`);

@@ -1,6 +1,3 @@
-// 数据目录指向临时区：否则测试会通过真实 logger 往 core/data/logs 里追加日志。
-require('./helpers/isolate-data');
-
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -17,13 +14,10 @@ test('QQ and WeChat versions can be configured independently', () => {
     try {
         CONFIG.clientVersion = '';
         CONFIG.wxClientVersion = '';
-        // 2026-12-13 起客户端版本对齐 1.18.1.20_20261210（QQ / 微信同版本）；仍逐平台断言「取的是自己那一个常量」。
         assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.18.1.20_20261210');
-        assert.equal(DEFAULT_CLIENT_VERSION, '1.18.1.20_20261210');
         for (const platform of ['qq', 'wx', 'wechat']) {
             CONFIG.platform = platform;
-            const expected = platform === 'qq' ? DEFAULT_CLIENT_VERSION : DEFAULT_WX_CLIENT_VERSION;
-            assert.equal(getClientVersion(), expected);
+            assert.equal(getClientVersion(), DEFAULT_CLIENT_VERSION);
         }
         CONFIG.clientVersion = 'custom-version';
         CONFIG.platform = 'wx';
@@ -43,12 +37,11 @@ test('decoded WeChat login uses configured device fields and does not invent a l
     const saved = { platform: CONFIG.platform, clientVersion: CONFIG.clientVersion, deviceInfo: CONFIG.deviceInfo };
     try {
         CONFIG.platform = 'wx';
-        CONFIG.clientVersion = DEFAULT_WX_CLIENT_VERSION;
-        CONFIG.wxClientVersion = DEFAULT_WX_CLIENT_VERSION;
+        CONFIG.clientVersion = DEFAULT_CLIENT_VERSION;
         CONFIG.deviceInfo = { sysSoftware: 'Windows test', network: 'wifi', memory: '8192', deviceId: 'test-device' };
         const decode = () => types.PlayerLoginRequest.toObject(types.PlayerLoginRequest.decode(buildLoginBody()), { longs: String });
         const wx = decode();
-        assert.deepEqual(wx.device_info, { client_version: DEFAULT_WX_CLIENT_VERSION, sys_software: 'Windows test', network: 'wifi', memory: '8192', device_id: 'test-device' });
+        assert.deepEqual(wx.device_info, { client_version: DEFAULT_CLIENT_VERSION, sys_software: 'Windows test', network: 'wifi', memory: '8192', device_id: 'test-device' });
         assert.equal(wx.share_key, '');
         assert.equal(wx.game_scene_id, 1);
         assert.deepEqual(Object.keys(wx.report_data).sort(), ['minigame_channel', 'minigame_platid']);
@@ -58,7 +51,6 @@ test('decoded WeChat login uses configured device fields and does not invent a l
         CONFIG.deviceInfo.memory = 'invalid';
         assert.equal(Object.hasOwn(decode().device_info, 'memory'), false);
         CONFIG.platform = 'qq';
-        CONFIG.clientVersion = DEFAULT_CLIENT_VERSION;
         const qq = types.PlayerLoginRequest.toObject(types.PlayerLoginRequest.decode(buildLoginBody()), { longs: String });
         assert.equal(qq.device_info.client_version, DEFAULT_CLIENT_VERSION);
         assert.equal(qq.report_data.minigame_channel, 'other-qq');
@@ -228,8 +220,6 @@ test('session summaries retain heartbeat outcomes and isolate a late completion 
         'node:perf_hooks': { performance: { now: () => now } },
         '../services/scheduler': { createScheduler: () => ({
             setIntervalTask: (key, _ms, fn) => tasks.set(key, fn),
-            // 心跳首次漏拍会安排一次快速补发，这里同样登记到任务表（测试不自动触发）。
-            setTimeoutTask: (key, _ms, fn) => tasks.set(key, fn),
             clear: key => tasks.delete(key), clearAll: () => tasks.clear(),
         }) },
         '../services/ace': { stopAceRuntime() {}, getAceDiagnostics: () => ({ replies: 7 }) },

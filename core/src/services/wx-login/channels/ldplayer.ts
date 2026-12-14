@@ -1,9 +1,9 @@
+export {};
+
 import crypto from 'node:crypto';
 import { httpRequest, numericCode, parseJson } from './http';
 import type { ChannelCredential, ExchangeContext, OAuthSpec, ScanChannel } from './types';
 import { ChannelExchangeError, loginBufferHostAppId } from './types';
-
-export {};
 
 const OAUTH_APP_ID = 'wx56135c126042c9e7';
 const HOST_APP_ID = 'wx56135c126042c9e7';
@@ -12,12 +12,12 @@ const EXCHANGE_URL = 'https://game-service.ldmnq.com/mini-game/wechat/login';
 
 /**
  * 雷电模拟器：换票据接口直接把 base64 loginBuffer 放在 data 字段里，
- * 没有中间 openid/token，也没有任何刷新能力（一次性票据）。
+ * 没有中间 openid/token，也没有任何刷新能力。
  */
 export const ldplayerChannel: ScanChannel = {
     id: 'ldplayer',
     label: '雷电模拟器',
-    description: '微信扫码 · 一次性票据，掉线需重扫',
+    description: '微信扫码 · 一次性票据',
     hostAppId: HOST_APP_ID,
     canRefresh: false,
 
@@ -77,7 +77,7 @@ export const ldplayerChannel: ScanChannel = {
             accessToken: '',
             refreshToken: '',
             loginType: 'WX',
-            // 票据本身不带过期时间；实测 10 分钟量级就可能失效，按保守值记。
+            // 票据本身不带过期时间；上游实测 10 分钟量级就可能失效，按保守值记。
             expiresIn: 600,
             expiresAt: now + 600 * 1000,
             observedAt: now,

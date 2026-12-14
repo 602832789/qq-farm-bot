@@ -1,6 +1,3 @@
-// 数据目录指向临时区：否则测试会通过真实 logger 往 core/data/logs 里追加日志。
-require('./helpers/isolate-data');
-
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -8,18 +5,14 @@ const {
     CONFIG,
     DEFAULT_CLIENT_VERSION,
     DEFAULT_CLIENT_VERSION_UPDATED_AT,
-    DEFAULT_WX_CLIENT_VERSION,
-    DEFAULT_WX_CLIENT_VERSION_UPDATED_AT,
     resolveClientVersion,
     resolveClientVersionUpdatedAt,
 } = require('../dist/config/config');
 const { GatewayTokenProvider, createGatewayToken } = require('../dist/utils/gateway-token');
 const {
     HEARTBEAT_STALE_AFTER_MS,
-    HEARTBEAT_DEAD_SILENCE_MS,
     MAX_HEARTBEAT_MISSES,
     shouldTerminateForHeartbeat,
-    shouldTerminateForSilence,
 } = require('../dist/utils/keepalive-policy');
 const {
     REQUEST_PRESSURE_LOG_INTERVAL_MS,
@@ -71,12 +64,8 @@ test('heartbeat request body reproduces the official capture byte for byte', asy
 });
 
 test('default client version has a release timestamp', () => {
-    // 2026-12-13 客户端升到 1.18.1.20_20261210（QQ/微信同版，updatedAt 均 1797156300000）。
-    // 旧基线（1.17.x / 1.18.0.x / 1.18.1.14）已过期，连上去会被回「Code 或版本不符」。
     assert.equal(DEFAULT_CLIENT_VERSION, '1.18.1.20_20261210');
     assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1797156300000);
-    assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.18.1.20_20261210');
-    assert.equal(DEFAULT_WX_CLIENT_VERSION_UPDATED_AT, 1797156300000);
 });
 
 test('newer timestamp wins when resolving the client version', () => {
@@ -142,22 +131,14 @@ test('invalid TSDK initialization credentials are rejected', () => {
 });
 
 test('heartbeat policy tolerates transient stalls but terminates a stale connection', () => {
-    assert.equal(MAX_HEARTBEAT_MISSES, 3);
+    // 判死阈值 3→5：miss=1 起业务出站已被退避压住，多等 50s 不会攒超时请求，
+    // 换来「服务端慢 60~90s 又缓过来」的抖动可以自愈（issue #60 这类神秘商人报错）。
+    assert.equal(MAX_HEARTBEAT_MISSES, 5);
     assert.equal(HEARTBEAT_STALE_AFTER_MS, 30000);
-    assert.equal(shouldTerminateForHeartbeat(2, 120000), false);
-    assert.equal(shouldTerminateForHeartbeat(3, 30000), false);
-    assert.equal(shouldTerminateForHeartbeat(3, 30001), true);
+    assert.equal(shouldTerminateForHeartbeat(4, 120000), false);
+    assert.equal(shouldTerminateForHeartbeat(5, 30000), false);
+    assert.equal(shouldTerminateForHeartbeat(5, 30001), true);
     assert.equal(shouldTerminateForHeartbeat(8, 1000), false);
-});
-
-test('extreme inbound silence cuts a dead gateway early instead of waiting for a third miss', () => {
-    assert.equal(HEARTBEAT_DEAD_SILENCE_MS, 60000);
-    // 只有两次 miss、但已经整分钟没有任何入站数据：不必等第三次。
-    assert.equal(shouldTerminateForSilence(2, 60001), true);
-    // 静默没到阈值时仍然放行，避免把慢网关当死连接。
-    assert.equal(shouldTerminateForSilence(2, 60000), false);
-    // 只有一次 miss 即使是长静默也不熔断，防止心跳请求本身排队造成的误判。
-    assert.equal(shouldTerminateForSilence(1, 180000), false);
 });
 
 test('handshake comparison removes only Code and compares every other URL byte', () => {
@@ -195,4 +176,42 @@ test('undispatchable requests are reported once per throttle window', () => {
     assert.equal(shouldLogRequestPressure(queue, 20000, 0), true);
     assert.equal(shouldLogRequestPressure(queue, 20000, 20000 - REQUEST_PRESSURE_LOG_INTERVAL_MS), true);
     assert.equal(shouldLogRequestPressure(queue, 20000, 20001 - REQUEST_PRESSURE_LOG_INTERVAL_MS), false);
+});
+
+// ===== 网关自愈取证接线（issue #60：服务端单会话停写导致整连接请求超时）=====
+// 三个取证模块只读不参与判定；心跳恢复事件用来统计「服务端慢 60~90s 又缓过来」的自愈次数。
+test('网关取证接线：流量计 / 停顿探针 / TCP 快照 / 心跳恢复 全部到位', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ROOT = path.resolve(__dirname, '../..');
+    const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
+
+    const network = read('core/src/utils/network.ts');
+    assert.match(network, /require\('\.\/traffic-meter'\)/);
+    assert.match(network, /require\('\.\/stall-probe'\)/);
+    assert.match(network, /require\('\.\/tcp-queue'\)/);
+    // 入站分账：回包与推送分开记
+    assert.match(network, /trafficMeter\.recordInbound\('push'\)/);
+    assert.match(network, /trafficMeter\.recordInbound\('response'\)/);
+    // 出站按班次记账
+    assert.match(network, /trafficMeter\.recordOutbound\(request\.requestClass, request\.methodName\)/);
+    // 每分钟流量快照 + 停顿探测
+    assert.match(network, /'traffic_stats'/);
+    assert.match(network, /stallProbe\.tick\(\)/);
+    // 心跳恢复事件与取证增强
+    assert.match(network, /heartbeat_recovered/);
+    assert.match(network, /掉线前 60s 流量 /);
+    assert.match(network, /stallProbe\.summary\(\)/);
+    assert.match(network, /function formatTcpSnapshot/);
+    // 内核层 keepalive
+    assert.match(network, /setKeepAlive\?\.\(true, 15000\)/);
+
+    for (const file of ['core/src/utils/stall-probe.ts', 'core/src/utils/traffic-meter.ts', 'core/src/utils/tcp-queue.ts']) {
+        assert.ok(fs.existsSync(path.join(ROOT, file)), `缺少 ${file}`);
+    }
+
+    // 判死阈值放宽到 5 次：服务端单会话停写（issue #60）无法靠更快判死救回，
+    // 但「服务端慢 60~90s 又缓过来」的抖动可以自愈，不再需要人工重启。
+    const policy = read('core/src/utils/keepalive-policy.ts');
+    assert.match(policy, /const MAX_HEARTBEAT_MISSES = 5;/);
 });

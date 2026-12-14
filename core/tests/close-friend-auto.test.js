@@ -1,175 +1,232 @@
-const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
 
-const auto = require('../dist/services/close-friend-auto');
+const {
+    CLOSE_FRIEND_AUTO_MAX_PLACEMENTS_PER_RUN,
+    isCloseFriendAutomationEnabled,
+    closeFriendAutoIntervalMs,
+    closeFriendAutoConfigChanged,
+    normalizeIntervalMinutes,
+    selectedGids,
+    checkCloseFriendTick,
+    resetCloseFriendAutoState,
+} = require('../dist/services/close-friend-auto');
 
-function deps(overrides = {}) {
+const ROOT = path.resolve(__dirname, '../..');
+function readRepoFile(relative) {
+    return fs.readFileSync(path.join(ROOT, relative), 'utf8');
+}
+
+// core/src/services/close-friend-auto.ts
+function baseAutomation(overrides = {}) {
     return {
-        fetchInteractions: async () => ({ interactions: [] }),
-        fetchWeeklyIntimacy: async () => ({ remaining: 500 }),
-        getFriendInteractionItems: async () => ({ items: [] }),
-        claimReward: async () => ({ ok: true }),
-        placeItem: async () => ({ successCount: 1 }),
+        close_friend_auto_enabled: true,
+        close_friend_auto_interval_minutes: 30,
+        close_friend_auto_place_item: true,
+        close_friend_auto_claim_reward: true,
+        close_friend_auto_gids: [10001],
+        ...overrides,
+    };
+}
+
+function createDeps(overrides = {}) {
+    const calls = { claims: [], placements: [], interactions: 0, inventories: 0, weekly: [] };
+    const deps = {
+        calls,
+        fetchInteractions: async () => {
+            calls.interactions++;
+            return { interactions: [] };
+        },
+        fetchWeeklyIntimacy: async (gid, itemId) => {
+            calls.weekly.push({ gid: String(gid), itemId: String(itemId) });
+            return { remaining: 10 };
+        },
+        getFriendInteractionItems: async () => {
+            calls.inventories++;
+            return { items: [{ itemId: '1033010', name: '小兔子', targetKind: 'farm' }] };
+        },
+        claimReward: async (gid, eventType) => {
+            calls.claims.push({ gid: String(gid), eventType: Number(eventType) });
+            return { ok: true };
+        },
+        placeItem: async (gid, itemId, propagate) => {
+            calls.placements.push({ gid: String(gid), itemId: String(itemId), propagate });
+            return { successCount: 1 };
+        },
         isInteractionLimitError: () => false,
         log: () => {},
         sleep: async () => {},
         ...overrides,
     };
+    return deps;
 }
 
-function enabled(extra = {}) {
-    return {
-        close_friend_auto_enabled: true,
-        close_friend_auto_place_item: true,
-        close_friend_auto_claim_reward: true,
-        close_friend_auto_interval_minutes: 30,
-        close_friend_auto_gids: [],
-        ...extra,
-    };
-}
+test.beforeEach(() => resetCloseFriendAutoState());
 
-test('配置归一：间隔保持数字、多选 GID 保持字符串数组', () => {
-    const { normalizeAutomationValue } = require('../dist/models/store/shared-state');
-    assert.equal(normalizeAutomationValue('close_friend_auto_interval_minutes', 45, 30), 45);
-    assert.equal(normalizeAutomationValue('close_friend_auto_interval_minutes', 9999, 30), 1440);
-    assert.deepEqual(
-        normalizeAutomationValue('close_friend_auto_gids', ['123', '456', '123', 'bad', ''], []),
-        ['123', '456'],
-    );
-});
+test('主开关关闭或子开关全关时一轮直接跳过，不发任何请求', async () => {
+    const deps = createDeps();
+    const disabled = await checkCloseFriendTick(baseAutomation({ close_friend_auto_enabled: false }), deps);
+    assert.equal(disabled.skipped, true);
+    assert.equal(disabled.reason, 'disabled');
+    assert.equal(deps.calls.interactions + deps.calls.inventories, 0);
 
-test('总开关关闭或两个子任务都关 ⇒ 不启用', () => {
-    assert.equal(auto.isEnabled({ close_friend_auto_enabled: false }), false);
-    assert.equal(auto.isEnabled(enabled({ close_friend_auto_place_item: false, close_friend_auto_claim_reward: false })), false);
-    assert.equal(auto.isEnabled(enabled()), true);
-});
-
-test('执行间隔被限制在 5~1440 分钟，默认 30 分钟', () => {
-    assert.equal(auto.intervalMinutes({}), 30);
-    assert.equal(auto.intervalMinutes({ close_friend_auto_interval_minutes: 1 }), 5);
-    assert.equal(auto.intervalMinutes({ close_friend_auto_interval_minutes: 9999 }), 1440);
-    assert.equal(auto.intervalMinutes({ close_friend_auto_interval_minutes: 45 }), 45);
-});
-
-test('选定好友 GID 去重、过滤非法值，可多选', () => {
-    assert.deepEqual(
-        auto.selectedGids({ close_friend_auto_gids: ['123', '456', '123', '', 'abc', 789] }),
-        ['123', '456', '789'],
-    );
-    assert.deepEqual(auto.selectedGids({}), []);
-});
-
-test('开关关闭时不发任何写请求', async () => {
-    let wrote = 0;
-    const result = await auto.runCloseFriendAutomation(
-        { close_friend_auto_enabled: false },
-        deps({ claimReward: async () => { wrote++; }, placeItem: async () => { wrote++; } }),
+    const noActions = createDeps();
+    const result = await checkCloseFriendTick(
+        baseAutomation({ close_friend_auto_place_item: false, close_friend_auto_claim_reward: false }),
+        noActions,
     );
     assert.equal(result.skipped, true);
-    assert.equal(wrote, 0);
+    assert.equal(noActions.calls.interactions, 0);
 });
 
-test('领奖：按互动记录逐条领取，同一条不重复提交', async () => {
-    const claimed = [];
+test('领取互动奖励后同一记录不再重复提交', async () => {
     const interactions = [
-        { gid: '111', eventType: 1, createdAt: 100, name: '甲' },
-        { gid: '222', eventType: 1, createdAt: 200, name: '乙' },
+        { gid: '10001', name: '小明', eventType: 1, createdAt: 100 },
+        { gid: '10002', name: '小红', eventType: 1, createdAt: 200 },
     ];
-    const options = deps({
+    const deps = createDeps({
         fetchInteractions: async () => ({ interactions }),
-        claimReward: async (gid, eventType) => { claimed.push([gid, eventType]); },
     });
-    const config = enabled({ close_friend_auto_place_item: false });
-    const first = await auto.runCloseFriendAutomation(config, options);
-    assert.equal(first.claimed, 2);
-    assert.deepEqual(claimed, [['111', 1], ['222', 1]]);
+    const automation = baseAutomation({ close_friend_auto_place_item: false });
 
-    const second = await auto.runCloseFriendAutomation(config, options);
+    const first = await checkCloseFriendTick(automation, deps);
+    assert.equal(first.claimed, 2);
+    assert.deepEqual(deps.calls.claims.map(item => item.gid), ['10001', '10002']);
+    assert.deepEqual(deps.calls.claims.map(item => item.eventType), [1, 1]);
+
+    const second = await checkCloseFriendTick(automation, deps);
     assert.equal(second.claimed, 0);
     assert.equal(second.skippedClaims, 2);
-    assert.equal(claimed.length, 2);
+    assert.equal(deps.calls.claims.length, 2, '同一 (gid,eventType,createdAt) 只提交一次');
 });
 
-test('放道具：未选好友时只领奖，不发放置请求', async () => {
-    let placements = 0;
-    const result = await auto.runCloseFriendAutomation(
-        enabled({ close_friend_auto_gids: [] }),
-        deps({
-            getFriendInteractionItems: async () => ({ items: [{ itemId: '6011', name: '小兔子', targetKind: 'farm' }] }),
-            placeItem: async () => { placements++; return { successCount: 1 }; },
+test('领奖失败即停止本轮，不用旧快照继续提交', async () => {
+    let attempts = 0;
+    const deps = createDeps({
+        fetchInteractions: async () => ({
+            interactions: [
+                { gid: '10001', eventType: 1, createdAt: 1 },
+                { gid: '10002', eventType: 1, createdAt: 2 },
+            ],
         }),
-    );
+        claimReward: async () => {
+            attempts++;
+            throw new Error('gateway busy');
+        },
+    });
+    const result = await checkCloseFriendTick(baseAutomation({ close_friend_auto_place_item: false }), deps);
+    assert.equal(attempts, 1);
+    assert.equal(result.claimed, 0);
+    assert.equal(result.errors, 1);
+});
+
+test('每周亲密度额度为 0 时不发放置请求', async () => {
+    const deps = createDeps({
+        fetchWeeklyIntimacy: async (gid, itemId) => {
+            deps.calls.weekly.push({ gid: String(gid), itemId: String(itemId) });
+            return { remaining: 0 };
+        },
+    });
+    const result = await checkCloseFriendTick(baseAutomation({ close_friend_auto_claim_reward: false }), deps);
     assert.equal(result.placed, 0);
-    assert.equal(placements, 0);
+    assert.equal(result.skippedPlacements, 1);
+    assert.equal(deps.calls.placements.length, 0);
+    assert.equal(deps.calls.weekly.length, 1);
 });
 
-test('放道具：多个好友 × 自己有的道具，只放农场级道具且额度为 0 时跳过', async () => {
-    const placed = [];
-    const weeklyChecks = [];
-    const result = await auto.runCloseFriendAutomation(
-        enabled({ close_friend_auto_gids: ['111', '222'] }),
-        deps({
-            getFriendInteractionItems: async () => ({
-                items: [
-                    { itemId: '6011', name: '小兔子', targetKind: 'farm' },
-                    { itemId: '301101', name: '黄金虫', targetKind: 'land' },
-                    { itemId: '6001', name: '烟花', targetKind: 'farm' },
-                ],
-            }),
-            fetchWeeklyIntimacy: async (gid, itemId) => {
-                weeklyChecks.push([gid, itemId]);
-                return { remaining: itemId === '6001' ? 0 : 120 };
-            },
-            placeItem: async (gid, itemId) => { placed.push([gid, itemId]); return { successCount: 1 }; },
-        }),
-    );
-    assert.equal(result.placed, 2);
-    assert.deepEqual(placed, [['111', '6011'], ['222', '6011']]);
-    assert.deepEqual(weeklyChecks, [['111', '6011'], ['111', '6001'], ['222', '6011'], ['222', '6001']]);
-});
-
-test('放道具：普通好友查不到亲密度额度时仍交由服务端判定', async () => {
-    const placed = [];
-    const messages = [];
-    const result = await auto.runCloseFriendAutomation(
-        enabled({ close_friend_auto_gids: ['333'] }),
-        deps({
-            getFriendInteractionItems: async () => ({ items: [{ itemId: '6011', name: '小兔子', targetKind: 'farm' }] }),
-            fetchWeeklyIntimacy: async () => { throw new Error('非密友不支持查询'); },
-            placeItem: async (gid, itemId) => { placed.push([gid, itemId]); return { successCount: 1 }; },
-            log: (_tag, message) => { messages.push(String(message)); },
-        }),
-    );
+test('查不到亲密度额度时仍按服务端裁决尝试放置', async () => {
+    const deps = createDeps({
+        fetchWeeklyIntimacy: async () => { throw new Error('not close friend'); },
+    });
+    const result = await checkCloseFriendTick(baseAutomation({ close_friend_auto_claim_reward: false }), deps);
     assert.equal(result.placed, 1);
-    assert.deepEqual(placed, [['333', '6011']]);
-    assert.equal(result.errors, 0);
-    assert.ok(messages.some(message => /额度查询失败/.test(message)));
+    assert.equal(deps.calls.placements.length, 1);
+    assert.deepEqual(deps.calls.placements[0], { gid: '10001', itemId: '1033010', propagate: true });
 });
 
-test('放道具：额度已用完 / 同时在场上限只跳过，不算异常', async () => {
-    const result = await auto.runCloseFriendAutomation(
-        enabled({ close_friend_auto_gids: ['111'] }),
-        deps({
-            getFriendInteractionItems: async () => ({ items: [{ itemId: '6011', name: '小兔子', targetKind: 'farm' }] }),
-            fetchWeeklyIntimacy: async () => ({ remaining: 120 }),
-            placeItem: async () => { throw Object.assign(new Error('互动道具同时存在数量已达上限'), { code: 1033011 }); },
-            isInteractionLimitError: error => String(error?.code) === '1033011',
-        }),
-    );
+test('服务端报同时在场上限时跳过而不算异常', async () => {
+    const deps = createDeps({
+        placeItem: async () => { throw Object.assign(new Error('limit'), { code: 1033011 }); },
+        isInteractionLimitError: (error) => Number(error?.code) === 1033011,
+    });
+    const result = await checkCloseFriendTick(baseAutomation({ close_friend_auto_claim_reward: false }), deps);
     assert.equal(result.placed, 0);
     assert.equal(result.skippedPlacements, 1);
     assert.equal(result.errors, 0);
 });
 
-test('放道具：非限制类失败只记异常，不重试同一笔', async () => {
-    let attempts = 0;
-    const result = await auto.runCloseFriendAutomation(
-        enabled({ close_friend_auto_gids: ['111'] }),
-        deps({
-            getFriendInteractionItems: async () => ({ items: [{ itemId: '6011', name: '小兔子', targetKind: 'farm' }] }),
-            placeItem: async () => { attempts++; throw new Error('网关超时'); },
-        }),
+test('未选定好友时不读库存也不发放置请求', async () => {
+    const deps = createDeps();
+    const result = await checkCloseFriendTick(
+        baseAutomation({ close_friend_auto_claim_reward: false, close_friend_auto_gids: [] }),
+        deps,
     );
-    assert.equal(result.errors, 1);
-    assert.equal(attempts, 1);
+    assert.equal(result.skipped, false);
+    assert.equal(deps.calls.inventories, 0);
+    assert.equal(deps.calls.placements.length, 0);
+});
+
+test('单轮放置数量受上限约束', async () => {
+    const gids = Array.from({ length: CLOSE_FRIEND_AUTO_MAX_PLACEMENTS_PER_RUN + 4 }, (_, index) => 20000 + index);
+    const deps = createDeps();
+    const result = await checkCloseFriendTick(
+        baseAutomation({ close_friend_auto_claim_reward: false, close_friend_auto_gids: gids }),
+        deps,
+    );
+    assert.equal(result.placed, CLOSE_FRIEND_AUTO_MAX_PLACEMENTS_PER_RUN);
+    assert.equal(deps.calls.placements.length, CLOSE_FRIEND_AUTO_MAX_PLACEMENTS_PER_RUN);
+});
+
+test('只对农场级互动道具发请求，地块级与非法 ID 被过滤', async () => {
+    const deps = createDeps({
+        getFriendInteractionItems: async () => ({
+            items: [
+                { itemId: '1033010', name: '小兔子', targetKind: 'farm' },
+                { itemId: '1034000', name: '闪电变异瓶', targetKind: 'land' },
+                { itemId: 'abc', name: '非法', targetKind: 'farm' },
+            ],
+        }),
+    });
+    const result = await checkCloseFriendTick(baseAutomation({ close_friend_auto_claim_reward: false }), deps);
+    assert.equal(result.placed, 1);
+    assert.deepEqual(deps.calls.placements.map(item => item.itemId), ['1033010']);
+});
+
+test('开关判定、间隔归一化与配置变更检测', () => {
+    assert.equal(isCloseFriendAutomationEnabled(baseAutomation()), true);
+    assert.equal(isCloseFriendAutomationEnabled(baseAutomation({ close_friend_auto_enabled: false })), false);
+    assert.equal(isCloseFriendAutomationEnabled(baseAutomation({ close_friend_auto_place_item: false, close_friend_auto_claim_reward: false })), false);
+
+    assert.equal(normalizeIntervalMinutes({ close_friend_auto_interval_minutes: 1 }), 5);
+    assert.equal(normalizeIntervalMinutes({ close_friend_auto_interval_minutes: 9999 }), 1440);
+    assert.equal(normalizeIntervalMinutes({}), 30);
+    assert.equal(closeFriendAutoIntervalMs({ close_friend_auto_interval_minutes: 15 }), 15 * 60 * 1000);
+
+    assert.deepEqual(selectedGids({ close_friend_auto_gids: [1, '2', 2, 0, -3, 'x'] }), ['1', '2']);
+
+    assert.equal(closeFriendAutoConfigChanged(baseAutomation(), baseAutomation()), false);
+    assert.equal(closeFriendAutoConfigChanged(baseAutomation(), baseAutomation({ close_friend_auto_enabled: false })), true);
+    assert.equal(closeFriendAutoConfigChanged(baseAutomation(), baseAutomation({ close_friend_auto_gids: [10002] })), true);
+    assert.equal(closeFriendAutoConfigChanged(baseAutomation(), baseAutomation({ close_friend_auto_interval_minutes: 60 })), true);
+});
+
+test('后端配置与 worker 接线覆盖密友自动化开关', () => {
+    const rules = readRepoFile('core/src/config/account-config-rules.ts');
+    assert.match(rules, /close_friend_auto_enabled: false/);
+    assert.match(rules, /close_friend_auto_interval_minutes: 30/);
+    assert.match(rules, /normalizeCloseFriendAutoIntervalMinutes/);
+    assert.match(rules, /key === 'close_friend_auto_gids'/);
+
+    const types = readRepoFile('core/src/types/config.ts');
+    assert.match(types, /close_friend_auto_enabled: boolean/);
+    assert.match(types, /close_friend_auto_gids: number\[\]/);
+
+    const worker = readRepoFile('core/src/core/worker.ts');
+    assert.match(worker, /function startCloseFriendTimer\(\): void/);
+    assert.match(worker, /startCloseFriendTimer\(\);/);
+    assert.match(worker, /close_friend_interval/);
+    assert.match(worker, /closeFriendAutoConfigChanged/);
+    assert.match(worker, /runExclusiveAutomationTask\('close_friend'/);
 });

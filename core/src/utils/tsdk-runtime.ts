@@ -9,13 +9,10 @@ const { performance } = require('node:perf_hooks');
 const { CONFIG } = require('../config/config');
 const { ensureDataDir, getResourcePath } = require('../config/runtime-paths');
 const { log, logWarn } = require('./utils');
-const { isVerbose } = require('./log-throttle');
 
-// 两端各自下发独立构建：
-//   QQ   v3.9.0.1797075610 / 161048 B / 661c4203…（2026-12-13 16:52，QQEX 农场小程序
-//        解包目录 %APPDATA%\QQEX\miniapp\temps\miniapp_src\1112386029_3_8c4ba9aa197a2d0c626457d5a5c9dcce\tsdk\tsdk.wasm，
-//        同目录 game.js 内的版本串即 v3.9.0.1797075610）
-//   微信  v3.9.0.1797074874 / 160949 B / 0032b0db…（2026-12-13 客户端 1.18.1.20_20261210，微信 95 包 game.js + APP/tsdk/tsdk.wasm）
+// 两端各自下发独立构建（客户端 1.18.1.20_20261210，2026-12-13 换包）：
+//   QQ   v3.9.0.1797075610 / 161048 B / 661c4203…（QQEX 解包目录 1112386029_3_8c4ba9aa197a2d0c626457d5a5c9dcce）
+//   微信  v3.9.0.1797074874 / 160949 B / 0032b0db…（微信第 95 版包内的 APP/tsdk/tsdk.wasm）
 // 二进制与版本号必须成对换：version 会被写进 wasm 内部再上报，
 // 只改其一会让 ACE 初始化直接失败。
 const TSDK_VERSION = 'v3.9.0.1797075610';
@@ -157,21 +154,7 @@ class TsdkRuntime {
     private warnOnce(key: string, message: string): void {
         if (this.warned.has(key)) return;
         this.warned.add(key);
-        const diagnostics: any = this.getDiagnostics();
-        // 宿主能力缺失是环境事实，不是每次握手都需要重新知道的事情。
-        // 保留 version/ready/sha256 用于对账，绝对路径只在排查模式下带（它每台机器都一样长）。
-        if (!isVerbose()) delete diagnostics.wasmPath;
-        // 跨实例折叠：同进程里多个账号 worker 会各报一遍，1 小时内只留一条，
-        // ready 变化（能力被真正启用/关闭）当作新信息重新报。
-        logWarn('ACE', message, {
-            event: 'tsdk_host_limitation',
-            feature: key,
-            ...diagnostics,
-            throttle: {
-                key: `tsdk_host:${diagnostics.platform}:${key}:${diagnostics.ready ? 1 : 0}`,
-                windowMs: 60 * 60 * 1000,
-            },
-        });
+        logWarn('ACE', message, { event: 'tsdk_host_limitation', feature: key, ...this.getDiagnostics() });
     }
 
     private recordUnsupportedAceVm(ptr: number): number {

@@ -126,8 +126,7 @@ message WeatherResearchData {
 // 主模块 2026111708（type=26）承载状态槽 field 130 与全部命令；副模块
 // 2026111709（type=6）在实机抓包中 field 117 始终为空，暂不建模。
 // 命令走 ActivityService.Operate 的 cmd（field 2），与老式 operate_type 协议
-// 不同；每条命令的参数消息挂在 100+cmd 号槽位（91→191、92→192、93→193、98→198），
-// 回包挂在同一个槽位。早期注释写成 190+cmd，是笔误，按 100+cmd 对号。
+// 不同；每条命令的参数消息挂在 190+cmd 号槽位，回包挂在同一个槽位。
 message YshfEmpty {}
 
 // 状态槽 130 的 1 号子槽：今日领取标记。
@@ -192,8 +191,6 @@ message YshfCatalogGoods {
     //   index 2（福气金豆礼包，limit=28）此前 UI「限购 15/28」→ 此处 13，28−13=15；
     //   再兑换 3 次后 cmd 96 回包 field 5 = 16，UI 变「限购 12/28」，28−16=12。
     // 因此剩余可兑 = limit − exchanged，界面必须用它渲染，不能直接显示 limit。
-    // 同一份抓包里 index 4 / 8 的值为 1（对应界面仍显示 40/40、10/10 的那次截图，
-    // 截图早于这两档的兑换），跨日是否清零尚无样本，按「累计」处理。
     int64 exchanged = 6;
     // 5 号位在本轮抓包里始终缺失，语义未取证，保留原始编号不做断言。
     int64 field_5 = 5;
@@ -223,6 +220,18 @@ message YshfShopBrief {
     string name = 2;
     string avatar = 3;
     int64 level = 4;
+}
+
+// cmd 92 / cmd 93 里的「好友铺子分享标识」。
+// 2026-11-28 15:29 抓包（QQ 经典农场 1.17.1.13）：每日分享（cmd 98）后，分享出去
+// 的铺子卡片会带一个当天唯一的 share_key，别人点卡片进来卖薯时必须原样回传，
+// 否则服务端不认这条成交——只带 gid 的旧「强制卖」方式从这天起失效。
+// 实测 share_key 形如 0d0e525c-1f3e-4133-89d6-da336d845e29（带连字符的 UUID），
+// 与 FriendService.GetShareKey 返回的 32 位十六进制串不是同一个值，不要混用。
+message YshfShopRef {
+    int64 activity_id = 1;
+    int64 gid = 2;
+    string share_key = 3;
 }
 
 // 分享回包里的本人铺子信息（cmd 98）。
@@ -293,18 +302,6 @@ message YshfClaimSeedRequest {
     int64 activity_id = 1;
     int64 cmd = 2;
     YshfEmpty params = 191;
-}
-
-// cmd 92 / cmd 93 里的「好友铺子分享标识」。
-// 2026-11-28 15:29 抓包（QQ 经典农场 1.17.1.13）：每日分享（cmd 98）后，分享出去
-// 的铺子卡片会带一个当天唯一的 share_key，别人点卡片进来卖薯时必须原样回传，
-// 否则服务端不认这条成交——只带 gid 的旧「强制卖」方式从这天起失效。
-// 实测 share_key 形如 0d0e525c-1f3e-4133-89d6-da336d845e29（带连字符的 UUID），
-// 与 FriendService.GetShareKey 返回的 32 位十六进制串不是同一个值，不要混用。
-message YshfShopRef {
-    int64 activity_id = 1;
-    int64 gid = 2;
-    string share_key = 3;
 }
 
 // cmd 92 查询指定铺子的今日行情。shop_gid 传本人 gid 即查自己铺子。
@@ -432,13 +429,13 @@ message YshfShareRequest {
 }
 
 message ActivityData {
-    YshfState yishuhuanfu = 130;
     ActivityBodyMilkTea milk_tea = 121;
     ActivityBodyGrowthFund growth_fund = 122;
     ActivityBodyWishSign wish_sign = 119;
     ActivityBodyShareReward share_reward = 120;
     ActivityContent activity = 1;
     repeated ActivityData children = 2;
+    YshfState yishuhuanfu = 130;
     StarSandGoodsList catalog = 102;
     QingMeiDailySeedData qingmei_daily_seed = 103;
     QingMeiBrewData qingmei_brew = 108;

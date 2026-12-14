@@ -1,20 +1,5 @@
 export {};
 const { Buffer } = require('node:buffer');
-
-/**
- * 宿主传输的共享状态。
- *
- * 提前到文件顶部声明：worker 侧最早在发送 RPC（约 500 行）时就要用它，
- * 声明留在原处会让「使用早于定义」在静态检查里报警，运行期虽然没事，但读代码的人
- * 得一直往下翻才能确认它不是 undefined。
- */
-const hostState: {
-    client: any;
-    adapter: HostSocketAdapter | null;
-    session: any;
-    stateTimer: any;
-    lastStateJson: string;
-} = { client: null, adapter: null, session: null, stateTimer: null, lastStateJson: '' };
 const { performance } = require('node:perf_hooks');
 const { EventEmitter } = require('node:events');
 const WebSocket = require('ws');
@@ -24,20 +9,19 @@ const { getClientVersion, getLoginDeviceInfo, isWechatPlatform } = require('./cl
 const { createScheduler } = require('../services/scheduler');
 const { updateStatusFromLogin, updateStatusGold, updateStatusLevel } = require('../services/status');
 const { recordOperation } = require('../services/stats');
+const currencyLedger = require('../services/currency-ledger');
 const { invalidateLandForecast } = require('../services/level-forecast');
 const { types } = require('./proto');
 const { toLong, toNum, syncServerTime, getServerTimeSec, formatDateKeyInTimeZone, log, logWarn, sleep } = require('./utils');
 const cryptoWasm = require('./crypto-wasm');
 const { GatewayTokenProvider } = require('./gateway-token');
-const { MAX_HEARTBEAT_MISSES, shouldTerminateForHeartbeat, shouldTerminateForSilence } = require('./keepalive-policy');
+const { MAX_HEARTBEAT_MISSES, shouldTerminateForHeartbeat } = require('./keepalive-policy');
+const { HeartbeatMonitor } = require('./network-heartbeat');
+const { ShareInfoCache } = require('./network-share-info');
 const { countBlockingQueuedRequests, shouldLogRequestPressure } = require('./request-pressure');
-const { HostClient } = require('../host/host-client');
-const {
-    checkRequest: checkRequestBudget,
-    recordSent: recordRequestSent,
-    recordOutcome: recordRequestOutcome,
-    getGovernorStats,
-} = require('./request-governor');
+const { TRAFFIC_STATS_LOG_INTERVAL_MS, createTrafficMeter } = require('./traffic-meter');
+const { createStallProbe } = require('./stall-probe');
+const { readSocketQueues } = require('./tcp-queue');
 const {
     LOW_PRIORITY_IDLE_POLL_MS,
     LOW_PRIORITY_IDLE_WAIT_MAX_MS,
@@ -45,26 +29,13 @@ const {
     isGatewayIdleForLowPriority,
 } = require('./low-priority-gate');
 const {
-    describeRequestClassLabel,
+    describeRequestClassMarker,
     isClassQueueFull,
     maxQueuedForClass,
     resolveRequestClass,
     selectDispatchIndex,
 } = require('./request-priority');
-const {
-    EMPTY_LIST_TEXT,
-    describeBudgetReasonZh,
-    describeFlowModeZh,
-    formatDurationZh,
-    formatGatewayCounts,
-    formatInflightSegment,
-    formatPendingItem,
-    formatQueuedItem,
-    formatRequestPressureZh,
-    joinListZh,
-} = require('./net-diagnosis-text');
 const { getAmbientRequestClass } = require('./request-context');
-const { isInActivityRound, readActivityRound } = require('./activity-round');
 const { startAceRuntime, stopAceRuntime, getAceDiagnostics } = require('../services/ace');
 
 // ============ 事件发射器 (用于推送通知) ============
@@ -104,8 +75,7 @@ interface SendMsgOptions {
 }
 
 interface PendingRequest {
-    // 回调允许是 async：handleMessage 走 invokePendingCallback 统一接管拒绝。
-    callback: (err: Error | null, body?: Buffer, meta?: any) => void | Promise<void>;
+    callback: (err: Error | null, body?: Buffer, meta?: any) => void;
     expectedErrorCodes: Set<number>;
     serviceName?: string;
     methodName?: string;
@@ -158,13 +128,9 @@ class GatewayError extends Error {
 
 /** background 班次请求让路时抛出的错误：不是业务失败，而是「现在不该占用连接」。 */
 class GatewayBusyError extends Error {
-    /** 预算/排队让路时建议的等待时间，调度器用它给 tick 退避。 */
-    retryAfterMs: number;
-
-    constructor(message: string, retryAfterMs: number = 0) {
+    constructor(message: string) {
         super(message);
         this.name = 'GatewayBusyError';
-        this.retryAfterMs = Math.max(0, Number(retryAfterMs) || 0);
     }
 }
 
@@ -178,17 +144,23 @@ const requestQueue: QueuedRequest[] = [];
 // Gateway 是单连接复用，并发预算与班次优先级全部集中在 utils/request-priority.ts。
 // 这里只保留日志里要展示多少条在途请求。
 const MAX_DESCRIBED_PENDING_REQUESTS = 6;
+// 每分钟的常规流量日志只打主指标一行；这两个阈值用来判断要不要附上归因与 TCP 取证。
+// 峰值 8 次/秒以上、或一分钟内出站比入站多 5 个，都是服务端开始限流的前兆。
+const TRAFFIC_ALERT_PEAK_RPS = 8;
+const TRAFFIC_ALERT_BACKLOG = 5;
 let nextRequestId = 1;
 let wsErrorState = { code: 0, at: 0, message: '' };
 let lastRequestPressureLogAt = 0;
-/** 预算拦截日志节流：超额时每个调用点都会命中，不节流会把日志刷爆。 */
-const BUDGET_LOG_INTERVAL_MS = 30_000;
-let lastBudgetLogAt = 0;
 const networkScheduler = createScheduler('network');
 const gatewayTokens = new GatewayTokenProvider();
-let lastHeartbeatMono = performance.now();
-let lastInboundMono = performance.now();
-let heartbeatMissCount = 0;
+const heartbeatMonitor = new HeartbeatMonitor({
+    now: () => performance.now(),
+    shouldTerminate: (misses: number, inboundSilenceMs: number) => shouldTerminateForHeartbeat(misses, inboundSilenceMs),
+});
+// 出站请求 / 入站帧的按秒记账，只用于日志取证，不参与任何调度判定。
+const trafficMeter = createTrafficMeter();
+// 定时器停顿探针：判定「墙钟/单调钟/事件循环/CPU 限流」谁出了问题，同样只用于取证。
+const stallProbe = createStallProbe({ intervalMs: TRAFFIC_STATS_LOG_INTERVAL_MS });
 
 function settleQueuedRequest(request: QueuedRequest, error?: Error, value?: { body: Buffer; meta: any }): void {
     if (request.settled) return;
@@ -245,27 +217,13 @@ function getGatewayLoad(): GatewayLoad {
         businessPending: pendingBusinessCount(),
         foregroundPending: pendingClassCount('foreground'),
         backgroundPending: pendingClassCount('background'),
-        heartbeatMisses: heartbeatMissCount,
+        heartbeatMisses: heartbeatMonitor.getMissCount(),
         oldestPendingAgeMs: oldestPendingAgeMs(),
     };
 }
 
 function isGatewayIdleForBackground(): boolean {
     return isGatewayIdleForLowPriority(getGatewayLoad());
-}
-
-/** 距上一次收到入站数据过去了多久（毫秒）。 */
-function getInboundSilenceMs(): number {
-    return Math.max(0, performance.now() - lastInboundMono);
-}
-
-/**
- * 网关是否已经「濒死」：在途请求堆着，同时最近一段时间没有任何入站数据。
- * 这种状态下继续塞可牺牲流量（ACE 上报、后台补数据）只会加速掉线，
- * 应该让路给心跳。
- */
-function isGatewayStalling(): boolean {
-    return pendingCallbacks.size >= 3 && getInboundSilenceMs() > 15000;
 }
 
 /**
@@ -304,7 +262,7 @@ function drainRequestQueue(): void {
         if (!request) break;
 
         if (!isCurrentConnection(request.context) || request.context.phase !== 'online') {
-            settleQueuedRequest(request, new Error(`连接未打开：${request.methodName}`));
+            settleQueuedRequest(request, new Error(`连接未打开: ${request.methodName}`));
             continue;
         }
 
@@ -323,8 +281,9 @@ function drainRequestQueue(): void {
                 drainRequestQueue();
             },
         } : undefined;
-        sendMsg(request.context, request.serviceName, request.methodName, request.bodyBytes, pending, request.requestClass, request).then((sent) => {
+        sendMsg(request.context, request.serviceName, request.methodName, request.bodyBytes, pending, request).then((sent) => {
             if (sent) {
+                trafficMeter.recordOutbound(request.requestClass, request.methodName);
                 if (!request.expectReply) {
                     settleQueuedRequest(request, undefined, { body: Buffer.alloc(0), meta: {} });
                     drainRequestQueue();
@@ -332,7 +291,7 @@ function drainRequestQueue(): void {
                 return;
             }
             pendingCallbacks.delete(seq);
-            settleQueuedRequest(request, new Error(`发送失败：${request.methodName}`));
+            settleQueuedRequest(request, new Error(`发送失败: ${request.methodName}`));
             drainRequestQueue();
         }).catch((error: any) => {
             pendingCallbacks.delete(seq);
@@ -348,76 +307,73 @@ function rejectAllQueuedRequests(reason: string): number {
     return entries.length;
 }
 
-/**
- * 统一调用响应回调。
- *
- * 登录回包的 callback 是 async 函数，同步 try/catch 拦不住它的 Promise 拒绝；
- * Node 20 把未处理拒绝当致命错误，会直接带走整个 worker 进程。所有调用点
- * 都走这里，把「同步抛错」和「异步拒绝」一起收敛成一条告警。
- */
-function invokePendingCallback(
-    callback: (err: Error | null, body?: Buffer, meta?: any) => void | Promise<void>,
-    err: Error | null,
-    body?: Buffer,
-    meta?: any,
-): void {
-    try {
-        const result: any = callback(err, body, meta);
-        if (result && typeof result.then === 'function') {
-            Promise.resolve(result).catch((error: any) => {
-                logWarn('网络', `响应回调执行异常: ${String((error && error.message) || error)}`);
-            });
-        }
-    } catch (error: any) {
-        logWarn('网络', `响应回调执行异常: ${String((error && error.message) || error)}`);
-    }
-}
-
 function rejectAllPendingRequests(reason = '请求被中断'): number {
     const entries = Array.from(pendingCallbacks.entries());
     pendingCallbacks.clear();
     for (const [, pending] of entries) {
-        invokePendingCallback(pending.callback, new Error(reason));
+        try {
+            pending.callback(new Error(reason));
+        } catch {
+            // ignore callback failure
+        }
     }
     return entries.length;
 }
 
+/**
+ * 时长换成一位小数的可读单位。
+ *
+ * 原来直接把 performance.now() 的浮点差拼进日志，于是出现
+ * `GetCloseFriends#192:1.9649000000208616ms` 这种尾数，一条日志里三四个这样的数字，
+ * 读的时候要在噪声里找主体。
+ */
+function formatLatency(ms: number): string {
+    if (!Number.isFinite(ms) || ms <= 0) return '0ms';
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    if (ms < 10000) return `${(ms / 1000).toFixed(2)}s`;
+    return `${Math.round(ms / 1000)}s`;
+}
+
+/** 字节数换成 KB/MB：`read=176884` 这种六位数没人能一眼换算成 173KB。 */
+function formatBytes(bytes: number): string {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n}B`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)}KB`;
+    return `${(n / 1024 / 1024).toFixed(1)}MB`;
+}
+
 function describePendingRequests(): string {
-    if (pendingCallbacks.size === 0) return EMPTY_LIST_TEXT;
+    if (pendingCallbacks.size === 0) return '无';
     const now = performance.now();
-    return joinListZh(Array.from(pendingCallbacks.entries())
+    return Array.from(pendingCallbacks.entries())
         .slice(0, MAX_DESCRIBED_PENDING_REQUESTS)
-        .map(([seq, pending]) => formatPendingItem(
-            pending.methodName,
-            seq,
-            pending.startedMono === undefined ? 0 : Math.max(0, now - pending.startedMono),
-        )));
+        .map(([seq, pending]) => {
+            const method = pending.methodName || 'unknown';
+            const ageMs = pending.startedMono !== undefined ? Math.max(0, now - pending.startedMono) : 0;
+            return `${method} ${formatLatency(ageMs)}(#${seq})`;
+        })
+        .join(' · ');
 }
 
 function describeQueuedRequests(): string {
-    if (requestQueue.length === 0) return EMPTY_LIST_TEXT;
-    return joinListZh(requestQueue
+    if (requestQueue.length === 0) return '无';
+    return requestQueue
         .slice(0, 8)
-        .map(request => formatQueuedItem(request.methodName, describeRequestClassLabel(request))));
-}
-
-/** 画像日志里只保留 `PlantService.AllLands` 这种短名，避免整行被包名占满。 */
-function shortMethod(key: string): string {
-    const parts = String(key || '').split('.');
-    if (parts.length < 2) return String(key || '');
-    return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+        .map(request => `${describeRequestClassMarker(request)}${request.methodName || 'unknown'}`)
+        .join(' · ');
 }
 
 function logRequestPressure(): void {
     const now = performance.now();
     if (!shouldLogRequestPressure(requestQueue, now, lastRequestPressureLogAt)) return;
     lastRequestPressureLogAt = now;
-    logWarn('系统', formatRequestPressureZh({
-        pending: pendingCallbacks.size,
-        queued: requestQueue.length,
-        active: describePendingRequests(),
-        queuedMethods: describeQueuedRequests(),
-    }));
+    // 明细为空时整段省略，别在告警里留「在途明细 无」这种占位。
+    const parts: string[] = [`在途 ${pendingCallbacks.size}`, `排队 ${requestQueue.length}`];
+    const active = describePendingRequests();
+    if (active !== '无') parts.push(`在途明细 ${active}`);
+    const queued = describeQueuedRequests();
+    if (queued !== '无') parts.push(`排队明细 ${queued}`);
+    logWarn('系统', `Gateway 请求压力 · ${parts.join(' · ')}`);
 }
 
 // ============ 用户状态 (登录后设置) ============
@@ -437,18 +393,15 @@ const userState = {
 
 function getUserState() { return userState; }
 
-const shareInfoState = new Map<string, { shareCount: string; claimed: boolean; dateKey: string }>();
+const shareInfoCache = new ShareInfoCache({
+    dateKey: () => formatDateKeyInTimeZone(getServerTimeSec() * 1000, 'Asia/Shanghai'),
+    normalizeId: (key: string) => /^\d+$/.test(key) ? key : protobufUtil.longFromHash(key, false).toString(),
+});
 function applyShareInfos(infos: Record<string, any>): void {
-    const dateKey = formatDateKeyInTimeZone(getServerTimeSec() * 1000, 'Asia/Shanghai');
-    for (const [key, info] of Object.entries(infos)) {
-        const id = /^\d+$/.test(key) ? key : protobufUtil.longFromHash(key, false).toString();
-        shareInfoState.set(id, { shareCount: info.share_count.toString(), claimed: info.is_claimed, dateKey });
-    }
+    shareInfoCache.apply(infos);
 }
 function getDailyShareInfo(id: number): any {
-    const dateKey = formatDateKeyInTimeZone(getServerTimeSec() * 1000, 'Asia/Shanghai');
-    const state = shareInfoState.get(String(id));
-    return state?.dateKey === dateKey ? { ...state } : { shareCount: '0', claimed: false, dateKey };
+    return shareInfoCache.get(id);
 }
 
 async function loginGameScene(globalSceneId: number): Promise<any> {
@@ -458,6 +411,11 @@ async function loginGameScene(globalSceneId: number): Promise<any> {
     const data = globalSceneId === 2 ? scene.big_farm_scene_ext_data : scene.farm_scene_ext_data;
     if (scene.global_scene_id !== globalSceneId || !data?.length) throw new Error('游戏场景登录回包不完整');
     userState.globalSceneId = globalSceneId;
+    // 场景登录成功本身就是解锁证据：部分 QQ 扫码会话的 PlayerLogin 回包会漏掉
+    // unlocked_scene_ids，这里补回缓存，避免牧场在会话期内被一直判成未解锁。
+    if (!userState.unlockedSceneIds.includes(globalSceneId)) {
+        userState.unlockedSceneIds = [...userState.unlockedSceneIds, globalSceneId].sort((a, b) => a - b);
+    }
     if (toNum(scene.server_time) > 0) syncServerTime(toNum(scene.server_time));
     return scene;
 }
@@ -511,39 +469,7 @@ function isCurrentConnection(context: ConnectionContext): boolean {
     return currentConnection === context && ws === context.socket && !context.finalized;
 }
 
-async function sendMsg(
-    context: ConnectionContext,
-    serviceName: string,
-    methodName: string,
-    bodyBytes: Buffer,
-    pending?: PendingRequest,
-    requestClass: RequestClass = 'foreground',
-    hooks?: Pick<SendMsgOptions, 'beforeSend' | 'onSent'>,
-): Promise<boolean> {
-    // 连接宿主模式：把**明文** body 交给宿主，加密 / token / 信封都在那边完成。
-    if (isHostTransportEnabled()) {
-        if (!isCurrentConnection(context) || (context.socket as any).readyState !== WebSocket.OPEN) {
-            log('系统', '[WS] 连接未打开');
-            return false;
-        }
-        const seq = clientSeq;
-        clientSeq += 1;
-        if (pending) pendingCallbacks.set(seq, pending);
-        const blocked = hooks?.beforeSend?.();
-        if (blocked) throw blocked;
-        try {
-            hostState.client.sendRpc(seq, serviceName, methodName, bodyBytes || Buffer.alloc(0));
-            hooks?.onSent?.();
-        } catch (err: any) {
-            if (pending) {
-                pendingCallbacks.delete(seq);
-                invokePendingCallback(pending.callback, err);
-            }
-            return false;
-        }
-        try { recordRequestSent(serviceName, methodName, requestClass); } catch {}
-        return true;
-    }
+async function sendMsg(context: ConnectionContext, serviceName: string, methodName: string, bodyBytes: Buffer, pending?: PendingRequest, hooks?: Pick<SendMsgOptions, 'beforeSend' | 'onSent'>): Promise<boolean> {
     if (!isCurrentConnection(context) || context.socket.readyState !== WebSocket.OPEN) {
         log('系统', '[WS] 连接未打开');
         return false;
@@ -557,7 +483,7 @@ async function sendMsg(
     if (!isCurrentConnection(context) || context.socket.readyState !== WebSocket.OPEN) {
         if (pending) {
             pendingCallbacks.delete(seq);
-            invokePendingCallback(pending.callback, new Error(`连接未打开：${methodName}`));
+            pending.callback(new Error(`连接未打开: ${methodName}`));
         }
         return false;
     }
@@ -569,35 +495,19 @@ async function sendMsg(
     } catch (err: any) {
         if (pending) {
             pendingCallbacks.delete(seq);
-            invokePendingCallback(pending.callback, err);
+            pending.callback(err);
         }
         return false;
     }
-    // 只有真正落到 socket 上的请求才登记；排队中被拒的不算。
-    // 带上班次，前台请求与自动任务在画像里分开统计（前台不计入自动任务额度）。
-    try { recordRequestSent(serviceName, methodName, requestClass); } catch {}
     return true;
 }
 
-/**
- * 活动轮次内可合并的纯读方法：活动组数据（GetGroup）与背包（Bag）。
- * 只在 withActivityRound 作用域内生效，面板/手动操作不在轮内，永远直连。
- */
-function isActivityRoundRead(serviceName: string, methodName: string): boolean {
-    if (methodName === 'GetGroup') return true;
-    return methodName === 'Bag' && serviceName === 'gamepb.itempb.ItemService';
-}
-
+/** Promise 版发送 */
 function sendMsgAsync(serviceName: string, methodName: string, bodyBytes: Buffer, timeoutOrOptions: number | SendMsgOptions = 20000): Promise<{ body: Buffer; meta: any }> {
     const options: SendMsgOptions = typeof timeoutOrOptions === 'number'
         ? { timeoutMs: timeoutOrOptions }
         : (timeoutOrOptions || {});
-    // Infinity / NaN / 负数经 Math.max 会变成 0 或 1，下游 toDelayMs 再把非有限值
-    // 折成 0 → 请求刚入队就被判超时。只接受有限正数，其余回落到 20 秒。
-    const rawTimeoutMs = Number(options.timeoutMs);
-    const timeoutMs = Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0
-        ? Math.max(1, Math.floor(rawTimeoutMs))
-        : 20000;
+    const timeoutMs = Math.max(1, Number(options.timeoutMs) || 20000);
     const expectedErrorCodes = new Set((options.expectedErrorCodes || []).map(Number).filter(Number.isFinite));
     const criticalLane: CriticalLane | undefined = options.criticalLane === 'heartbeat' || options.criticalLane === 'ace'
         ? options.criticalLane
@@ -608,67 +518,22 @@ function sendMsgAsync(serviceName: string, methodName: string, bodyBytes: Buffer
         { priority: options.priority, requestClass: options.requestClass, criticalLane },
         getAmbientRequestClass(),
     );
-
-    // 一轮只读一次组数据再分发：活动自动化一轮里，奶茶/宠物/七夕/天气等模块
-    // 反复读同一份 GetGroup / Bag，这里按「服务+方法+请求体」合并成一次。
-    // 写操作成功后由活动服务（milk-tea / share-reward）与活动自动化 op 层作废本轮快照。
-    if (isInActivityRound() && isActivityRoundRead(serviceName, methodName)) {
-        const key = `net:read:${serviceName}.${methodName}:${bodyBytes.toString('base64')}`;
-        return readActivityRound(key, dispatch);
-    }
-    return dispatch();
-
-    function dispatch(): Promise<{ body: Buffer; meta: any }> {
-        return new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
         const context = currentConnection;
         if (!context || !isCurrentConnection(context) || context.socket.readyState !== WebSocket.OPEN) {
-            reject(new Error(`连接未打开：${methodName}`));
+            reject(new Error(`连接未打开: ${methodName}`));
             return;
         }
         if (context.phase !== 'online') {
-            reject(new Error(`账号尚未登录：${methodName}`));
-            return;
-        }
-
-        // 流量保险丝只约束自动任务：前台（用户点击）与心跳/ACE 永远放行。
-        // 自动任务超额时按「网关闭塞」处理，让既有的退避逻辑接管而不是死等超时；
-        // 上限随网关健康度自适应，网关卡住时会自动收紧到几乎停摆。
-        const budget = checkRequestBudget(serviceName, methodName, Date.now(), {
-            requestClass,
-            health: {
-                ...getGatewayLoad(),
-                inboundSilenceMs: getInboundSilenceMs(),
-            },
-        });
-        if (!budget.allowed) {
-            const nowMono = performance.now();
-            if (nowMono - lastBudgetLogAt >= BUDGET_LOG_INTERVAL_MS) {
-                lastBudgetLogAt = nowMono;
-                const stats = getGovernorStats();
-                const top = Array.isArray(stats.topMethods) && stats.topMethods.length > 0
-                    ? `，大头：${stats.topMethods.slice(0, 3).map((item: any) => `${shortMethod(item.method)}×${item.count}`).join(' ')}`
-                    : '';
-                logWarn(
-                    '系统',
-                    `自动任务请求已达流量上限，本轮让路：${methodName}（原因=${describeBudgetReasonZh(budget.reason)}，`
-                    + `模式=${describeFlowModeZh(budget.mode)}，60 秒内已发 ${stats.sentInWindow}/${stats.totalLimit}，`
-                    + `累计让路 ${stats.droppedTotal}${top}）`,
-                );
-            }
-            reject(new GatewayBusyError(
-                `自动任务请求已达流量上限，已让路：${methodName}（原因=${describeBudgetReasonZh(budget.reason)}，`
-                + `模式=${describeFlowModeZh(budget.mode)}，${formatDurationZh(budget.retryAfterMs)}后可重试）`,
-                budget.retryAfterMs,
-            ));
+            reject(new Error(`账号尚未登录: ${methodName}`));
             return;
         }
 
         // 每个班次有独立的排队配额：后台任务把自己的配额排满，也不会占掉前台/心跳的名额。
         if (isClassQueueFull(requestQueue, requestClass)) {
             reject(new Error(
-                `请求等待队列已满：${methodName}（班次=${describeRequestClassLabel({ requestClass, criticalLane })}，`
-                + `上限=${maxQueuedForClass(requestClass)} 个，`
-                + `${formatGatewayCounts(pendingCallbacks.size, requestQueue.length)}）`,
+                `请求等待队列已满: ${methodName} (class=${requestClass}, limit=${maxQueuedForClass(requestClass)}, `
+                + `queued=${requestQueue.length}, pending=${pendingCallbacks.size})`,
             ));
             return;
         }
@@ -699,12 +564,7 @@ function sendMsgAsync(serviceName: string, methodName: string, bodyBytes: Buffer
             const index = requestQueue.indexOf(request);
             if (index >= 0) requestQueue.splice(index, 1);
             const stage = request.seq === null ? 'queued' : 'pending';
-            const stageText = stage === 'queued' ? '尚未排到连接' : '已发往网关但未回包';
-            settleQueuedRequest(request, new Error(
-                `请求超时：${methodName}（${stageText}；`
-                + `${formatGatewayCounts(pendingCallbacks.size, requestQueue.length)}`
-                + `${formatInflightSegment(describePendingRequests(), pendingCallbacks.size)}）`,
-            ));
+            settleQueuedRequest(request, new Error(`请求超时: ${methodName} (stage=${stage}, pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()})`));
             drainRequestQueue();
         });
         if (requestClass === 'background') {
@@ -716,17 +576,14 @@ function sendMsgAsync(serviceName: string, methodName: string, bodyBytes: Buffer
                 const index = requestQueue.indexOf(request);
                 if (index >= 0) requestQueue.splice(index, 1);
                 settleQueuedRequest(request, new GatewayBusyError(
-                    `网关繁忙，后台请求已让路：${methodName}（已等待 ${formatDurationZh(queueWaitMs)}；`
-                    + `${formatGatewayCounts(pendingCallbacks.size, requestQueue.length)}`
-                    + `${formatInflightSegment(describePendingRequests(), pendingCallbacks.size)}）`,
-                    Math.min(5000, LOW_PRIORITY_QUEUE_WAIT_MS),
+                    `网关繁忙，后台请求已让路: ${methodName} (waited=${queueWaitMs}ms, `
+                    + `pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()})`,
                 ));
             });
         }
         drainRequestQueue();
         logRequestPressure();
     });
-    }
 }
 
 async function sendMsgNoReply(serviceName: string, methodName: string, bodyBytes: Buffer): Promise<void> {
@@ -735,12 +592,47 @@ async function sendMsgNoReply(serviceName: string, methodName: string, bodyBytes
     await sendMsgAsync(serviceName, methodName, bodyBytes, { expectReply: false });
 }
 
+// ============ 货币流水 ============
+// 推送不带变动原因，按推送到达时网关上的请求推断：仍在等回包的请求优先，其次是刚完成的请求。
+const recentCompletedRequests: Array<{ serviceName: string; methodName: string; at: number }> = [];
+const MAX_RECENT_COMPLETED_REQUESTS = 16;
+
+function rememberCompletedRequest(pending: PendingRequest): void {
+    if (!pending.methodName) return;
+    recentCompletedRequests.push({ serviceName: pending.serviceName || '', methodName: pending.methodName, at: performance.now() });
+    if (recentCompletedRequests.length > MAX_RECENT_COMPLETED_REQUESTS) recentCompletedRequests.shift();
+}
+
+function currentLedgerAttribution(): any {
+    const pending = Array.from(pendingCallbacks.values()).map(item => ({
+        serviceName: item.serviceName || '',
+        methodName: item.methodName || '',
+        at: item.startedMono ?? 0,
+    }));
+    return currencyLedger.pickAttribution(pending, recentCompletedRequests, performance.now());
+}
+
+/** 推送里拿到的是权威余额（BasicNotify 金币、RechargeInfoNotify 钻石）。 */
+function recordLedgerBalance(currency: string, balance: number): void {
+    const accountId = process.env.FARM_ACCOUNT_ID || '';
+    if (!accountId) return;
+    currencyLedger.observeBalance(accountId, currency, balance, currentLedgerAttribution());
+}
+
+/** ItemNotify：count > 0 时是变化后的总量，否则只有增量，交给账本按已知余额换算。 */
+function recordLedgerItemChange(currency: string, count: number, delta: number): void {
+    const accountId = process.env.FARM_ACCOUNT_ID || '';
+    if (!accountId) return;
+    if (count > 0) currencyLedger.observeBalance(accountId, currency, count, currentLedgerAttribution());
+    else if (delta !== 0) currencyLedger.observeDelta(accountId, currency, delta, currentLedgerAttribution());
+}
+
 // ============ 消息处理 ============
 function handleMessage(data: Buffer): void {
     try {
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
         const msg = types.GateMessage.decode(buf);
-        lastInboundMono = performance.now();
+        heartbeatMonitor.noteInbound();
         const meta = msg.meta;
         if (!meta) return;
 
@@ -750,6 +642,10 @@ function handleMessage(data: Buffer): void {
         }
 
         const msgType = meta.message_type;
+
+        // 入站计数：分清「服务端在回包」和「服务端只在推东西」，用于判断链路是慢还是死。
+        if (msgType === 3) trafficMeter.recordInbound('push');
+        else if (msgType === 2) trafficMeter.recordInbound('response');
 
         // Notify
         if (msgType === 3) {
@@ -767,22 +663,18 @@ function handleMessage(data: Buffer): void {
             if (errorCode !== 0 && !expectedError) {
                 logWarn('错误', `${meta.service_name}.${meta.method_name} code=${errorCode} ${meta.error_message || ''}`);
             }
-            // 画像：失败量与业务错误码无关，只用来定位「谁在吃预算 / 谁在报错」。
-            try { recordRequestOutcome(meta.service_name, meta.method_name, errorCode === 0); } catch {}
 
             if (pending) {
                 pendingCallbacks.delete(clientSeqVal);
+                if (errorCode === 0) rememberCompletedRequest(pending);
                 if (errorCode !== 0) {
-                    invokePendingCallback(pending.callback, new GatewayError(meta));
+                    pending.callback(new GatewayError(meta));
                 } else {
                     if ((meta.service_name === 'gamepb.plantpb.PlantService' && meta.method_name !== 'AllLands')
                         || (meta.service_name === 'gamepb.itempb.ItemService' && meta.method_name === 'Use')) {
                         invalidateLandForecast();
-                        // 写操作成功后自家地块快照作废：下一次读取必须是新数据，
-                        // 避免 TTL 快照把「刚收完的地」又读成「还没收」。
-                        networkEvents.emit('landsDirty', meta.method_name);
                     }
-                    invokePendingCallback(pending.callback, null, msg.body, meta);
+                    pending.callback(null, msg.body, meta);
                 }
                 
             }
@@ -872,27 +764,14 @@ function handleNotify(msg: any): void {
             return;
         }
 
-        // 牧场设施变更（21 级棚待激活等）：只处理自己的设施通知。
-        // 牧场集市轮换（上游集市即时唤醒）：开门 / 关门 / 换批时通知牧场例程。
+        // 集市开张/刷新通知：只带轮次状态，具体报价要再拉一次 ShopProfiles。
         if (type === 'gamepb.shoppb.RotationShopNotify') {
             const rotation = types.RanchRotationShopNotify.decode(eventBody).shops.find((shop: any) => toNum(shop.shop_id) === 7);
             if (rotation) networkEvents.emit('ranchMarketVisitChanged', rotation);
             return;
         }
 
-        // 稀有商店换架推送：服务端只在确认广告完成（广告平台 S2S 回调）后才会发这条。
-        if (type === 'gamepb.shoppb.RefreshShopRefreshedNotify') {
-            try {
-                const notify = types.RefreshShopRefreshedNotify.decode(eventBody);
-                const goods = (notify.goods_list || [])
-                    .map((g: any) => `${toNum(g.index)}#物品${toNum(g.item_id)}x${toNum(g.item_count)}`)
-                    .join(', ');
-                log('稀有商店', `服务端推送换架: source=${toNum(notify.source)} 新货架=[${goods || '空'}]`, { module: 'shop', event: 'rare_shop_refreshed' });
-                networkEvents.emit('rareShopRefreshed', notify);
-            } catch {}
-            return;
-        }
-
+        // 牧场设施变更通知：只处理自己牧场的推送，好友牧场由巡查自行拉取。
         if (type === 'gamepb.homesteadpb.FacilitiesNotify') {
             const notify = types.RanchFacilitiesNotify.decode(eventBody);
             const hostGid = toNum(notify.host_gid);
@@ -923,14 +802,16 @@ function handleNotify(msg: any): void {
                             userState.gold = Math.max(0, Number(userState.gold || 0) + delta);
                         }
                         updateStatusGold(userState.gold);
+                        recordLedgerItemChange('gold', count, delta);
                     } else if (id === 1002) {
                         if (count > 0) {
                             userState.coupon = count;
                         } else if (delta !== 0) {
                             userState.coupon = Math.max(0, Number(userState.coupon || 0) + delta);
                         }
+                        recordLedgerItemChange('coupon', count, delta);
                     } else if ((id === 7002 || id === 1008) && delta > 0) {
-                        // 集市货币到账后唤醒牧场例程，按最新余额和报价兑换（上游集市即时唤醒）。
+                        // 集市货币（便便 7002 / 松果 1008）到账即唤醒牧场例程，按最新余额和报价兑换。
                         networkEvents.emit('ranchMarketStockReady', { id, count, delta });
                     } else if (id === 1005) {
                         if (count > 0) {
@@ -938,6 +819,7 @@ function handleNotify(msg: any): void {
                         } else if (delta !== 0) {
                             userState.goldBean = Math.max(0, Number(userState.goldBean || 0) + delta);
                         }
+                        recordLedgerItemChange('goldBean', count, delta);
                     }
                 }
             } catch {}
@@ -961,6 +843,7 @@ function handleNotify(msg: any): void {
                         if (Number.isFinite(nextGold) && nextGold >= 0) {
                             userState.gold = nextGold;
                             shouldUpdateGoldView = true;
+                            recordLedgerBalance('gold', nextGold);
                         }
                     }
                     if (hasOwn(notify.basic, 'exp')) {
@@ -1079,7 +962,7 @@ function handleNotify(msg: any): void {
             return;
         }
 
-        // 图鉴奖励红点通知
+        // 图鉴奖励红点通知：普通图鉴的可领状态单独透传，供牧场例程决定是否补领。
         if (type.includes('IllustratedRewardRedDotNotifyV2')) {
             try {
                 const notify = types.IllustratedRewardRedDotNotifyV2.decode(eventBody);
@@ -1094,6 +977,8 @@ function handleNotify(msg: any): void {
             try {
                 const notify = types.RechargeInfoNotify.decode(eventBody);
                 networkEvents.emit('rechargeInfoChanged', notify);
+                // 钻石只下发绝对余额，由账本与上次余额做差
+                if (notify.info && hasOwn(notify.info, 'balance')) recordLedgerBalance('diamond', toNum(notify.info.balance));
             } catch {}
             return;
         }
@@ -1147,7 +1032,7 @@ function buildLoginBody(clientVersion = getClientVersion()): Buffer {
     })).finish());
 }
 
-async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void | Promise<void>): Promise<void> {
+async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void): Promise<void> {
     const modern = usesPlayerSceneLogin(context.clientVersion);
     const body = buildLoginBody(context.clientVersion);
     await sendMsg(context, 'gamepb.userpb.UserService', modern ? 'PlayerLogin' : 'Login', body, {
@@ -1159,12 +1044,9 @@ async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void
         if (err) {
             log('登录', `失败: ${err.message}`);
             if (err.message.includes('code=')) {
-                // 一次性 Code 被拒（已被消费 / 过期 / 版本不符）时不要把进程直接杀掉：
-                // 走正常的断线收尾，让主进程拿到 account_disconnected，按平台补 Code 后重登。
-                log('系统', '账号验证失败，交由主进程补 Code 后重试登录...');
+                log('系统', '账号验证失败，即将停止运行...');
+                networkScheduler.setTimeoutTask('login_error_exit', 1000, () => process.exit(0));
             }
-            finalizeConnection(context, { source: 'login_failed', reason: err.message });
-            try { (context.socket as any).terminate(); } catch {}
             return;
         }
 
@@ -1172,17 +1054,11 @@ async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void
         try {
             reply = (modern ? types.PlayerLoginReply : types.LoginReply).decode(bodyBytes!);
         } catch (e: any) {
-            // 畸形回包不会有第二次：只 return 会让连接停在 phase='login'，
-            // 干等 20 秒的 login_timeout 才断开。走正常断线收尾让主进程立即补 Code 重登。
-            logWarn('登录', `解码失败: ${e.message}`);
-            finalizeConnection(context, { source: 'login_failed', reason: `登录回包解码失败: ${e.message}` });
-            try { (context.socket as any).terminate(); } catch {}
+            log('登录', `解码失败: ${e.message}`);
             return;
         }
         if (!reply.basic) {
-            logWarn('登录', '失败: 登录响应缺少账号信息');
-            finalizeConnection(context, { source: 'login_failed', reason: '登录响应缺少账号信息' });
-            try { (context.socket as any).terminate(); } catch {}
+            log('登录', '失败: 登录响应缺少账号信息');
             return;
         }
 
@@ -1195,7 +1071,7 @@ async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void
         userState.openId = String(reply.basic.open_id || '').trim();
         userState.avatarUrl = String(reply.basic.avatar_url || '').trim();
         userState.unlockedSceneIds = modern ? (reply.unlocked_scene_ids || []).map(toNum) : [1];
-        shareInfoState.clear();
+        shareInfoCache.clear();
         applyShareInfos(reply.basic.share_infos);
 
         updateStatusFromLogin({
@@ -1225,7 +1101,7 @@ async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void
         console.warn('');
 
         try {
-            if (userState.openId && !isHostTransportEnabled()) {
+            if (userState.openId) {
                 await cryptoWasm.bindUser(userState.openId);
                 const initTokenLength = gatewayTokens.stageInitToken(cryptoWasm.getEncryptedInitInfo());
                 if (initTokenLength > 0) {
@@ -1236,47 +1112,32 @@ async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void
             networkScheduler.clear('login_timeout');
             context.phase = 'online';
             context.onlineMono = performance.now();
-            if (isHostTransportEnabled()) {
-                // 心跳 / ACE（TSDK）都在宿主：把会话参数交过去，由宿主接管。
-                // 这样 worker 重启时连接、心跳、反作弊数据流都不中断。
-                try {
-                    hostState.client?.sendSession({
-                        gid: userState.gid,
-                        openId: userState.openId,
-                        clientVersion: context.clientVersion,
-                        heartbeatInterval: CONFIG.heartbeatInterval,
-                        // 会话快照：热重启后新 worker 不必重新登录也能还原昵称/等级/场景。
-                        state: buildHostSessionSnapshot(),
-                    });
-                } catch (error: any) {
-                    logWarn('系统', `同步会话到宿主失败: ${error?.message || error}`);
-                }
-                startHostStateSync(context);
-                // 心跳仍由 worker 驱动：网关对 client_seq 的连续性敏感，
-                // worker 在线时就让它按自己的序号发；只有 worker 不在（热重启窗口）宿主才接管。
-                startHeartbeat(context);
-            } else {
-                startAceRuntime((service: string, method: string, body: Buffer, timeoutMs?: number) => (
-                    sendMsgAsync(service, method, body, { timeoutMs, priority: 'high', criticalLane: 'ace' })
-                ));
-                startHeartbeat(context);
-            }
+            startAceRuntime((service: string, method: string, body: Buffer, timeoutMs?: number) => (
+                sendMsgAsync(service, method, body, { timeoutMs, priority: 'high', criticalLane: 'ace' })
+            ));
+            startHeartbeat(context);
             // 登录引导阶段串行完成普通请求，避免和后续活动、背包初始化同时挤入 Gateway。
             await fetchUserSettings();
             if (!isCurrentConnection(context)) return;
             if (modern) {
-                try {
-                    await loginGameScene(1);
-                } catch (e: any) {
-                    const message = String((e && e.message) || e);
-                    // 只有「请求超时」是可重试的瞬时故障：此时 phase 已 online、心跳与 ACE
-                    // 都已启动，掐掉这条健康连接会形成「登录成功→立即断开→重登」死循环。
-                    // 协议级错误（回包不完整 / 解码失败 / 连接被替换）仍交给外层 catch
-                    // 按登录失败收尾，不能让不完整场景数据带进农场自动化。
-                    if (!/超时|timeout|ETIMEDOUT/i.test(message)) throw e;
-                    logWarn('登录', `场景登录请求超时（不影响在线状态）: ${message}`);
-                }
+                await loginGameScene(1);
                 if (!isCurrentConnection(context)) return;
+                // 登录回包里的 unlocked_scene_ids 可能滞后或缺失（QQ 扫码会话已复现）。
+                // 牧场不在列表时主动做一次场景登录探测；成功即补回解锁缓存并切回农场场景。
+                if (!userState.unlockedSceneIds.includes(2)) {
+                    try {
+                        await loginGameScene(2);
+                        log('登录', '牧场场景未随登录下发，已通过场景登录确认解锁');
+                    } catch (e: any) {
+                        logWarn('登录', `牧场场景解锁探测未通过: ${e.message}`);
+                    }
+                    if (!isCurrentConnection(context)) return;
+                    if (userState.globalSceneId === 2) {
+                        // 恢复失败应让外层终止本次登录并重连，不能把农场留在牧场场景。
+                        await loginGameScene(1);
+                        if (!isCurrentConnection(context)) return;
+                    }
+                }
             }
             if (onLoginSuccess) await onLoginSuccess();
         } catch (e: any) {
@@ -1288,24 +1149,11 @@ async function sendLogin(context: ConnectionContext, onLoginSuccess?: () => void
             try { (context.socket as any).terminate(); } catch {}
         }
         },
-    }, 'critical');
+    });
 }
 
 // ============ 心跳 ============
-/**
- * 心跳是几十字节的小包。官方客户端回包在秒级，20s 才判失败会白白拖长故障感知：
- * 一次 tick（25s）+ 20s 超时 = 45s 才记一次 miss，三次就是 95s 才肯下线。
- * 收到 8s 仍未回包，基本可以认定这条连接已经不收发了。
- */
-const HEARTBEAT_REQUEST_TIMEOUT = 8000;
-/**
- * 首次漏拍后的快速补发延迟。
- *
- * 原来的节奏：25s tick + 8s 超时 = 一次 miss 要 33s，三次就是 90s+ 才肯下线，
- * 期间所有自动任务都会被「心跳漏拍」闸门压住。而实际上单次丢包/抖动很常见，
- * 补发一次就能恢复，不必等到下一个 tick。补发仍失败才进入正常的 miss 计数。
- */
-const HEARTBEAT_RETRY_DELAY = 3000;
+const HEARTBEAT_REQUEST_TIMEOUT = 20000;
 
 function buildHeartbeatBody(gid: number, clientVersion = getClientVersion()): Buffer {
     return Buffer.from(types.HeartbeatRequest.encode(types.HeartbeatRequest.create({
@@ -1317,18 +1165,41 @@ function buildHeartbeatBody(gid: number, clientVersion = getClientVersion()): Bu
 
 function startHeartbeat(context: ConnectionContext): void {
     networkScheduler.clear('heartbeat_interval');
-    networkScheduler.clear('heartbeat_retry');
     const heartbeat = { attempts: 0, replies: 0, failures: 0 };
     context.heartbeat = heartbeat;
-    lastHeartbeatMono = performance.now();
-    lastInboundMono = performance.now();
-    heartbeatMissCount = 0;
-    let inFlight = false;
+    heartbeatMonitor.reset();
+    trafficMeter.reset();
+    stallProbe.reset();
 
-    const beat = async (isRetry: boolean): Promise<void> => {
-        if (inFlight) return;
+    // 一分钟一条流量快照：只在真的有过请求时打，空闲连接不产生日志。
+    // 带 gid 是因为多个账号进程的日志写进同一个 combined.log，否则没法按账号统计。
+    networkScheduler.setIntervalTask('traffic_stats', TRAFFIC_STATS_LOG_INTERVAL_MS, () => {
+        // 停顿探测放在最前面：连接掉到非 online、或者这一分钟没流量而提前返回时，
+        // 恰恰是最需要知道进程有没有被卡住的时刻。
+        const stall = stallProbe.tick();
+        if (stall) {
+            logWarn('系统', `Gateway 停顿 · ${stallProbe.format(stall)} · 在途 ${pendingCallbacks.size} · 排队 ${requestQueue.length}`, {
+                gid: userState.gid,
+            });
+        }
+        if (!isCurrentConnection(context) || context.phase !== 'online') return;
+        const stats = trafficMeter.snapshot(TRAFFIC_STATS_LOG_INTERVAL_MS);
+        if (stats.outbound + stats.responseIn + stats.pushIn === 0) return;
+        // 日常只打主指标；峰值偏高或收包明显落后（限流前兆）时才附上归因和 TCP。
+        // 原来每分钟都带全量，一条两百多字、占三四行，一屏看不到三条。
+        const backlog = stats.outbound - stats.responseIn - stats.pushIn;
+        const suspicious = stats.peakRps >= TRAFFIC_ALERT_PEAK_RPS || backlog >= TRAFFIC_ALERT_BACKLOG;
+        const head = suspicious
+            ? trafficMeter.formatWindow(TRAFFIC_STATS_LOG_INTERVAL_MS)
+            : trafficMeter.formatSummary(TRAFFIC_STATS_LOG_INTERVAL_MS);
+        log('系统', `Gateway 流量 · ${head}`
+            + ` · 在途 ${pendingCallbacks.size} · 排队 ${requestQueue.length}`
+            + `${suspicious ? ` · ${formatTcpSnapshot(context.socket)}` : ''}`, { gid: userState.gid });
+    }, { preventOverlap: true });
+
+    networkScheduler.setIntervalTask('heartbeat_interval', CONFIG.heartbeatInterval, async () => {
         if (!isCurrentConnection(context) || context.phase !== 'online' || !userState.gid) return;
-        inFlight = true;
+
         const body = buildHeartbeatBody(userState.gid, context.clientVersion);
         heartbeat.attempts += 1;
         try {
@@ -1340,9 +1211,16 @@ function startHeartbeat(context: ConnectionContext): void {
             );
             if (!isCurrentConnection(context)) return;
             heartbeat.replies += 1;
-            lastHeartbeatMono = performance.now();
-            heartbeatMissCount = 0;
-            networkScheduler.clear('heartbeat_retry');
+            // 自愈观测：miss=1 起业务出站已被退避压住，服务端「慢 60~90s 又缓过来」的抖动
+            // 不判死也不需要人工，这里数一下续命次数方便统计这类抖动有多频繁。
+            const recoveredMisses = heartbeatMonitor.getMissCount();
+            const heartbeatOutageMs = heartbeatMonitor.getSilence().heartbeatMs;
+            heartbeatMonitor.noteSuccess();
+            if (recoveredMisses > 0) {
+                logWarn('心跳', `心跳恢复 · 连续 ${recoveredMisses}/${MAX_HEARTBEAT_MISSES} 次未响应后重新收到回包`
+                    + ` · 静默 ${Math.round(heartbeatOutageMs / 1000)}s · 近60s ${trafficMeter.formatWindow(60000)}`,
+                    { gid: userState.gid, event: 'heartbeat_recovered', misses: recoveredMisses });
+            }
             try {
                 const reply = types.HeartbeatReply.decode(replyBody);
                 if (reply.server_time) syncServerTime(toNum(reply.server_time));
@@ -1350,41 +1228,29 @@ function startHeartbeat(context: ConnectionContext): void {
         } catch {
             if (!isCurrentConnection(context)) return;
             heartbeat.failures += 1;
-            heartbeatMissCount += 1;
-
-            // 第一次漏拍先快速补发：抖动通常补一次就好，补发成功则一切归零。
-            if (heartbeatMissCount === 1 && !isRetry) {
-                logWarn('心跳', `心跳未响应，${Math.round(HEARTBEAT_RETRY_DELAY / 1000)} 秒后补发一次`);
-                networkScheduler.setTimeoutTask('heartbeat_retry', HEARTBEAT_RETRY_DELAY, () => { void beat(true); });
-                return;
-            }
-
-            const now = performance.now();
-            const inboundSilenceMs = Math.max(0, now - lastInboundMono);
-            const heartbeatSilenceMs = Math.max(0, now - lastHeartbeatMono);
+            const failure = heartbeatMonitor.noteFailure(performance.now());
+            const { inboundSilenceMs, heartbeatSilenceMs } = failure;
             logWarn(
                 '心跳',
-                `心跳未响应（漏拍 ${heartbeatMissCount}/${MAX_HEARTBEAT_MISSES}，`
-                + `距上次心跳 ${Math.round(heartbeatSilenceMs / 1000)} 秒，`
-                + `连接无入站数据 ${Math.round(inboundSilenceMs / 1000)} 秒，`
-                + `${formatGatewayCounts(pendingCallbacks.size, requestQueue.length)}`
-                + `${formatInflightSegment(describePendingRequests(), pendingCallbacks.size)}）`,
+                `心跳未响应 · miss ${failure.misses}/${MAX_HEARTBEAT_MISSES}`
+                + ` · 心跳静默 ${Math.round(heartbeatSilenceMs / 1000)}s · 入站静默 ${Math.round(inboundSilenceMs / 1000)}s`
+                + ` · 在途 ${pendingCallbacks.size} · 排队 ${requestQueue.length}`
+                + ` · 在途明细 ${describePendingRequests()}`
+                + ` · 近60s ${trafficMeter.formatWindow(60000)} · ${formatTcpSnapshot(context.socket)}`,
+                { gid: userState.gid },
             );
-            if (!shouldTerminateForHeartbeat(heartbeatMissCount, inboundSilenceMs)
-                && !shouldTerminateForSilence(heartbeatMissCount, inboundSilenceMs)) return;
+            if (!failure.shouldTerminate) return;
 
-            log('心跳', `连续心跳超时且连接无入站数据，账号将停止运行（漏拍 ${heartbeatMissCount} 次，静默 ${Math.round(inboundSilenceMs / 1000)} 秒）...`);
+            log('心跳', '连续心跳超时且连接无入站数据，账号将停止运行...');
             finalizeConnection(context, {
                 source: 'heartbeat_timeout',
-                reason: `${Math.round(inboundSilenceMs / 1000)} 秒无入站数据，连续 ${heartbeatMissCount} 次心跳失败`,
+                reason: `${Math.round(inboundSilenceMs / 1000)}s 无入站数据 · 连续 ${failure.misses} 次心跳失败`
+                    + ` · 掉线前 60s 流量 ${trafficMeter.formatWindow(60000)}`
+                    + ` · 停顿 ${stallProbe.summary()} · ${formatTcpSnapshot(context.socket)}`,
             });
             try { (context.socket as any).terminate(); } catch {}
-        } finally {
-            inFlight = false;
         }
-    };
-
-    networkScheduler.setIntervalTask('heartbeat_interval', CONFIG.heartbeatInterval, () => beat(false), { preventOverlap: true });
+    }, { preventOverlap: true });
 }
 
 interface DisconnectDetails {
@@ -1394,19 +1260,18 @@ interface DisconnectDetails {
 }
 
 function clearNetworkRuntime(reason: string): void {
-    rejectAllQueuedRequests(`请求已中断：${reason}`);
-    rejectAllPendingRequests(`请求已中断：${reason}`);
+    rejectAllQueuedRequests(`请求已中断: ${reason}`);
+    rejectAllPendingRequests(`请求已中断: ${reason}`);
     networkScheduler.clearAll();
     stopAceRuntime(true);
     gatewayTokens.clear();
     invalidateLandForecast();
-    stopHostStateSync();
-    networkEvents.emit('landsDirty', 'runtime_reset');
     userState.gid = 0;
     userState.openId = '';
 }
 
 function getConnectionDiagnostics(context: ConnectionContext | null) {
+    const silence = heartbeatMonitor.getSilence();
     return {
         platform: CONFIG.platform,
         clientVersion: context?.clientVersion || getClientVersion(),
@@ -1414,18 +1279,45 @@ function getConnectionDiagnostics(context: ConnectionContext | null) {
         onlineAgeMs: context?.onlineMono !== undefined ? Math.max(0, performance.now() - context.onlineMono) : 0,
         heartbeat: context?.heartbeat ? { ...context.heartbeat } : null,
         ...getGatewayLoad(),
-        lastInboundAgeMs: Math.max(0, performance.now() - lastInboundMono),
-        lastHeartbeatAgeMs: Math.max(0, performance.now() - lastHeartbeatMono),
-        heartbeatMissCount,
-        requestBudget: getGovernorStats(Date.now(), {
-            ...getGatewayLoad(),
-            inboundSilenceMs: Math.max(0, performance.now() - lastInboundMono),
-        }),
+        lastInboundAgeMs: silence.inboundMs,
+        lastHeartbeatAgeMs: silence.heartbeatMs,
+        heartbeatMissCount: heartbeatMonitor.getMissCount(),
         pendingRequests: describePendingRequests(),
         queuedRequests: describeQueuedRequests(),
+        traffic: trafficMeter.formatWindow(60000),
+        stall: stallProbe.summary(),
         ace: context?.phase === 'online' ? getAceDiagnostics() : null,
         tsdk: cryptoWasm.getDiagnostics(),
     };
+}
+
+/**
+ * TCP 层快照：从 ws 内部的 net.Socket 取内核记的收发字节数与发送缓冲水位。
+ * 用途只有一个 —— 分清「包没离开我们」和「包出去了没回来」。取不到就返回 null（测试桩、浏览器端）。
+ */
+function getTcpSnapshot(socket: any): Record<string, any> | null {
+    try {
+        const raw = socket?._socket;
+        if (!raw) return null;
+        const queues = readSocketQueues(Number(raw.localPort) || 0, Number(raw.remotePort) || 0, String(raw.remoteAddress || ''));
+        return {
+            bytesRead: Number(raw.bytesRead) || 0,
+            bytesWritten: Number(raw.bytesWritten) || 0,
+            writableLength: Number(raw.writableLength) || 0,
+            remote: `${raw.remoteAddress || ''}:${raw.remotePort || ''}`,
+            ...(queues || {}),
+        };
+    } catch {
+        return null;
+    }
+}
+
+function formatTcpSnapshot(socket: any): string {
+    const tcp = getTcpSnapshot(socket);
+    if (!tcp) return 'TCP 不可用';
+    const queues = tcp.txQueue === undefined ? '' : ` · 队列 tx=${tcp.txQueue} rx=${tcp.rxQueue}`;
+    return `TCP 收 ${formatBytes(tcp.bytesRead)} 发 ${formatBytes(tcp.bytesWritten)}`
+        + ` · 缓冲 ${formatBytes(tcp.writableLength)} · 对端 ${tcp.remote}${queues}`;
 }
 
 function finalizeConnection(context: ConnectionContext, details: DisconnectDetails): void {
@@ -1463,382 +1355,14 @@ function finalizeConnection(context: ConnectionContext, details: DisconnectDetai
 }
 
 // ============ WebSocket 连接 ============
-// ==================== 连接宿主（host）远程传输模式 ====================
-//
-// 开关：FARM_SOCKET_HOST=1 + FARM_HOST_PIPE + FARM_HOST_TOKEN（由主进程 fork 宿主时注入）。
-// 开启后：
-//   - WS 连接、心跳、上行加密（TSDK）、ACE 全部在宿主进程里，worker 只管业务；
-//   - worker 重启（热更新）时宿主保持连接与心跳，新 worker attach 后可直接复用会话；
-//   - 业务 proto / 调度 / 配置 / 数据 / UI 的变更不再导致掉线。
-// 关闭（默认）时保持原有「worker 内直连」行为，完全不改现有部署。
-
-function isHostTransportEnabled(): boolean {
-    return String(process.env.FARM_SOCKET_HOST || '') === '1'
-        && !!String(process.env.FARM_HOST_PIPE || '')
-        && !!String(process.env.FARM_HOST_TOKEN || '');
-}
-
-/** 会话快照：宿主只存不解析，worker 热重启时原样回填，避免「记得住 gid、忘了昵称/场景」。 */
-function buildHostSessionSnapshot(): any {
-    return {
-        name: userState.name,
-        level: userState.level,
-        gold: userState.gold,
-        exp: userState.exp,
-        coupon: userState.coupon,
-        goldBean: userState.goldBean,
-        avatarUrl: userState.avatarUrl,
-        globalSceneId: userState.globalSceneId,
-        unlockedSceneIds: Array.isArray(userState.unlockedSceneIds) ? [...userState.unlockedSceneIds] : [],
-        serverTime: getServerTimeSec() * 1000,
-        at: Date.now(),
-    };
-}
-
-/** 把宿主回报的会话快照回填到 userState：字段缺失时保持默认值，不能把 0 当权威。 */
-function applyHostSession(session: any): void {
-    if (!session) return;
-    const gid = toNum(session.gid);
-    if (gid > 0) userState.gid = gid;
-    if (session.openId) userState.openId = String(session.openId);
-    const state = session.state;
-    if (!state || typeof state !== 'object') return;
-    if (state.name) userState.name = String(state.name);
-    if (toNum(state.level) > 0) userState.level = toNum(state.level);
-    if (Number.isFinite(Number(state.gold))) userState.gold = toNum(state.gold);
-    if (Number.isFinite(Number(state.exp))) userState.exp = toNum(state.exp);
-    if (Number.isFinite(Number(state.coupon))) userState.coupon = toNum(state.coupon);
-    if (Number.isFinite(Number(state.goldBean))) userState.goldBean = toNum(state.goldBean);
-    if (state.avatarUrl) userState.avatarUrl = String(state.avatarUrl);
-    if (toNum(state.globalSceneId) > 0) userState.globalSceneId = toNum(state.globalSceneId);
-    if (Array.isArray(state.unlockedSceneIds) && state.unlockedSceneIds.length) {
-        const scenes: number[] = [];
-        for (const raw of state.unlockedSceneIds as any[]) {
-            const id = toNum(raw);
-            if (id > 0 && !scenes.includes(id)) scenes.push(id);
-        }
-        if (scenes.length) userState.unlockedSceneIds = scenes;
-    }
-    if (toNum(state.serverTime) > 0) syncServerTime(toNum(state.serverTime));
-    if (userState.name) {
-        updateStatusFromLogin({
-            name: userState.name,
-            level: userState.level,
-            gold: userState.gold,
-            exp: userState.exp,
-            avatarUrl: userState.avatarUrl,
-        });
-    }
-}
-
-/** 定期把 userState 的变化推给宿主：等级/场景解锁变化后，热重启回填的就不是旧值。 */
-function startHostStateSync(context: ConnectionContext): void {
-    stopHostStateSync();
-    const push = (): void => {
-        if (!isCurrentConnection(context) || !hostState.client) return;
-        try {
-            const snapshot = buildHostSessionSnapshot();
-            const json = JSON.stringify({ ...snapshot, at: 0 });
-            if (json === hostState.lastStateJson) return;
-            hostState.lastStateJson = json;
-            hostState.client.updateSessionState(snapshot);
-        } catch {}
-    };
-    push();
-    hostState.stateTimer = setInterval(push, 30000);
-    hostState.stateTimer.unref?.();
-}
-
-function stopHostStateSync(): void {
-    if (hostState.stateTimer) clearInterval(hostState.stateTimer);
-    hostState.stateTimer = null;
-    hostState.lastStateJson = '';
-}
-
-/**
- * 伪 WebSocket：只为让 connect() 里既有逻辑（readyState 判断 / 事件绑定 / terminate）成立。
- * 真正的字节收发都在宿主，所以 send() 直接抛错——remote 分支不会走到它。
- */
-class HostSocketAdapter {
-    readyState: number = 0;
-    binaryType: string = 'arraybuffer';
-    private listeners: Map<string, Array<(...args: any[]) => void>> = new Map();
-
-    on(event: string, handler: (...args: any[]) => void): this {
-        const list = this.listeners.get(event) || [];
-        list.push(handler);
-        this.listeners.set(event, list);
-        return this;
-    }
-
-    once(event: string, handler: (...args: any[]) => void): this {
-        const wrapper = (...args: any[]) => {
-            this.off(event, wrapper);
-            handler(...args);
-        };
-        return this.on(event, wrapper);
-    }
-
-    off(event: string, handler: (...args: any[]) => void): this {
-        const list = this.listeners.get(event);
-        if (!list) return this;
-        this.listeners.set(event, list.filter(item => item !== handler));
-        return this;
-    }
-
-    emit(event: string, ...args: any[]): void {
-        for (const handler of [...(this.listeners.get(event) || [])]) {
-            try { handler(...args); } catch (error: any) { logWarn('系统', `宿主事件处理失败(${event}): ${error?.message || error}`); }
-        }
-    }
-
-    send(): void {
-        throw new Error('远程传输模式下不应直接写 socket');
-    }
-
-    terminate(): void {
-        this.readyState = 3;
-        // 只关管道会把网关连接留成孤儿：先让宿主关掉游戏连接，再断开管道。
-        try { hostState.client?.requestGatewayClose(); } catch {}
-        try { hostState.client?.detach(); } catch {}
-        this.emit('close', 0, 'terminated');
-    }
-
-    close(): void {
-        this.terminate();
-    }
-}
-
-/** 拿到（或创建）宿主客户端并完成 attach；返回宿主当前的连接/会话快照。 */
-async function attachHostClient(): Promise<{ connected: boolean; session: any }> {
-    if (hostState.client) {
-        const info = await hostState.client.attach();
-        return { connected: !!info?.connected, session: info?.session || null };
-    }
-    const client = new HostClient({
-        pipeName: String(process.env.FARM_HOST_PIPE || ''),
-        token: String(process.env.FARM_HOST_TOKEN || ''),
-    });
-    const info = await client.attach();
-    hostState.client = client;
-    return { connected: !!info?.connected, session: info?.session || null };
-}
-
-/** 宿主 → worker 的入站分发（remote 模式专用；本地模式仍走 handleMessage）。 */
-function handleHostFrame(frame: { meta: any; body?: Buffer }): void {
-    const meta = frame.meta || {};
-    const context = currentConnection;
-    const adapter = hostState.adapter;
-    switch (String(meta.t || '')) {
-        case 'open': {
-            if (!context || !adapter) return;
-            if (adapter.readyState !== 1) adapter.readyState = 1;
-            adapter.emit('open');
-            return;
-        }
-        case 'msg': {
-            // 宿主转发来的网关回包等价于本地 handleMessage：必须刷新入站时间，
-            // 否则「距上次入站」一直增长，健康度被误判成「连接无响应」，
-            // 自动任务额度从 180/60s 收紧到 24/60s（点券礼包等低优先级任务全被让路）。
-            lastInboundMono = performance.now();
-            const seq = toNum(meta.seq);
-            const errorCode = toNum(meta.errorCode);
-            const pending = pendingCallbacks.get(seq);
-            try { recordRequestOutcome(String(meta.service || ''), String(meta.method || ''), errorCode === 0); } catch {}
-            if (!pending) return;
-            pendingCallbacks.delete(seq);
-            if (errorCode !== 0 && !pending.expectedErrorCodes.has(errorCode)) {
-                invokePendingCallback(pending.callback, new GatewayError({
-                    service_name: meta.service, method_name: meta.method,
-                    error_code: errorCode, error_message: meta.errorMessage || '',
-                } as any));
-                return;
-            }
-            invokePendingCallback(pending.callback, null, frame.body || Buffer.alloc(0), meta);
-            return;
-        }
-        case 'notify': {
-            lastInboundMono = performance.now();
-            // body 是 EventMessage 字节：事件类型随业务演进，解码留在 worker。
-            // replay=true 表示这是 worker 离线期间宿主缓存下来的事件（热重启补发）。
-            handleNotify({ body: frame.body || Buffer.alloc(0) });
-            return;
-        }
-        case 'notify-gap': {
-            const dropped = toNum(meta.dropped);
-            if (dropped > 0) {
-                logWarn('推送', `worker 离线期间有 ${dropped} 条推送被丢弃，触发一次全量校正`);
-                networkEvents.emit('notifyGap', { dropped, at: Date.now() });
-            }
-            return;
-        }
-        case 'link-error': {
-            if (!context) return;
-            logWarn('系统', `与连接宿主的通道断开：${String(meta.message || '')}`);
-            finalizeConnection(context, { source: 'host_link_lost', reason: String(meta.message || '连接宿主已断开') });
-            adapter?.emit('close', 1006, 'host_link_lost');
-            return;
-        }
-        case 'server-time': {
-            lastInboundMono = performance.now();
-            const serverTime = toNum(meta.serverTime);
-            if (serverTime > 0) syncServerTime(serverTime);
-            return;
-        }
-        case 'send-err': {
-            const seq = toNum(meta.seq);
-            const pending = pendingCallbacks.get(seq);
-            if (!pending) return;
-            pendingCallbacks.delete(seq);
-            invokePendingCallback(pending.callback, new Error(String(meta.message || '发送失败')));
-            return;
-        }
-        case 'close': {
-            if (!context) return;
-            finalizeConnection(context, { source: 'ws_close', reason: `远端连接关闭 code=${meta.code || 0}`, code: toNum(meta.code) } as any);
-            adapter?.emit('close', toNum(meta.code), String(meta.reason || ''));
-            return;
-        }
-        case 'dead': {
-            if (!context) return;
-            log('心跳', `宿主判定连接已死：${String(meta.reason || '')}`);
-            finalizeConnection(context, { source: 'heartbeat_timeout', reason: String(meta.reason || '心跳超时') } as any);
-            adapter?.emit('close', 1006, 'heartbeat_timeout');
-            return;
-        }
-        case 'socket-error': {
-            adapter?.emit('error', new Error(String(meta.message || '连接错误')));
-            return;
-        }
-        case 'session-ok':
-            log('系统', '宿主已接管会话（心跳 / ACE 由宿主持有）');
-            break;
-        default:
-            break;
-    }
-}
-
-/**
- * remote 模式的建连：握手参数仍由业务层构造（版本、平台、code 都是业务决策），
- * 宿主只负责实际握手 + 后续心跳/加密。
- */
-async function connectViaHost(code: string | null, onLoginSuccess?: () => void | Promise<void>): Promise<void> {
-    if (currentConnection && !currentConnection.finalized) throw new Error('WebSocket 连接已存在');
-
-    clientSeq = 1;
-    serverSeq = 0;
-    lastInboundMono = performance.now();
-    lastHeartbeatMono = performance.now();
-    heartbeatMissCount = 0;
-
-    const clientVersion = getClientVersion();
-    const url = new URL(CONFIG.serverUrl);
-    url.search = new URLSearchParams({
-        platform: isWechatPlatform() ? 'wx' : CONFIG.platform,
-        os: CONFIG.os,
-        ver: clientVersion,
-        code: String(code || '').trim(),
-    }).toString();
-    const di = CONFIG.deviceInfo || {};
-    const headers = {
-        'User-Agent': di.userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13)',
-        'Origin': 'https://gate-obt.nqf.qq.com',
-    };
-
-    // 先 attach 再判断 Code：热重启时宿主已经有一条登录好的连接，
-    // 这时手头的 Code 早就过期（甚至为空），不需要也不能再登录一次。
-    let attached: { connected: boolean; session: any; bufferedNotifies?: number } = { connected: false, session: null };
-    try {
-        attached = await attachHostClient();
-    } catch (error: any) {
-        // 宿主不可用时本进程内降级为直连；必须关掉开关，否则 connect() 会再次进入远程分支形成死循环。
-        process.env.FARM_SOCKET_HOST = '0';
-        logWarn('系统', `连接宿主不可用，回退到 worker 内直连: ${error?.message || error}`);
-        return connect(code, onLoginSuccess);
-    }
-
-    const adapter = new HostSocketAdapter();
-    const context: ConnectionContext = {
-        id: nextConnectionId++,
-        socket: adapter as any,
-        phase: 'connecting',
-        intentionalClose: false,
-        finalized: false,
-        loginInitialized: false,
-        clientVersion,
-        startedMono: performance.now(),
-    };
-    currentConnection = context;
-    ws = adapter as any;
-    hostState.adapter = adapter;
-    hostState.session = attached.session;
-
-    hostState.client.resetHandlers();
-    hostState.client.onFrame((frame: any) => {
-        if (!isCurrentConnection(context)) return;
-        handleHostFrame(frame);
-    });
-
-    // 宿主已有存活连接（worker 热重启）：直接复用会话，不重发 PlayerLogin。
-    if (attached.connected && attached.session?.gid) {
-        applyHostSession(attached.session);
-        // 心跳要带「当初登录用的版本」：热重启后本地配置可能已经改过，
-        // 版本号一变服务器就可能不认这条会话。
-        if (attached.session.clientVersion) context.clientVersion = String(attached.session.clientVersion);
-        adapter.readyState = 1;
-        context.phase = 'online';
-        context.onlineMono = performance.now();
-        context.loginInitialized = true;
-        log('系统', `已复用宿主存活连接（gid=${attached.session.gid}${userState.name ? `，${userState.name}` : ''}），无需重新登录`);
-        startHostStateSync(context);
-        try {
-            await onLoginSuccess?.();
-        } catch (error: any) {
-            logWarn('系统', `会话恢复回调失败: ${error?.message || error}`);
-        }
-        return;
-    }
-
-    const authCode = String(code || '').trim();
-    if (!authCode) throw new Error('连接缺少一次性 Code（宿主没有可复用的存活会话）');
-
-    // 网关打开后仍由 worker 发 PlayerLogin：登录是业务协议，不能塞进只做传输的宿主。
-    adapter.on('open', () => {
-        if (!isCurrentConnection(context) || context.phase !== 'connecting') return;
-        context.phase = 'login';
-        networkScheduler.setTimeoutTask('login_timeout', 20000, () => {
-            if (!isCurrentConnection(context) || context.phase !== 'login') return;
-            logWarn('登录', '登录响应超时，账号将停止运行...');
-            finalizeConnection(context, { source: 'login_timeout', reason: '登录响应超时' });
-            try { (context.socket as any).terminate(); } catch {}
-        });
-        sendLogin(context, onLoginSuccess).catch((e: any) => {
-            if (!isCurrentConnection(context)) return;
-            finalizeConnection(context, { source: 'login_send_failed', reason: e.message });
-            try { (context.socket as any).terminate(); } catch {}
-        });
-    });
-
-    hostState.client.connectGateway(url.toString(), headers);
-}
-
-function connect(code: string | null, onLoginSuccess?: () => void | Promise<void>): void {
-    if (isHostTransportEnabled()) {
-        // 连接宿主模式：WS / 心跳 / 加密 / ACE 都在宿主，这里只把握手参数交过去。
-        void connectViaHost(code, onLoginSuccess).catch((error: any) => {
-            logWarn('系统', `远程建连失败: ${error?.message || error}`);
-        });
-        return;
-    }
+function connect(code: string | null, onLoginSuccess?: () => void): void {
     const authCode = String(code || '').trim();
     if (!authCode) throw new Error('连接缺少一次性 Code');
     if (currentConnection && !currentConnection.finalized) throw new Error('WebSocket 连接已存在');
 
     clientSeq = 1;
     serverSeq = 0;
-    lastInboundMono = performance.now();
-    lastHeartbeatMono = performance.now();
-    heartbeatMissCount = 0;
+    heartbeatMonitor.reset();
     const clientVersion = getClientVersion();
     const url = new URL(CONFIG.serverUrl);
     url.search = new URLSearchParams({
@@ -1871,6 +1395,8 @@ function connect(code: string | null, onLoginSuccess?: () => void | Promise<void
 
     (socket as any).on('open', () => {
         if (!isCurrentConnection(context)) return;
+        // 内核层探测：只用于事后定性这条流通不通，不参与断线判定（探测失败约 11 分钟后才报错）。
+        try { (socket as any)._socket?.setKeepAlive?.(true, 15000); } catch {}
         context.phase = 'login';
         networkScheduler.setTimeoutTask('login_timeout', 20000, () => {
             if (!isCurrentConnection(context) || context.phase !== 'login') return;
@@ -1914,10 +1440,6 @@ function connect(code: string | null, onLoginSuccess?: () => void | Promise<void
 
 function cleanup(reason = '网络清理'): void {
     const context = currentConnection;
-    if (isHostTransportEnabled()) {
-        // 用户主动停号：让宿主关闭网关连接，否则会留下一条没有 worker 的孤儿连接。
-        try { hostState.client?.requestGatewayClose(); } catch {}
-    }
     if (!context) {
         clearNetworkRuntime(reason);
         return;
@@ -1929,28 +1451,6 @@ function cleanup(reason = '网络清理'): void {
 
 function getWs(): WebSocket | null { return ws; }
 
-/**
- * 只把「当前场景」标记为未知，保留连接。
- *
- * 牧场是全项目唯一会切场景的业务（进牧场 → 干活 → 切回农场）。切回失败时，
- * 连接本身往往还是健康的：心跳、ACE、其它业务回包都正常，只是那条
- * PlayerSceneLogin 没拿到回包。此时直接 terminate 的代价在两端并不对称：
- *   - 微信有 loginBuffer / refreshtoken，60 秒能换票回来，用户几乎无感；
- *   - QQ 只有一次性 Code，断一次就要外部补票，在容器里表现为「跑一会儿就掉线」。
- *
- * 连接到底死没死交给心跳判断（漏拍 + 静默双条件），这里只做场景降级：
- * 下一次牧场操作会重新 loginGameScene(2)，成功后 globalSceneId 自然复位。
- */
-function markGameSceneUnknown(reason = '游戏场景状态未知，已保留连接待下次重新进入'): void {
-    if (userState.globalSceneId === 0) return;
-    userState.globalSceneId = 0;
-    logWarn('牧场', reason);
-}
-
-/**
- * 连接已不可用时的兜底：结束连接，交给主进程补 Code 重登。
- * 只有确认「这条连接已经废了」才该走这里；场景状态对不上不算。
- */
 function invalidateGameScene(reason = '游戏场景状态未知，需要重新登录'): void {
     const context = currentConnection;
     if (!context) return;
@@ -1963,9 +1463,8 @@ module.exports = {
     buildLoginBody, buildHeartbeatBody,
     sendMsgAsync, sendMsgNoReply,
     getGatewayLoad, isGatewayIdleForBackground, waitForGatewayIdle,
-    getInboundSilenceMs, isGatewayStalling,
     GatewayError, GatewayBusyError,
-    getUserState, loginGameScene, invalidateGameScene, markGameSceneUnknown, applyShareInfos, getDailyShareInfo,
+    getUserState, loginGameScene, invalidateGameScene, applyShareInfos, getDailyShareInfo,
     getWsErrorState,
     networkEvents,
 };

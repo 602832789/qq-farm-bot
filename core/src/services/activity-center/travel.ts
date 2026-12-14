@@ -113,13 +113,10 @@ function createTravelService(deps: any) {
     /**
      * 好友昵称缓存：uid → 昵称。
      *
-     * CardBookService.GetFriendCardCounts 只回 uid，没有昵称，而「转赠 / 索要」的选人面板
-     * 要显示「谁持有这张卡」。昵称按看到的先后攒起来：
-     *   1. 同游邀请列表（ListSentInvites / ListReceivedInvites，打开旅行面板必读）
-     *   2. TravelData.companions（本次同行好友）
-     *   3. 明信片收件箱（赠卡 / 求卡带的 nickname）
-     *   4. 兜底：低频拉一次好友列表（FriendService），10 分钟内只拉一次
-     * 都取不到就回空串，前端退化成「好友 xxxx」（uid 后四位），不影响赠送/索要本身。
+     * `GetFriendCardCounts` 只回 uid，没有昵称，而「赠送 / 索要」的选人面板要显示谁持有这张卡。
+     * 昵称按看到的先后攒起来：同游邀请列表（打开旅行面板必读）、本次同行好友、明信片收件箱；
+     * 都缺时低频回退一次好友列表（10 分钟内最多一次）。取不到就回空串，
+     * 前端退化成「好友 xxxx」（uid 后四位），不影响赠送 / 索要本身。
      */
     const friendNames = new Map<string, string>();
     let friendNamesFetchedAt = 0;
@@ -134,7 +131,7 @@ function createTravelService(deps: any) {
     /** 持卡回包只有 uid：缺名字时补一次好友列表（低优先级、带 TTL，失败不影响主流程）。 */
     async function ensureFriendNames(uids: string[]): Promise<void> {
         const getFriendList = deps.getFriendList;
-        // 没注入好友列表读取（单测、或纯只读环境）就只用已攒到的昵称，发不出额外 RPC。
+        // 没注入好友列表读取（单测或纯只读环境）就只用已攒到的昵称，不额外发 RPC。
         if (typeof getFriendList !== 'function') return;
         if (!uids.some(uid => uid && !friendNames.has(uid))) return;
         if (Date.now() - friendNamesFetchedAt < FRIEND_NAMES_TTL_MS) return;

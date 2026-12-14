@@ -32,37 +32,21 @@ export const SHARE_REWARD_ACTIVITY_WINDOW = {
   updatedMs: 1790179200 * 1000,
 }
 
+// 快乐不独享的新接口按实例 ID 白名单读取（core/src/activity-data/share-reward-instances.json），
+// 2026092501 是这期秋日分享活动的实例；奶茶组下的实例在 milk-tea 适配器里单独登记。
+export const SHARE_REWARD_ACTIVITY_ID = '2026092501'
+
 export function isWithinActivityWindowMs(window: { startMs: number, endMs: number }, nowMs = Date.now()) {
   return nowMs >= window.startMs && nowMs <= window.endMs
 }
 
+// 以薯换福（活动组 2026111707）：时间窗取文档登记的活动期 2026-11-25 ~ 2026-12-09（UTC+8）。
+// 服务端目录时间才是权威；这里只供设置页自动化开关与列表卡片的时效判断。
+export const YISHU_HUANFU_ACTIVITY_WINDOW = { startMs: 1795564800000, endMs: 1796860799000, updatedMs: 1795564800000 }
+
 export const MILK_TEA_ACTIVITY_WINDOW = { startMs: 1792029600000, endMs: 1794844799000, updatedMs: 1792029600000 }
 export const MILK_TEA_BUSINESS_WINDOW = { ...MILK_TEA_ACTIVITY_WINDOW, endMs: 1794671998000 }
 
-export interface MilkTeaAutomationOption {
-  key: string
-  label: string
-  businessOnly: boolean
-  /** 仅在指定主开关开启时生效；UI 会随主开关禁用，后端也做同样的门闸。 */
-  requires?: string
-}
-
-export const MILK_TEA_AUTOMATION_OPTIONS: readonly MilkTeaAutomationOption[] = [
-  { key: 'mall_coupon_gift_buy', label: '自动购买点券礼包', businessOnly: false },
-  { key: 'milk_tea_cashier', label: '自动领取收益', businessOnly: false },
-  { key: 'milk_tea_wages', label: '自动领取工资', businessOnly: false },
-  { key: 'milk_tea_share', label: '自动分享领取首次快乐值', businessOnly: false },
-  { key: 'milk_tea_share_daily', label: '自动领取每日快乐值', businessOnly: false },
-  { key: 'milk_tea_share_rewards', label: '自动领取快乐值奖励', businessOnly: false },
-  { key: 'milk_tea_fund_rewards', label: '自动领取成长基金奖励', businessOnly: false },
-  { key: 'milk_tea_upgrade', label: '自动升级店铺', businessOnly: true },
-  { key: 'milk_tea_craft', label: '自动制作奶茶', businessOnly: true },
-  { key: 'milk_tea_boost', label: '自动使用宣传喇叭', businessOnly: true },
-  { key: 'milk_tea_hire', label: '自动雇佣员工', businessOnly: true },
-  { key: 'milk_tea_interact', label: '自动工作互动', businessOnly: true },
-  { key: 'milk_tea_seed_buy', label: '自动购买已解锁种子', businessOnly: true },
-  { key: 'milk_tea_seed_buy_coin', label: '同时购买金币果种子', businessOnly: true, requires: 'milk_tea_seed_buy' },
-  { key: 'milk_tea_seed_buy_exp', label: '同时购买经验蘑菇种子', businessOnly: true, requires: 'milk_tea_seed_buy' },
-  { key: 'milk_tea_fertilizer_buy_normal', label: '自动购买普通化肥', businessOnly: true },
-  { key: 'milk_tea_fertilizer_buy_organic', label: '自动购买有机肥料', businessOnly: true },
-]
+// 川蜀纪行（活动组 2026122500 / 2026122501）：服务端时间与界面文案一致，UTC+8 秒级时间戳。
+// 宠物旅行是长期玩法，入口常驻个人页；此处窗口只管活动卡片与自动化开关的时效。
+export const CHUANSHU_ACTIVITY_WINDOW = { startMs: 1796954400000, endMs: 1799510399000, updatedMs: 1796954400000 }

@@ -16,6 +16,18 @@ const TRAFFIC_BUCKET_MS = 1000;
 const TRAFFIC_RETENTION_MS = 120000;
 const TRAFFIC_TOP_METHODS = 6;
 
+/** 班次代号换成中文：日志是给人看的，farm/friend 这种英文缩写每次都要在脑子里翻译一遍。 */
+const REQUEST_CLASS_LABEL: Record<string, string> = {
+    critical: '关键',
+    foreground: '前台',
+    farm: '农场',
+    friend: '好友',
+    background: '后台',
+};
+
+/** 单行里各段的连接符：段间用 · ，段内用空格，避免原来 kv 串套括号越读越晕。 */
+const SEGMENT_SEP = ' · ';
+
 /** 定时流量日志的间隔。没有流量的窗口不打日志，避免空连接刷屏。 */
 const TRAFFIC_STATS_LOG_INTERVAL_MS = 60000;
 
@@ -139,88 +151,48 @@ function createTrafficMeter() {
         };
     }
 
-    /** 压成一行，塞进已有的告警日志里，让每条掉线日志自带取证数据。 */
-    function formatWindow(windowMs: number, now: number = Date.now()): string {
-        const s = snapshot(windowMs, now);
-        const classes = s.byClass.map(([k, v]) => `${k}:${v}`).join(',');
-        const methods = s.topMethods.map(([k, v]) => `${k}x${v}`).join(',');
+    /** 主指标：一份窗口快照里最常看的三段，独立出来给「日常摘要」复用。 */
+    function formatHeadline(s: TrafficWindowStats, now: number): string {
         // 峰值所在秒距今几秒：用来看出站突发和下行字节冻结是不是发生在同一秒。
         const peakAgeSec = s.peakRps > 0 ? Math.max(0, Math.floor(now / TRAFFIC_BUCKET_MS) - s.peakSec) : -1;
-        return `rps=${s.avgRps} peak=${s.peakRps}/s out=${s.outbound} in(回包=${s.responseIn},推送=${s.pushIn})`
-            + `${classes ? ` 班次[${classes}]` : ''}`
-            + `${methods ? ` 方法[${methods}]` : ''}`
-            + `${peakAgeSec >= 0 ? ` 峰值在-${peakAgeSec}s` : ''}`;
+        return `速率 ${s.avgRps}/s`
+            + `${SEGMENT_SEP}峰值 ${s.peakRps}/s${peakAgeSec >= 0 ? `(${peakAgeSec}s前)` : ''}`
+            + `${SEGMENT_SEP}发 ${s.outbound} 收 ${s.responseIn + s.pushIn}（回包 ${s.responseIn} 推送 ${s.pushIn}）`;
     }
 
-    return { recordOutbound, recordInbound, reset, snapshot, formatWindow };
-}
-
-/** 常规流量日志的间隔。每分钟仍会采样（停顿探针依赖这个节拍），但只在异常或满窗口时输出一行。 */
-const TRAFFIC_QUIET_REPORT_INTERVAL_MS = 5 * 60 * 1000;
-/** 单秒出站超过这个量按异常处理，立即输出完整明细。掉线前实测峰值是 10/s。 */
-const TRAFFIC_ALERT_PEAK_RPS = 8;
-
-/**
- * 是否值得立刻打一条完整流量日志。
- * 只看「已经出现异常迹象」的三件事，正常巡检一律走静默累积。
- */
-function isTrafficCongested(
-    stats: TrafficWindowStats,
-    extras: { pending?: number; queued?: number } = {},
-): boolean {
-    if (stats.peakRps >= TRAFFIC_ALERT_PEAK_RPS) return true;
-    if ((extras.pending || 0) >= 3) return true;
-    if ((extras.queued || 0) > 0) return true;
-    // 有出站、却一个回包都没有：服务端已经不回了，比速率更值得看。
-    if (stats.outbound >= 5 && stats.responseIn === 0) return true;
-    return false;
-}
-
-/** 静默期的紧凑格式：保留速率、总量、峰值，去掉班次与方法明细。 */
-function formatCompact(stats: TrafficWindowStats, windowLabel: string): string {
-    return `${windowLabel} ${stats.windowMs / 60000}min: rps=${stats.avgRps} peak=${stats.peakRps}/s`
-        + ` out=${stats.outbound} 回包=${stats.responseIn} 推送=${stats.pushIn}`;
-}
-
-function emptyWindowStats(windowMs: number): TrafficWindowStats {
-    return {
-        windowMs,
-        outbound: 0,
-        responseIn: 0,
-        pushIn: 0,
-        avgRps: 0,
-        peakRps: 0,
-        peakSec: 0,
-        coveredSec: 0,
-        byClass: [],
-        topMethods: [],
-    };
-}
-
-/** 把多个窗口累加成一段，用于静默期攒够 5 分钟再输出。 */
-function mergeWindowStats(list: TrafficWindowStats[]): TrafficWindowStats {
-    const merged = emptyWindowStats(0);
-    for (const s of list) {
-        merged.windowMs += s.windowMs;
-        merged.outbound += s.outbound;
-        merged.responseIn += s.responseIn;
-        merged.pushIn += s.pushIn;
-        merged.peakRps = Math.max(merged.peakRps, s.peakRps);
-        if (s.peakRps > 0 && s.peakSec) merged.peakSec = s.peakSec;
+    /**
+     * 只打主指标的摘要版，用于每分钟的常规流量日志。
+     *
+     * 常规情况下归因（班次、方法）和 TCP 明细没人看，一条日志却有两百多字，
+     * 一屏放不下三条。异常时再走 formatWindow 拿全量。
+     */
+    function formatSummary(windowMs: number, now: number = Date.now()): string {
+        return formatHeadline(snapshot(windowMs, now), now);
     }
-    const minutes = Math.max(1, merged.windowMs / 60000);
-    merged.avgRps = Math.round((merged.outbound / (minutes * 60)) * 100) / 100;
-    return merged;
+
+    /**
+     * 全量取证：主指标 + 归因 + 峰值时刻。
+     *
+     * 排版约定：段与段之间用 ` · ` 分隔，不再写成
+     * `rps=0.32 peak=4/s out=19 in(回包=19,推送=0)` 这种需要先解析再读的 kv 串。
+     * 单次调用的方法不写 `×1`，否则每个方法都多两个字符。
+     */
+    function formatWindow(windowMs: number, now: number = Date.now()): string {
+        const s = snapshot(windowMs, now);
+        const classes = s.byClass.map(([k, v]) => `${REQUEST_CLASS_LABEL[k] || k}${v}`).join(' ');
+        const methods = s.topMethods.map(([k, v]) => (v > 1 ? `${k}×${v}` : k)).join(' ');
+        const parts = [formatHeadline(s, now)];
+        if (classes) parts.push(`班次 ${classes}`);
+        if (methods) parts.push(`方法 ${methods}`);
+        return parts.join(SEGMENT_SEP);
+    }
+
+    return { recordOutbound, recordInbound, reset, snapshot, formatSummary, formatWindow };
 }
 
 module.exports = {
     TRAFFIC_BUCKET_MS,
     TRAFFIC_RETENTION_MS,
     TRAFFIC_STATS_LOG_INTERVAL_MS,
-    TRAFFIC_QUIET_REPORT_INTERVAL_MS,
-    TRAFFIC_ALERT_PEAK_RPS,
     createTrafficMeter,
-    isTrafficCongested,
-    formatCompact,
-    mergeWindowStats,
 };

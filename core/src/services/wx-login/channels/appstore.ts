@@ -1,17 +1,17 @@
+export {};
+
 import crypto from 'node:crypto';
 import { httpRequest, numericCode, parseJson } from './http';
 import {
     AUTH_ACCESS_KEY,
-    requestTokenRefresh,
     SYZS_CHECK_LOGIN_URL,
     YYB_CHECK_LOGIN_URL,
     YYB_REFRESH_TOKEN_URL,
+    requestTokenRefresh,
 } from './credentials';
 import type { ChannelCredential, ExchangeContext, OAuthSpec, RefreshContext, ScanChannel } from './types';
 import { ChannelExchangeError, loginBufferHostAppId } from './types';
 import { wsPing } from './ws';
-
-export {};
 
 /** 应用宝宿主与小游戏运行时身份。 */
 export const APPSTORE_APP_ID = 'wxd44977328b36e647';
@@ -19,9 +19,8 @@ const YYB_HOST = 'https://yybadaccess.3g.qq.com';
 const CALLBACK_URL = `${YYB_HOST}/pc_yyb/pcyyb_oauth`;
 const LOGIN_BUFFER_URL = `${YYB_HOST}/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth`;
 const USER_INFO_URL = `${YYB_HOST}/pc_yyb/pcyyb_get_user_info`;
-/** 桌面应用宝客户端的 WebSocket 激活端点：扫码前必须先注册 guid，否则 OAuth 回调 403。
- *  注意 wss 域名是 yybadaccessuse（多一个 use），与 HTTP 的 yybadaccess 不是同一个主机；
- *  实测连 yybadaccess 会被网关 404。 */
+/** 桌面客户端的 WebSocket 激活端点：扫码前必须先注册 guid，否则 OAuth 回调 403。
+ *  wss 主机是 yybadaccessuse（多一个 use），与 HTTP 的 yybadaccess 不是同一个主机。 */
 const SUBSCRIBE_URL = 'wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe';
 /** 官方客户端身份与回调页来源，OAuth 网关同时校验这两项。 */
 export const YYB_CLIENT_UA = 'YYBAppClient/5.10.8200.6949';
@@ -194,16 +193,10 @@ export const appstoreChannel: ScanChannel = {
     async buildOAuth(): Promise<OAuthSpec> {
         const guid = newAppStoreGuid();
         await guidRegistrar.current(guid);
-        const params = new URLSearchParams({
-            appid: APPSTORE_APP_ID,
-            redirect_uri: `${CALLBACK_URL}?login_type=WX`,
-            response_type: 'code',
-            scope: 'snsapi_login,snsapi_runtime_pcsdk',
-            state: guid,
+        return buildOAuthUrl(APPSTORE_APP_ID, `${CALLBACK_URL}?login_type=WX`, guid, {
             fast_login: '1',
             self_redirect: 'true',
         });
-        return { url: `https://open.weixin.qq.com/connect/qrconnect?${params.toString()}`, state: guid };
     },
 
     async exchange(code: string, ctx: ExchangeContext): Promise<ChannelCredential> {
@@ -263,6 +256,7 @@ export const appstoreChannel: ScanChannel = {
         };
         let tokens = await requestTokenRefresh(previous, YYB_REFRESH_TOKEN_URL, 'pc_yyb_auth', AUTH_ACCESS_KEY, timeout);
         if (tokens.code === -109) {
+            // -109 只是外层包装，官方 check_login 可能给出真实结论或直接轮换。
             tokens = await requestTokenRefresh(previous, YYB_CHECK_LOGIN_URL, 'pc_yyb', '', timeout);
         }
         if (tokens.code === -109) {

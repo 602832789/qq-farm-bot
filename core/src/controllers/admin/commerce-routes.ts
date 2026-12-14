@@ -4,7 +4,6 @@ export {};
 
 const { getAccId } = require('./middleware');
 const store = require('../../models/store');
-const { readId } = require('../../utils/input-guards');
 
 const ERROR_MESSAGES: Record<string, string> = {
     INVALID_GOODS_ID: '商品信息无效，请刷新商城后重试',
@@ -24,6 +23,8 @@ const ERROR_MESSAGES: Record<string, string> = {
     RARE_SHOP_BALANCE_UNAVAILABLE: '货币余额未确认，请刷新后重试',
     RARE_SHOP_LIMIT_EXCEEDED: '超过该稀有种子剩余可买数量',
     RARE_SHOP_SOLD_OUT: '该稀有种子已售罄',
+    RARE_SHOP_SLOT_INVALID: '货架数据不完整，请刷新后重试',
+    RARE_SHOP_BUY_MISMATCH: '购买结果与货架不符，请打开背包确认',
     RARE_SHOP_RESULT_UNCONFIRMED: '购买结果与货架不符，请打开背包确认',
     RARE_SHOP_AD_TOKEN_MISSING: '广告凭据为空，请稍后重试',
     RARE_SHOP_AD_REPORT_FAILED: '广告观看未确认，货架尚未刷新',
@@ -41,14 +42,6 @@ function friendlyError(error: any): { code: string; message: string } {
     }
     if (raw.includes('请求超时') || raw === 'API Timeout') {
         return { code: 'COMMERCE_TIMEOUT', message: '游戏服务响应超时，请稍后重试' };
-    }
-    // 网关日志中文化后抛的是「请求等待队列已满」/「请求已中断」。
-    // 少了这两类，购买请求会被当成普通失败，把网关内部长串原文直接吐给前端，无法分流重试。
-    if (raw.includes('请求等待队列已满')) {
-        return { code: 'COMMERCE_BUSY', message: '游戏服务繁忙，请稍后重试' };
-    }
-    if (raw.includes('发送失败') || raw.includes('请求已中断') || raw.includes('请求被中断')) {
-        return { code: 'COMMERCE_REQUEST_INTERRUPTED', message: '购买请求未能完成，请稍后重试' };
     }
     return { code, message: raw || '操作失败，请刷新后重试' };
 }
@@ -68,29 +61,9 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
         };
     };
 
-    // 老版形状路由专用：直接以 handler 返回值作为响应体（{ok, activity} / 平铺字段），
-    // 不套 {ok, data} 外壳——老版 MilkTeaActivityPanel 读的是顶层形状。
-    const withAccountRaw = (handler: (accountId: string, req: Request) => Promise<any>) => {
-        return async (req: Request, res: Response) => {
-            const accountId = getAccId(ctx, req);
-            if (!accountId) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
-            try {
-                return res.json(await handler(accountId, req));
-            } catch (error: any) {
-                const result = friendlyError(error);
-                return res.json({ ok: false, error: result.message, errorMessage: result.message, errorCode: result.code });
-            }
-        };
-    };
-
     app.get('/api/ranch/automation-options', (_req: Request, res: Response) => res.json({ ok: true, data: require('../../config/ranch-automation').RANCH_ANIMAL_OPTIONS }));
+    app.get('/api/ranch', withAccount((accountId: string, req: Request) => ctx.provider.getRanchState(accountId, String(req.query.view || 'animals'), req.query.shopId === undefined ? undefined : Number(req.query.shopId), req.query.hostGid === undefined ? undefined : String(req.query.hostGid))));
     app.post('/api/ranch/illustrated/clear-new', withAccount((accountId: string) => ctx.provider.clearRanchIllustratedNew(accountId)));
-    app.get('/api/ranch', withAccount((accountId: string, req: Request) => ctx.provider.getRanchState(
-        accountId,
-        String(req.query.view || 'animals'),
-        req.query.shopId === undefined || req.query.shopId === '' ? undefined : readId(req.query.shopId, 'shopId'),
-        req.query.hostGid === undefined || req.query.hostGid === '' ? undefined : String(req.query.hostGid),
-    )));
     app.post('/api/ranch/:action/quote', withAccount((accountId: string, req: Request) => ctx.provider.prepareRanchAction(accountId, String(req.params.action), req.body)));
     app.post('/api/ranch/:action', withAccount((accountId: string, req: Request) => ctx.provider.operateRanch(accountId, String(req.params.action), req.body)));
 
@@ -117,29 +90,10 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
     app.post('/api/illustrated/claim', withAccount((accountId: string, req: Request) => ctx.provider.claimIllustratedRewards(accountId, req.body?.type)));
     app.post('/api/illustrated/clear-new', withAccount((accountId: string, req: Request) => ctx.provider.clearIllustratedNew(accountId, req.body?.fruitIds)));
 
+    app.get('/api/activities/milk-tea', withAccount((accountId: string, req: Request) => ctx.provider.getMilkTeaActivity(accountId, req.query.page || 'shop', req.query)));
     app.get('/api/activities/muge', withAccount((accountId: string) => ctx.provider.getMugeActivity(accountId)));
     app.post('/api/activities/muge/:action', withAccount((accountId: string, req: Request) => ctx.provider.operateMugeActivity(accountId, req.params.action, req.body)));
-    app.get('/api/activities/milk-tea', withAccount((accountId: string, req: Request) => ctx.provider.getMilkTeaActivity(accountId, req.query.page || 'shop', req.query)));
     app.post('/api/activities/milk-tea/:action', withAccount((accountId: string, req: Request) => ctx.provider.operateMilkTeaActivity(accountId, req.params.action, req.body)));
-
-    // 老版奶茶热销页面（MilkTeaActivityPanel）专用：TeaState 形状快照 + 操作 + 显式查询。
-    // 响应体保持老版形状（{ok, activity} / 平铺字段），走 withAccountRaw 不套外壳。
-    app.get('/api/activity/milk-tea', withAccountRaw(async (accountId: string) => (
-        { ok: true, activity: await ctx.provider.getMilkTeaLegacy(accountId) }
-    )));
-    app.post('/api/activity/milk-tea/operate', withAccountRaw(async (accountId: string, req: Request) => {
-        const action = String(req.body?.action || '').trim();
-        const params = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
-        const result = await ctx.provider.operateMilkTeaLegacy(accountId, action, params);
-        return { ok: true, ...(result || {}) };
-    }));
-    app.post('/api/activity/milk-tea/records', withAccountRaw(async (accountId: string, req: Request) => {
-        const kind = String(req.body?.kind || '').trim();
-        const params = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
-        const records = await ctx.provider.milkTeaRecordsLegacy(accountId, kind, params);
-        // 老版形状：字段平铺在响应体上（friends/robots/rank/sales…）。
-        return { ok: true, ...(records && typeof records === 'object' ? records : {}) };
-    }));
 
     app.get('/api/activities/share-reward/:activityId', withAccount((accountId: string, req: Request) => (
         ctx.provider.getShareRewardActivity(accountId, req.params.activityId)
@@ -176,11 +130,6 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
 
     app.get('/api/mystery-shop', withAccount((accountId: string) => (
         ctx.provider.getMysteryShop(accountId)
-    )));
-
-    // 老版 /api/shop/mystery/history：按账号读取本地交易记录（手动 + 自动购买）。
-    app.get('/api/mystery-shop/history', withAccount(async (accountId: string) => (
-        ctx.provider.getMysteryShopHistory(accountId)
     )));
 
     app.post('/api/mystery-shop/purchase', withAccount((accountId: string, req: Request) => (

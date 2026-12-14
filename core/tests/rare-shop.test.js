@@ -11,6 +11,20 @@ const originalSend = network.sendMsgAsync;
 network.sendMsgAsync = async (service, method, body) => {
     captured.push({ service, method, body: Buffer.from(body) });
     if (method === 'RefreshShopInfo' && forcedInfoReply) return { body: Buffer.from(forcedInfoReply, 'hex') };
+    if (method === 'RequestAd') {
+        const { types } = require('../dist/utils/proto');
+        return {
+            body: Buffer.from(types.RequestAdReply.encode(types.RequestAdReply.create({
+                token: 'test-ad-token',
+                extra: '',
+                ad_unit: 'adunit-test',
+            })).finish()),
+        };
+    }
+    if (method === 'ReportAd') {
+        const { types } = require('../dist/utils/proto');
+        return { body: Buffer.from(types.ReportAdReply.encode(types.ReportAdReply.create({ success: true })).finish()) };
+    }
     return { body: Buffer.alloc(0) };
 };
 
@@ -129,7 +143,6 @@ test('广告刷新确定性失败当日不再重试，自动购买照常执行',
     const os = require('node:os');
     const { getSystemDateKey } = require('../dist/utils/utils');
     const filePath = path.join(os.tmpdir(), `rare-shop-ad-unavailable-${process.pid}-${Date.now()}.json`);
-    const dateKey = getSystemDateKey();
     fs.rmSync(filePath, { force: true });
 
     const shop = {
@@ -155,19 +168,17 @@ test('广告刷新确定性失败当日不再重试，自动购买照常执行',
         },
     };
 
-    // 第一轮：刷新失败（不可用）应被记录为当日已处理，购买仍执行。
     const first = await rareAuto.checkRareShopTick(common);
     assert.equal(first.refreshed, false);
     assert.deepEqual(buyCalls, [[1, 2]], '刷新不可用不影响自动购买');
 
-    // 第二轮：同日不再发起刷新（state.refreshed 已置位），也不会重复购买同一格。
     const second = await rareAuto.checkRareShopTick(common);
     assert.equal(second.refreshed, false);
     assert.equal(refreshCalls, 1, '看广告刷新不可用时同日只尝试一次');
     assert.deepEqual(buyCalls, [[1, 2]], '已购买的货架不重复买');
 
     const saved = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    assert.equal(saved.test.refreshed, true, '不可用状态应落盘，防止 30 分钟轮询反复重试');
+    assert.equal(saved.test.refreshed, true, '不可用状态应落盘，防止轮询反复重试');
     fs.rmSync(filePath, { force: true });
 });
 
@@ -235,113 +246,33 @@ test('每日自动化：按剩余颗数买整格，余额不足时按余额压�
     assert.equal(result.bought.length, 2);
 });
 
-test('执行时段历史 false 归一为不限时段，错峰 0 不被折成 false', () => {
-    const { normalizeAccountConfig } = require('../dist/models/store/shared-state');
-
-    const legacy = normalizeAccountConfig({
-        automation: {
-            rare_shop_execute_time: false,
-            rare_shop_stagger_minutes: 0,
-        },
-    }).automation;
-    assert.equal(legacy.rare_shop_execute_time, '', '历史 false 必须还原成不限时段，否则界面显示 false');
-    assert.equal(legacy.rare_shop_stagger_minutes, 0);
-
-    const valid = normalizeAccountConfig({
-        automation: {
-            rare_shop_execute_time: '08:30',
-            rare_shop_stagger_minutes: 12,
-        },
-    }).automation;
-    assert.equal(valid.rare_shop_execute_time, '08:30');
-    assert.equal(valid.rare_shop_stagger_minutes, 12);
-});
-
-test('执行时段：到点前 waiting，到点后才允许刷新与购买', async () => {
+test('稀有商店从协议到路由、worker 与前端设置完整接线', () => {
     const fs = require('node:fs');
-    const os = require('node:os');
-    const { getSystemDateKey } = require('../dist/utils/utils');
-    const filePath = path.join(os.tmpdir(), `rare-shop-time-${process.pid}-${Date.now()}.json`);
-    const dateKey = getSystemDateKey();
-    fs.writeFileSync(filePath, JSON.stringify({ test: { date: '', refreshed: false, refreshedAt: 0, bought: [] } }));
+    const ROOT = path.resolve(__dirname, '..', '..');
+    const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
+    const sources = [
+        'core/src/proto/shoppb.proto',
+        'core/src/proto/iaapb.proto',
+        'core/src/utils/proto.ts',
+        'core/src/services/rare-shop.ts',
+        'core/src/services/rare-shop-auto.ts',
+        'core/src/services/commerce.ts',
+        'core/src/controllers/admin/commerce-routes.ts',
+        'core/src/runtime/data-provider.ts',
+        'core/src/core/worker-api.ts',
+        'core/src/core/worker.ts',
+        'core/src/config/account-config-rules.ts',
+        'core/src/types/config.ts',
+    ];
+    for (const relative of sources)
+        assert.ok(fs.existsSync(path.join(ROOT, relative)), `缺少 ${relative}`);
 
-    const shop = {
-        goods: [
-            { index: 1, remaining: 2, totalLimit: 2, reward: { id: 21353, name: '紫薇种子' }, price: { id: 1001, name: '金币', count: 100, balance: 1000 }, available: true, affordable: true },
-        ],
-    };
-    const automation = {
-        rare_shop_auto_refresh: true,
-        rare_shop_allow_gold: true,
-        rare_shop_allow_diamond: false,
-        rare_shop_execute_time: '08:00',
-        rare_shop_stagger_minutes: 0,
-    };
-    const calls = [];
-    const runAt = async (nowMinutes) => {
-        const options = {
-            automation,
-            accountId: 'test',
-            filePath,
-            getShop: async () => shop,
-            refresh: async () => shop,
-            buy: async (index, count) => {
-                calls.push([nowMinutes, index, count]);
-                return { purchase: { reward: { name: '种子', count } } };
-            },
-        };
-        // checkRareShopTick 内部用系统时钟判断，这里直接测决策函数的分支，再单独验证 resolve。
-        return rareAuto.decideRareShopTick(shop, automation, rareAuto.emptyState(), dateKey, { accountId: 'test', nowMinutes });
-    };
-
-    assert.equal(rareAuto.resolveExecuteMinutes(automation, 'test'), 480, '08:00 无错峰 = 480');
-    const before = await runAt(479);
-    assert.equal(before.skipped, 'waiting');
-    assert.equal(before.buyCandidates.length, 0, '到点前不产生购买候选');
-    const at = await runAt(480);
-    assert.equal(at.skipped, undefined);
-    assert.equal(at.buyCandidates.length, 1, '到点后恢复购买候选');
-    assert.equal(at.shouldRefresh, true);
-
-    const staggered = rareAuto.resolveExecuteMinutes({ ...automation, rare_shop_stagger_minutes: 10 }, 'test');
-    assert.ok(staggered >= 480 && staggered <= 490, '错峰落在 0~10 分钟内');
-
-    fs.rmSync(filePath, { force: true });
-});
-
-test('仅购买未解锁图鉴：已解锁种子跳过，图鉴未知时不过滤', async () => {
-    const shop = {
-        goods: [
-            { index: 1, remaining: 2, totalLimit: 2, reward: { id: 21353, name: '已解锁种子' }, price: { id: 1001, name: '金币', count: 100, balance: 1000 }, available: true, affordable: true },
-            { index: 2, remaining: 2, totalLimit: 2, reward: { id: 20129, name: '未解锁种子' }, price: { id: 1001, name: '金币', count: 100, balance: 1000 }, available: true, affordable: true },
-        ],
-    };
-    const automation = {
-        rare_shop_auto_refresh: true,
-        rare_shop_allow_gold: true,
-        rare_shop_only_missing_illustrated: true,
-    };
-    const { getSystemDateKey } = require('../dist/utils/utils');
-    const dateKey = getSystemDateKey();
-
-    const filtered = rareAuto.decideRareShopTick(shop, automation, rareAuto.emptyState(), dateKey, {
-        accountId: 'test',
-        nowMinutes: 1439,
-        unlockedIllustratedSeedIds: new Set([21353]),
-    });
-    assert.deepEqual(filtered.buyCandidates.map((slot) => slot.index), [2], '只买图鉴未解锁的那一格');
-
-    const unknown = rareAuto.decideRareShopTick(shop, automation, rareAuto.emptyState(), dateKey, {
-        accountId: 'test',
-        nowMinutes: 1439,
-        unlockedIllustratedSeedIds: null,
-    });
-    assert.deepEqual(unknown.buyCandidates.map((slot) => slot.index), [1, 2], '图鉴读取失败时不做过滤');
-
-    const off = rareAuto.decideRareShopTick(shop, { ...automation, rare_shop_only_missing_illustrated: false }, rareAuto.emptyState(), dateKey, {
-        accountId: 'test',
-        nowMinutes: 1439,
-        unlockedIllustratedSeedIds: new Set([21353]),
-    });
-    assert.deepEqual(off.buyCandidates.map((slot) => slot.index), [1, 2], '开关关闭时全部候选');
+    assert.match(read('core/src/controllers/admin/commerce-routes.ts'), /app\.get\('\/api\/rare-shop'/);
+    assert.match(read('core/src/controllers/admin/commerce-routes.ts'), /app\.post\('\/api\/rare-shop\/refresh'/);
+    assert.match(read('core/src/controllers/admin/commerce-routes.ts'), /app\.post\('\/api\/rare-shop\/purchase'/);
+    assert.match(read('core/src/core/worker-api.ts'), /case 'refreshRareShop'[\s\S]*?commerce'\)\.refreshRareShop\(\)/);
+    assert.match(read('core/src/core/worker.ts'), /startRareShopTimer\(\)/);
+    assert.match(read('core/src/core/worker.ts'), /rareShopConfigChanged\(prevAuto, nextAuto\)/);
+    assert.match(read('core/src/config/account-config-rules.ts'), /rare_shop_auto_refresh: false/);
+    assert.match(read('core/src/types/config.ts'), /rare_shop_allow_diamond: boolean/);
 });

@@ -1,148 +1,125 @@
+import type { GameScene } from '@/stores/scene'
+
+export type MenuGroup = 'farm' | 'asset' | 'data' | 'system'
+
 export interface MenuItem {
   path: string
   name: string
   label: string
+  /** 顶栏标题下方的说明，用来说明这一页解决什么问题。 */
+  description: string
   icon: string
   component: () => Promise<any>
-  /** 侧栏分组：我的庄园 / 探索与成长 / 管理。 */
-  group?: 'estate' | 'explore' | 'manage'
-  /** 侧栏与页头使用的名称，未设置时回落到 label。 */
-  navLabel?: string
-  /** 手机底部导航使用的短名称，未设置则不出现在底部导航。 */
-  mobileLabel?: string
+  adminOnly?: boolean
   showInNav?: boolean
-  /** 从导航菜单进入时附带的默认页签参数（如农场商城默认神秘商人），不影响菜单高亮用的纯路径。 */
-  defaultTab?: string
-  meta?: {
-    fullBleed?: boolean
-  }
+  /** 该页面属于哪些浏览场景；不填表示两个场景都显示（概览、设置这类与场景无关的页面）。 */
+  scenes?: GameScene[]
+  /** 侧栏分组；不填表示放在最上方的主入口区。 */
+  group?: MenuGroup
 }
 
+export const MENU_GROUPS: Array<{ key: MenuGroup, label: string }> = [
+  { key: 'farm', label: '农事' },
+  { key: 'asset', label: '资产' },
+  { key: 'data', label: '数据' },
+  { key: 'system', label: '系统' },
+]
+
+/**
+ * 农场和牧场是同一个账号下的两个游戏场景，背包、商店、图鉴、好友在两边各有一套协议。
+ * 这里不再单列「牧场」入口：同一个子系统长两份页面会让人分不清当前在看哪一边，
+ * 改由顶部栏的场景开关整体切换，菜单跟着换，页面内部再按场景渲染对应面板。
+ */
 export const menuRoutes: MenuItem[] = [
   {
     path: '',
     name: 'dashboard',
-    group: 'estate',
-    navLabel: '农场概览',
-    mobileLabel: '总览',
     label: '概览',
+    description: '账号运行状态、资产与实时日志',
     icon: 'i-carbon-chart-pie',
     component: () => import('@/views/Dashboard.vue'),
   },
   {
     path: 'personal',
     name: 'personal',
-    group: 'estate',
-    navLabel: '我的农场',
-    mobileLabel: '农场',
     label: '个人',
+    description: '地块、背包与任务',
     icon: 'i-carbon-user',
     component: () => import('@/views/Personal.vue'),
+    group: 'farm',
   },
   {
     path: 'friends',
     name: 'friends',
-    group: 'estate',
-    navLabel: '好友农场',
-    mobileLabel: '好友',
     label: '好友',
+    description: '好友农场、互动记录与黑名单',
     icon: 'i-carbon-user-multiple',
     component: () => import('@/views/Friends.vue'),
+    group: 'farm',
   },
   {
     path: 'pet',
     name: 'pet',
-    group: 'estate',
-    navLabel: '宠物小屋',
     label: '宠物',
+    scenes: ['farm'],
+    description: '守护伙伴与狗粮补给',
     icon: 'i-fas-paw',
     component: () => import('@/views/Pet.vue'),
+    group: 'farm',
   },
   {
     path: 'activity',
-    name: 'activity-center',
-    group: 'explore',
-    navLabel: '活动中心',
-    mobileLabel: '发现',
+    name: 'activity',
     label: '活动',
+    description: '限时活动、进度与奖励',
     icon: 'i-carbon-gift',
-    component: () => import('@/views/ActivityCenter.vue'),
+    component: () => import('@/views/Activity.vue'),
+    group: 'farm',
   },
   {
-    path: 'game-mall',
-    name: 'game-mall',
-    group: 'explore',
-    navLabel: '农场商城',
+    path: 'shop',
+    name: 'shop',
     label: '商城',
+    description: '种子、道具与装扮',
     icon: 'i-carbon-shopping-cart',
-    defaultTab: 'mystery',
-    component: () => import('@/views/GameMall.vue'),
+    component: () => import('@/views/Shop.vue'),
+    group: 'asset',
   },
   {
     path: 'illustrated',
     name: 'illustrated',
-    group: 'explore',
-    navLabel: '收藏图鉴',
     label: '图鉴',
+    description: '收录进度与藏品',
     icon: 'i-carbon-book',
     component: () => import('@/views/Illustrated.vue'),
+    group: 'asset',
   },
   {
     path: 'analytics',
     name: 'analytics',
-    group: 'explore',
-    navLabel: '数据分析',
     label: '分析',
+    scenes: ['farm'],
+    description: '作物数据与种植策略',
     icon: 'i-carbon-analytics',
     component: () => import('@/views/Analytics.vue'),
+    group: 'data',
+  },
+  {
+    path: 'currency-ledger',
+    name: 'currencyLedger',
+    label: '流水',
+    description: '货币收支与产出记录',
+    icon: 'i-carbon-receipt',
+    component: () => import('@/views/CurrencyLedger.vue'),
+    group: 'data',
   },
   {
     path: 'settings',
     name: 'Settings',
-    group: 'manage',
-    navLabel: '设置',
-    mobileLabel: '我的',
     label: '设置',
+    description: '账号、自动化与系统配置',
     icon: 'i-carbon-settings',
     component: () => import('@/views/Settings.vue'),
+    group: 'system',
   },
 ]
-
-export const menuGroups = [
-  { key: 'estate', label: '我的庄园' },
-  { key: 'explore', label: '探索与成长' },
-  { key: 'manage', label: '管理' },
-] as const
-
-export function visibleMenuRoutes(_isAdmin = true) {
-  return menuRoutes.filter(item => item.showInNav !== false)
-}
-
-export function menuPath(item: Pick<MenuItem, 'path'>) {
-  return item.path ? `/${item.path}` : '/'
-}
-
-/** 导航菜单链接：带默认页签的页面用 query 打开；menuPath 仍返回纯路径供高亮 / 面包屑比对。 */
-export function menuLink(item: Pick<MenuItem, 'path' | 'defaultTab'>) {
-  return item.defaultTab
-    ? { path: menuPath(item), query: { tab: item.defaultTab } }
-    : menuPath(item)
-}
-
-/**
- * 静态目录与路由同名时（如 /activity），Web 服务器会把地址补成 /activity/，
- * 这里统一去掉尾部斜杠再比对，避免导航高亮和面包屑失配。
- */
-function normalizePath(value: string) {
-  const trimmed = value.replace(/\/+$/, '')
-  return trimmed || '/'
-}
-
-export function matchMenu(path: string) {
-  const target = normalizePath(path)
-  return menuRoutes.find(item => normalizePath(menuPath(item)) === target)
-}
-
-export function isMenuActive(item: Pick<MenuItem, 'path'>, path: string) {
-  return normalizePath(menuPath(item)) === normalizePath(path)
-}

@@ -14,6 +14,7 @@ function harness(t) {
     const accounts = new Map();
     const calls = [];
     const logs = [];
+
     function books() {
         if (!accounts.has(env.FARM_ACCOUNT_ID)) accounts.set(env.FARM_ACCOUNT_ID, {
             1: [{ level: 29, can_claim: true, claimed: false }],
@@ -21,6 +22,7 @@ function harness(t) {
         });
         return accounts.get(env.FARM_ACCOUNT_ID);
     }
+
     const service = {
         getIllustratedLevels: async type => ({ level_list: books()[type] }),
         claimIllustratedRewards: async (type, options) => {
@@ -32,10 +34,13 @@ function harness(t) {
             if (clock.fail === type) throw new Error('reply timeout');
             for (const level of available) { level.claimed = true; level.can_claim = false; }
             const dto = type => ({ levels: books()[type].map(level => ({ level: level.level, claimed: level.claimed })) });
-            return { claimedLevels: available.map(level => level.level), rewards: [{ itemId: 1002, count: 200 }],
-                snapshot: clock.refreshFailure ? null : { crop: dto(1), mutant: dto(2) } };
+            return {
+                claimedLevels: available.map(level => level.level), rewards: [{ itemId: 1002, count: 200 }],
+                snapshot: clock.refreshFailure ? null : { crop: dto(1), mutant: dto(2) },
+            };
         },
     };
+
     function load() {
         const filename = require.resolve('../dist/services/illustrated-automation');
         const localRequire = createRequire(filename);
@@ -57,10 +62,11 @@ function harness(t) {
         }, { filename });
         return module.exports;
     }
+
     return { clock, env, books, calls, logs, load, dir };
 }
 
-test('disabled automation performs no reads or writes; enabled runs both books once and throttles concurrent checks', async (t) => {
+test('关闭开关不发包；开启后两本图鉴各领一次并节流并发检查', async (t) => {
     const h = harness(t);
     const auto = h.load();
     h.clock.enabled = false;
@@ -68,6 +74,7 @@ test('disabled automation performs no reads or writes; enabled runs both books o
     await auto.run();
     assert.equal(h.calls.length, 0);
     assert.deepEqual(fs.readdirSync(h.dir), []);
+
     h.clock.enabled = true;
     await Promise.all([auto.run(), auto.run(), auto.run()]);
     assert.deepEqual(h.calls, [['first', 1], ['first', 2]]);
@@ -75,17 +82,19 @@ test('disabled automation performs no reads or writes; enabled runs both books o
     h.clock.now += 300_000;
     assert.equal(auto.isDue(), true);
     await auto.run();
-    assert.equal(h.calls.length, 2, 'claimed levels cannot generate another write');
+    assert.equal(h.calls.length, 2, '已领取的等级不能再次发包');
 });
 
-test('unknown results survive restart and only fresh claimed levels release the protection', async (t) => {
+test('结果未知的记录跨重启保留，只有服务端确认已领才解除', async (t) => {
     const h = harness(t);
     h.clock.fail = 1;
     await h.load().run();
     assert.deepEqual(h.calls, [['first', 1], ['first', 2]]);
+
     h.clock.fail = 0;
     await h.load().run();
-    assert.equal(h.calls.length, 2, 'restart must not replay a timeout');
+    assert.equal(h.calls.length, 2, '重启后不能盲目重放超时的领奖');
+
     h.books()[1][0].claimed = true;
     h.books()[1][0].can_claim = false;
     await h.load().run();
@@ -93,7 +102,7 @@ test('unknown results survive restart and only fresh claimed levels release the 
     assert.ok(h.logs.some(row => row[2]?.result === 'reconciled'));
 });
 
-test('claim response with failed readback stays pending until a later read confirms it', async (t) => {
+test('回读失败时保留待核对记录，直到后续查询确认已领取', async (t) => {
     const h = harness(t);
     h.clock.refreshFailure = true;
     await h.load().run();
@@ -104,7 +113,7 @@ test('claim response with failed readback stays pending until a later read confi
     assert.equal(h.logs.filter(row => row[2]?.result === 'reconciled').length, 2);
 });
 
-test('pending protection is isolated by account and disabling a queued run prevents claims', async (t) => {
+test('待核对记录按账号隔离，排队后被关闭的检查不发包', async (t) => {
     const h = harness(t);
     h.clock.fail = 1;
     const auto = h.load();
@@ -113,27 +122,30 @@ test('pending protection is isolated by account and disabling a queued run preve
     h.env.FARM_ACCOUNT_ID = 'second';
     await auto.run();
     assert.deepEqual(h.calls, [['first', 1], ['first', 2], ['second', 1], ['second', 2]]);
+
     h.env.FARM_ACCOUNT_ID = 'third';
     await auto.run({ canContinue: () => false });
     assert.equal(h.calls.length, 4);
 });
 
-test('failure to persist pending prevents the request, and corrupt records fail closed', async (t) => {
+test('待核对记录落盘失败会阻止发包，格式损坏时直接报错', async (t) => {
     const h = harness(t);
     h.clock.diskFull = true;
     await h.load().run();
     assert.equal(h.calls.length, 0);
+
     h.clock.diskFull = false;
     h.clock.fail = 1;
     await h.load().run();
-    const file = path.join(h.dir, 'illustrated-automation', fs.readdirSync(path.join(h.dir, 'illustrated-automation'))[0]);
+    const dir = path.join(h.dir, 'illustrated-automation');
+    const file = path.join(dir, fs.readdirSync(dir)[0]);
     fs.writeFileSync(file, JSON.stringify({ 1: { levels: [], createdAt: 1 } }));
     const before = h.calls.length;
     await assert.rejects(h.load().run(), /待核对记录格式错误/);
     assert.equal(h.calls.length, before);
 });
 
-test('farm and ranch switches remain independent across account normalization and updates', () => {
+test('农场图鉴开关与牧场图鉴开关按账号独立保存', () => {
     const { DEFAULT_ACCOUNT_CONFIG, globalConfig, normalizeAccountConfig } = require('../dist/models/store/shared-state');
     const { applyConfigSnapshot, getAccountConfigSnapshot } = require('../dist/models/store/account-config');
     const first = '__illustrated_first__';
@@ -153,60 +165,52 @@ test('farm and ranch switches remain independent across account normalization an
     }
 });
 
-test('the online worker schedules due claims once and invalidates a disconnected session', async () => {
-    const filename = require.resolve('../dist/core/worker');
+test('手动领奖复用同一条串行链，跳过无可领并支持发送前取消', async () => {
+    const filename = require.resolve('../dist/services/illustrated');
     const localRequire = createRequire(filename);
-    let tick;
-    let due = false;
-    let runs = 0;
-    let release;
-    let allowed;
-    const noop = () => {};
-    const modules = {
-        'node:worker_threads': {},
-        '../config/config': { CONFIG: {} },
-        '../models/store': { getAutomation: () => ({ farm_illustrated: due }) },
-        '../services/status': { setRecordGoldExpHook: noop },
-        '../services/email': { getEmailDailyState: () => ({ doneToday: true }) },
-        '../services/automation-lock': localRequire('../services/automation-lock'),
-        // 本地日常 tick 还会顺带做分享资格检查；这里只需要它不抛（测试只关心图鉴调度）。
-        '../services/share': { checkDailyShareStatus: () => Promise.resolve(), getShareDailyState: () => ({}) },
-        '../services/illustrated-automation': {
-            isDue: () => due,
-            run: async (options) => { runs++; allowed = options.canContinue; await new Promise(resolve => { release = resolve; }); },
-        },
-        '../services/scheduler': { createScheduler: () => ({ clear: noop, setIntervalTask: (_name, ms, fn) => {
-            // 本地日常轮询是 60 秒一次（上游 30 秒）；这里只校验图鉴检查挂在同一个定时器上。
-            assert.equal(ms, 60000);
-            tick = fn;
-        } }) },
-        '../utils/network': { getGatewayLoad: () => ({}) },
-        '../utils/low-priority-gate': { isGatewayIdleForLowPriority: () => true },
-        '../utils/request-context': { runWithRequestClass: (_kind, work) => work() },
-        '../utils/utils': { setLogHook: noop, getSystemDateKey: () => '2026-11-23', logWarn: noop },
+    const protobuf = localRequire('protobufjs');
+    const root = new protobuf.Root().loadSync(path.join(__dirname, '../src/proto/illustratedpb.proto'), { keepCase: true });
+    const types = Object.fromEntries(['GetIllustratedLevelListV2Request', 'GetIllustratedLevelListV2Reply', 'ClaimAllRewardsV2Request', 'ClaimAllRewardsV2Reply', 'GetIllustratedListV2Request', 'GetIllustratedListV2Reply'].map(name => [name, root.lookupType(`gamepb.illustratedpb.${name}`)]));
+    const sent = [];
+    const levels = [{ level: 29, can_claim: true, claimed: false }];
+    const mock = (name, exports) => {
+        const id = require.resolve(`../dist/${name}`);
+        require.cache[id] = { id, filename: id, loaded: true, exports };
     };
-    const worker = vm.runInNewContext(`${fs.readFileSync(filename, 'utf8')}\n;({
-        start() { loginReady = true; startDailyRoutineTimer(false); },
-        disconnect() { loginReady = false; runtimeGeneration++; },
-    })`, {
-        exports: {}, process: { env: { FARM_ACCOUNT_ID: 'worker-test' }, send: noop, on: noop, once: noop },
-        require: name => modules[name] || {},
-    }, { filename });
-    const flush = () => new Promise(resolve => setImmediate(resolve));
-    worker.start();
-    tick();
-    await flush();
-    assert.equal(runs, 0);
-    due = true;
-    tick(); tick(); tick();
-    await flush();
-    assert.equal(runs, 1);
-    assert.equal(allowed(), true);
-    worker.disconnect();
-    assert.equal(allowed(), false);
-    release();
-    await flush();
-    tick();
-    await flush();
-    assert.equal(runs, 1, 'offline ticks must not start another check');
+    mock('utils/proto', { types });
+    mock('utils/utils', { toNum: Number, toLong: value => value });
+    mock('config/gameConfig', { getItemById: id => ({ name: `物品${id}` }), getItemImageById: () => '', getPlantBySeedId: () => null, getPlantByFruitId: () => null, getPlantNameBySeedId: () => '', getIllustratedTypeByParam: () => '', getIllustratedSortByParam: () => 1, getIllustratedBuffsByLevel: () => [], getIllustratedBuffs: () => [], getAllSeeds: () => [] });
+    mock('services/farm', { getAvailableSeeds: async () => [] });
+    mock('utils/network', { sendMsgAsync: async (_service, method, body, options) => {
+        const request = types[`${method}Request`].decode(body);
+        if (method === 'ClaimAllRewardsV2') {
+            const blocked = options.beforeSend?.();
+            if (blocked) throw blocked;
+            sent.push(request.type);
+            for (const level of levels) { level.claimed = true; level.can_claim = false; }
+            return { body: types[`${method}Reply`].encode({ claimed_level_ids: [29], total_rewards: [{ id: 1002, count: 200 }] }).finish() };
+        }
+        return { body: types[`${method}Reply`].encode(method === 'GetIllustratedLevelListV2'
+            ? { level_list: levels }
+            : { list: [] }).finish() };
+    } });
+    delete require.cache[filename];
+    const service = require(filename);
+
+    let cancelled = false;
+    let beforeSendLevels = null;
+    const result = await service.claimIllustratedRewards(1, {
+        canContinue: () => !cancelled,
+        skipUnavailable: true,
+        beforeSend: levels => { beforeSendLevels = levels; },
+    });
+    assert.deepEqual(beforeSendLevels, [29]);
+    assert.deepEqual(sent, [1]);
+    assert.deepEqual(result.claimedLevels, [29]);
+
+    assert.equal(await service.claimIllustratedRewards(1, { skipUnavailable: true }), null, '没有可领等级时静默跳过');
+    await assert.rejects(service.claimIllustratedRewards(1), /暂无/);
+    cancelled = true;
+    assert.equal(await service.claimIllustratedRewards(1, { canContinue: () => !cancelled }), null);
+    assert.equal(sent.length, 1, '关闭开关后不能发领奖包');
 });

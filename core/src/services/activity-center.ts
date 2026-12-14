@@ -5,7 +5,7 @@ import shareRewardInstances from '../activity-data/share-reward-instances.json';
 import pendingContent from '../activity-data/pending-content.json';
 
 const LongModule = require('long');
-const { sendMsgAsync, GatewayError, getUserState } = require('../utils/network');
+const { sendMsgAsync, GatewayError } = require('../utils/network');
 const { types } = require('../utils/proto');
 const { getItemById, getItemImageById, getEffectiveSellInfo, getMutantEffectsByIds } = require('../config/gameConfig');
 const { getServerTimeSec, getSystemDateKey } = require('../utils/utils');
@@ -18,8 +18,8 @@ const { createStellarActivityService } = require('./activity-center/stellar');
 const { createCharityActivityService } = require('./activity-center/charity');
 const { createQixiActivityService } = require('./activity-center/qixi');
 const { createQingMeiActivityService } = require('./activity-center/qingmei');
-const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
 const { createPetDiaryService } = require('./activity-center/pet-diary');
+const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
 const { createTravelService } = require('./activity-center/travel');
 const {
     createEmptyCharityRedFlowerState,
@@ -238,6 +238,8 @@ const {
     exchangeStarSandGoods,
     lightConstellation,
     claimSolarTerm,
+    answerSolarTerm,
+    claimClaimableSolarTerms,
 } = createStellarActivityService({
     types,
     sendMsgAsync,
@@ -431,16 +433,16 @@ async function buildActivityCenterSnapshot(shopOverride: any = null) {
     const qixiResult = await settleRequest(getCurrentQixiActivity);
     const qingMeiResult = await settleRequest(getCurrentQingMeiActivity);
     const charityResult = await settleRequest(getCurrentCharityRedFlowerActivity);
-    const yishuHuanfuResult = await settleRequest(getCurrentYishuHuanfuActivity);
     const weatherResult = await settleRequest(weatherActivityService.getCurrentWeatherActivity);
+    const yishuResult = await settleRequest(getCurrentYishuHuanfuActivity);
     const rawSeason = settledValue(seasonResult);
     const season = rawSeason ? normalizeSeason(rawSeason) : null;
     const solarTerms = solarResult.status === 'fulfilled' ? normalizeSolarTerms(solarResult.value) : null;
     const qixi = settledValue(qixiResult);
     const qingMei = settledValue(qingMeiResult);
     const charity = settledValue(charityResult);
-    const yishuHuanfu = settledValue(yishuHuanfuResult);
     const weather = settledValue(weatherResult);
+    const yishuHuanfu = settledValue(yishuResult);
 
     let shopResult: SettledEntry;
     if (shopOverride) {
@@ -508,7 +510,7 @@ async function buildActivityCenterSnapshot(shopOverride: any = null) {
             qingMei: settledError(qingMeiResult),
             charity: settledError(charityResult),
             weather: settledError(weatherResult),
-            yishuHuanfu: settledError(yishuHuanfuResult),
+            yishuHuanfu: settledError(yishuResult),
             activities: settledError(activityListResult),
         },
     };
@@ -554,30 +556,12 @@ const petDiaryService = createPetDiaryService({
     serializeMutation, getCurrentSolarTerms,
 });
 
-function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
-    const result = mutationTail.then(operation, operation);
-    mutationTail = result.then(() => undefined, () => undefined);
-    return result;
-}
-
+const { getUserState: getNetworkUserState } = require('../utils/network');
 const yishuHuanfuService = createYishuHuanfuActivityService({
-    types,
-    sendMsgAsync,
-    getBag,
-    getSystemDateKey,
-    getServerTimeSec,
-    int64String,
-    int64Number,
-    bytesToText,
-    itemDto,
-    textContent,
-    businessError,
-    positiveDecimal,
-    activityWindowIsActive,
-    readBagBalances,
-    serializeMutation,
-    getActivityCenterSnapshot,
-    getUserState,
+    types, sendMsgAsync, getBag, getSystemDateKey, getServerTimeSec,
+    int64String, int64Number, bytesToText, itemDto, textContent,
+    businessError, positiveDecimal, activityWindowIsActive, readBagBalances,
+    serializeMutation, getActivityCenterSnapshot, getUserState: getNetworkUserState,
 });
 
 // 函数声明提升，供 buildActivityCenterSnapshot 在服务实例化之前引用。
@@ -586,22 +570,20 @@ async function getCurrentYishuHuanfuActivity() {
 }
 
 const travelService = createTravelService({
-    types,
-    sendMsgAsync,
-    getBag,
-    getBagItems,
-    getServerTimeSec,
-    int64String,
-    int64Number,
-    itemDto,
-    businessError,
-    serializeMutation,
+    types, sendMsgAsync, getBag, getBagItems, getServerTimeSec,
+    int64String, int64Number, itemDto, businessError, serializeMutation,
     // 明信片持卡回包（GetFriendCardCounts）只有 uid，没有昵称：缺名字时回退到好友列表。
     // 好友列表自己会合并同优先级请求，这里按低优先级取，不抢巡田/活动的通道。
     getFriendList: (forceSync: boolean, priority: 'low' | 'normal') => (
         require('./friend/api').getAllFriends(forceSync, priority)
     ),
 });
+
+function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = mutationTail.then(operation, operation);
+    mutationTail = result.then(() => undefined, () => undefined);
+    return result;
+}
 
 module.exports = {
     getPetDiary: petDiaryService.getPetDiary,
@@ -637,6 +619,8 @@ module.exports = {
     exchangeStarSandGoods,
     lightConstellation,
     claimSolarTerm,
+    answerSolarTerm,
+    claimClaimableSolarTerms,
     getCurrentQingMeiActivity,
     claimQingMeiDailySeed,
     startQingMeiBrew,
@@ -661,22 +645,16 @@ module.exports = {
     shareYishuHuanfuShop: yishuHuanfuService.shareYishuHuanfuShop,
     importYishuHuanfuShareKey: yishuHuanfuService.importYishuHuanfuShareKey,
     forgetYishuHuanfuShareKey: yishuHuanfuService.forgetYishuHuanfuShareKey,
+    // 川蜀纪行 · 宠物旅行
     getTravelActivity: travelService.getTravelActivity,
     getTravelTrip: travelService.getTravelTrip,
     getTravelMemory: travelService.getTravelMemory,
     getTravelInvites: travelService.getTravelInvites,
-    placeTravelItem: travelService.placeTravelItem,
-    sendTravelInvite: travelService.sendTravelInvite,
-    acceptTravelInvite: travelService.acceptTravelInvite,
-    claimTravelInitialItem: travelService.claimTravelInitialItem,
-    claimTravelLetter: travelService.claimTravelLetter,
-    claimTravelSettle: travelService.claimTravelSettle,
-    /** 行囊食物购买（TravelService.BuyGoods） */
-    buyTravelFood: travelService.buyTravelFood,
-    /** 明信片：碎片解锁 + 好友持卡查询（CardBookService） */
-    unlockTravelCard: travelService.unlockTravelCard,
+    getTravelMap: travelService.getTravelMap,
+    getTravelDiaries: travelService.getTravelDiaries,
+    getTravelPass: travelService.getTravelPass,
+    /** 明信片：碎片解锁 + 好友持卡查询 + 社交收件箱（CardBookService） */
     getTravelCardHolders: travelService.getTravelCardHolders,
-    /** 明信片社交：收件箱 / 赠卡 / 求卡 / 收赠卡 / 同意 / 谢绝 / 标已读 */
     getTravelCardInbox: travelService.getTravelCardInbox,
     giftTravelCard: travelService.giftTravelCard,
     requestTravelCard: travelService.requestTravelCard,
@@ -684,10 +662,16 @@ module.exports = {
     agreeTravelCardRequest: travelService.agreeTravelCardRequest,
     declineTravelCardRequest: travelService.declineTravelCardRequest,
     markTravelCardsRead: travelService.markTravelCardsRead,
+    claimTravelPass: travelService.claimTravelPass,
+    placeTravelItem: travelService.placeTravelItem,
+    sendTravelInvite: travelService.sendTravelInvite,
+    acceptTravelInvite: travelService.acceptTravelInvite,
+    claimTravelInitialItem: travelService.claimTravelInitialItem,
+    claimTravelLetter: travelService.claimTravelLetter,
+    claimTravelSettle: travelService.claimTravelSettle,
+    buyTravelFood: travelService.buyTravelFood,
+    unlockTravelCard: travelService.unlockTravelCard,
     withdrawTravelDog: travelService.withdrawTravelDog,
     deployTravelDog: travelService.deployTravelDog,
-    getTravelMap: travelService.getTravelMap,
-    getTravelDiaries: travelService.getTravelDiaries,
-    getTravelPass: travelService.getTravelPass,
-    claimTravelPass: travelService.claimTravelPass,
 };
+

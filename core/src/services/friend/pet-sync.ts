@@ -24,7 +24,7 @@ const { toNum, log, logWarn, sleep, getSystemDateKey } = require('../../utils/ut
 const { createScheduler } = require('../scheduler');
 const { runExclusiveAutomationTask } = require('../automation-lock');
 const { getAllFriends, enterFriendFarm, leaveFriendFarm } = require('./api');
-const { canScanFriend, extractReplyFriends, getInvalidKnownFriendGidSet } = require('./gid-manager');
+const { extractReplyFriends, getInvalidKnownFriendGidSet } = require('./gid-manager');
 const {
     isFriendDogKnownToday,
     isFullSyncDoneToday,
@@ -82,8 +82,7 @@ let quotaRampLocked: boolean = false;
 let pacingDateKey: string = '';
 // 轮次链是否还在跑，停表之后不再自我续期
 let syncTimerActive: boolean = false;
-// 会话代次：停表（掉线/切号/关开关）后自增，用来让在飞的一轮和它的续期定时器立刻作废。
-let syncGeneration: number = 0;
+let syncGeneration = 0;
 
 export interface FriendPetSyncResult {
     outcome: 'skipped' | 'fresh' | 'synced' | 'deferred' | 'error';
@@ -126,7 +125,6 @@ function describeDeferReason(reason: string): string {
     if (reason === 'round_quota') return '本轮配额已用完';
     if (reason === 'friend_task_busy') return '好友巡查占用';
     if (reason === 'switch_off') return '开关已关闭';
-    if (reason === 'partial_list') return '好友详情暂未齐全';
     return reason || '未知';
 }
 
@@ -174,14 +172,7 @@ export function planNextSyncPacing(result: FriendPetSyncResult | null | undefine
     return { delayMs: SYNC_CHECK_INTERVAL_MS, quota: current.quota, rampLocked: current.rampLocked };
 }
 
-/**
- * 'invalid' 与 'failed' 必须分开：
- * - invalid = 好友已失效/已被加黑（handleFriendAccessError 已处理），本轮就已了结，不必重试；
- * - failed  = 超时/断连这类瞬时错误，好友本身没问题，当天还要补测。
- * 原来两者都算 failed，而「当日完成」只看 deferred 不看 failed，一次瞬时错误就会
- * markFullSyncDone，该好友当天再无护主犬结论 → 经验上限开启时整天不帮忙。
- */
-type ProbeOutcome = 'ok' | 'invalid' | 'failed' | 'yield';
+type ProbeOutcome = 'ok' | 'failed' | 'yield';
 
 async function probeFriendDog(gid: number, name: string): Promise<ProbeOutcome> {
     let entered: boolean = false;
@@ -192,13 +183,14 @@ async function probeFriendDog(gid: number, name: string): Promise<ProbeOutcome> 
         return 'ok';
     } catch (e: any) {
         // 网关没余力或连接已断：这不是这位好友的问题，整轮让路，不逐个刷超时日志
-        if (isGatewayYieldError(e)) return 'yield';
+        if (isGatewayYieldError(e) || String(e.message).includes('stage=pending')) return 'yield';
         // 复用已有的封禁加黑、失效好友清理逻辑
-        const handled = visitStrategyRef().handleFriendAccessError(gid, name, e, entered);
-        if (handled.handled) return 'invalid';
-        logWarn('好友', `同步宠物时进入 ${name} 农场失败: ${e.message}`, {
-            module: 'friend', event: '好友宠物同步', result: 'error', friendName: name, friendGid: gid,
-        });
+        const handled: { handled: boolean; kind: string } = visitStrategyRef().handleFriendEnterError(gid, name, e);
+        if (!handled.handled) {
+            logWarn('好友', `同步宠物时进入 ${name} 农场失败: ${e.message}`, {
+                module: 'friend', event: '好友宠物同步', result: 'error', friendName: name, friendGid: gid,
+            });
+        }
         return 'failed';
     } finally {
         // Leave 必须配对送出：background 请求在网关忙的时候会被让路丢掉，留下「还在别人农场里」的
@@ -215,7 +207,7 @@ export function collectPendingFriends(friends: any[], myGid: number, blacklist: 
         if (gid <= 0 || gid === myGid) continue;
         if (seen.has(gid)) continue;
         seen.add(gid);
-        if (blacklist.has(gid) || invalid.has(gid) || !canScanFriend(gid)) continue;
+        if (blacklist.has(gid) || invalid.has(gid)) continue;
         // 当天已经有结论的不重复同步（包括帮忙/偷菜/天气扫描顺手写入的）
         if (isFriendDogKnownToday(gid)) continue;
         pending.push({ gid, name: friend.remark || friend.name || `GID:${gid}` });
@@ -233,7 +225,7 @@ export function runFriendPetSync(): Promise<FriendPetSyncResult> {
 
 async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
     if (syncRunning) return { outcome: 'skipped', reason: 'running' };
-    const generation: number = syncGeneration;
+    const generation = syncGeneration;
 
     const gate: { enabled: boolean; reason: string } = isSyncEnabled();
     if (!gate.enabled) return { outcome: 'skipped', reason: gate.reason };
@@ -256,14 +248,15 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
 
     syncRunning = true;
     try {
+        if (schedulerRef().isFriendCheckRunning()) return { outcome: 'deferred', reason: 'friend_task_busy' };
         // 好友列表也是后台请求：网关正忙的时候连它都不该排队
         if (!await waitForGatewayIdle(GATEWAY_IDLE_WAIT_MAX_MS)) {
             return { outcome: 'deferred', reason: classifyGatewayDefer() };
         }
         if (generation !== syncGeneration) return { outcome: 'skipped', reason: 'session_changed' };
         // 这里只需要 GID 和名称，复用农场巡查的名单，不为宠物同步重读几百位好友详情。
-        let roster = visitStrategyRef().getFreshConfirmedFriends();
-        if (!roster) {
+        let friends: any[] = visitStrategyRef().getFriendsListCacheOnly();
+        if (!friends.length) {
             const reply: any = await runExclusiveAutomationTask('friend_pet_list', () => {
                 if (generation !== syncGeneration || schedulerRef().isFriendCheckRunning()) return null;
                 return getAllFriends(false, 'low');
@@ -271,15 +264,14 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
             if (generation !== syncGeneration) return { outcome: 'skipped', reason: 'session_changed' };
             if (!reply) return { outcome: 'deferred', reason: 'friend_task_busy' };
             visitStrategyRef().cacheFriendsListFromReply(reply);
-            roster = { friends: extractReplyFriends(reply), partial: !!reply.partial };
+            friends = extractReplyFriends(reply);
         }
         const accountId: string = process.env.FARM_ACCOUNT_ID || '';
         const blacklist: Set<number> = new Set(getFriendBlacklist(accountId));
         const invalid: Set<number> = getInvalidKnownFriendGidSet();
-        const pending = collectPendingFriends(roster.friends, myGid, blacklist, invalid);
+        const pending: Array<{ gid: number; name: string }> = collectPendingFriends(friends, myGid, blacklist, invalid);
 
         if (pending.length === 0) {
-            if (roster.partial) return { outcome: 'deferred', reason: 'partial_list', checked: 0 };
             markFullSyncDone();
             return { outcome: 'fresh', reason: 'all_known', checked: 0 };
         }
@@ -301,6 +293,7 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
             let yielded: boolean = false;
 
             for (const friend of batch) {
+                if (generation !== syncGeneration) return { outcome: 'skipped', reason: 'session_changed' };
                 if (!isSyncEnabled().enabled) {
                     deferred = pending.length - checked - failed;
                     deferReason = 'switch_off';
@@ -324,14 +317,12 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
                     break;
                 }
                 // 只对 Enter/Leave 这一对操作持锁，等待和批次间隔留给农场巡查。
-                const outcome: ProbeOutcome | 'friend_task_busy' | 'switch_off' | 'skipped' = await runExclusiveAutomationTask('friend_pet_visit', async () => {
+                const outcome: ProbeOutcome | 'friend_task_busy' | 'switch_off' = await runExclusiveAutomationTask('friend_pet_visit', async () => {
                     if (generation !== syncGeneration || !isSyncEnabled().enabled || !getUserState().gid) return 'switch_off';
                     if (schedulerRef().isFriendCheckRunning()) return 'friend_task_busy';
                     if (!isGatewayHealthyForBusiness(getGatewayLoad())) return 'yield';
-                    if (!canScanFriend(friend.gid)) return 'skipped';
                     return probeFriendDog(friend.gid, friend.name);
                 });
-                if (outcome === 'skipped') continue;
                 if (outcome === 'friend_task_busy' || outcome === 'switch_off') {
                     deferred = pending.length - checked - failed;
                     deferReason = outcome;
@@ -345,9 +336,7 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
                     yielded = true;
                     break;
                 }
-                // 已失效/已加黑的好友本轮就有结论了，算「已处理」而不是「失败」，
-                // 否则这些好友会让整轮永远无法标记完成。
-                if (outcome === 'ok' || outcome === 'invalid') checked += 1;
+                if (outcome === 'ok') checked += 1;
                 else failed += 1;
                 await sleep(SYNC_GAP_MS);
             }
@@ -356,20 +345,16 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
             if (index + SYNC_BATCH_SIZE < targets.length) await sleep(SYNC_BATCH_GAP_MS);
         }
 
-        // 只有真正跑完才标记当日完成，否则下一次定时检查继续补剩下的。
-        // failed 必须一起判断：瞬时错误（超时/断连）没测到的好友，当天还要重试；
-        // 原来只看 deferred，最后一个好友探测失败时会被误判为「全部完成」。
-        // 名单不完整（partial_list）同样不算跑完，未确认的好友下一轮继续补。
+        // 只有真正跑完才标记当日完成，否则下一次定时检查继续补剩下的
         if (generation !== syncGeneration) return { outcome: 'skipped', reason: 'session_changed' };
-        if (!deferReason && roster.partial) deferReason = 'partial_list';
-        if (deferred === 0 && failed === 0 && !deferReason) markFullSyncDone();
+        if (deferred === 0) markFullSyncDone();
 
         const stats: any = getFriendPetCacheStats();
-        const deferNote: string = deferReason ? `（${describeDeferReason(deferReason)}）` : '';
+        const deferNote: string = deferred > 0 ? `（让路原因：${describeDeferReason(deferReason)}）` : '';
         log('好友', `好友宠物同步完成：确认 ${checked}，失败 ${failed}，待补 ${deferred}${deferNote}，当日护主犬 ${stats.protect} 位`, {
             module: 'friend',
             event: '好友宠物同步',
-            result: deferReason ? 'deferred' : 'ok',
+            result: deferred > 0 ? 'deferred' : 'ok',
             checked,
             failed,
             deferred,
@@ -379,7 +364,7 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
         });
 
         return {
-            outcome: deferReason ? 'deferred' : 'synced',
+            outcome: deferred > 0 ? 'deferred' : 'synced',
             reason: deferReason || undefined,
             checked,
             failed,
@@ -406,11 +391,12 @@ async function runFriendPetSyncRound(): Promise<FriendPetSyncResult> {
  */
 function scheduleNextSyncRound(delayMs: number): void {
     if (!syncTimerActive) return;
-    const generation: number = syncGeneration;
+    const generation = syncGeneration;
     petSyncScheduler.setTimeoutTask('friend_pet_sync_round', Math.max(1000, delayMs), async () => {
         let nextDelayMs: number = SYNC_CHECK_INTERVAL_MS;
         try {
-            const result: FriendPetSyncResult = await runExclusiveAutomationTask('friend_pet_sync', runFriendPetSync);
+            const result: FriendPetSyncResult = await runFriendPetSync();
+            if (generation !== syncGeneration) return;
             const pacing: SyncPacing = planNextSyncPacing(result, { quota: roundQuota, rampLocked: quotaRampLocked });
             roundQuota = pacing.quota;
             quotaRampLocked = pacing.rampLocked;
@@ -418,7 +404,6 @@ function scheduleNextSyncRound(delayMs: number): void {
         } catch {
             // 同步内部已经兜住了自己的异常，这里只保证轮次链不断
         }
-        // 这一轮跑的时候会话已经换过（停表/重连），就不要再自我续期。
         if (generation === syncGeneration) scheduleNextSyncRound(nextDelayMs);
     });
 }

@@ -1,9 +1,7 @@
-/**
- * 资产数字格式化（自老版 utils/number-format.ts 移植）：
- * 金币 / 点券 / 金豆达到万、亿级别时自动缩写为「万」「亿」。
- */
-const WAN_UNIT = '万'
-const YI_UNIT = '亿'
+export type ResourceCurrency = 'gold' | 'coupon' | 'goldBean'
+
+const WAN_UNIT = '\u4E07'
+const YI_UNIT = '\u4EBF'
 const WAN_THRESHOLD = 10000
 const YI_THRESHOLD = 100000000
 
@@ -17,25 +15,38 @@ function formatCompactAmount(value: unknown) {
   const absAmount = Math.abs(amount)
   if (absAmount >= YI_THRESHOLD)
     return `${(amount / YI_THRESHOLD).toFixed(2)}${YI_UNIT}`
-  if (absAmount >= WAN_THRESHOLD) {
-    // 四舍五入到两位小数后可能正好是 10000.00 万（例如 99,999,999），
-    // 直接输出会变成「10000.00万」——看着像坏了。这种情况进位成「亿」。
-    const wan = Number((amount / WAN_THRESHOLD).toFixed(2))
-    if (Math.abs(wan) >= 10000)
-      return `${(amount / YI_THRESHOLD).toFixed(2)}${YI_UNIT}`
-    return `${wan.toFixed(2)}${WAN_UNIT}`
-  }
+  if (absAmount >= WAN_THRESHOLD)
+    return `${(amount / WAN_THRESHOLD).toFixed(2)}${WAN_UNIT}`
   return amount.toLocaleString('zh-CN')
 }
 
 export function formatGoldAmount(value: unknown) {
+  return formatWanAmount(value)
+}
+
+export function formatWanAmount(value: unknown) {
   return formatCompactAmount(value)
 }
 
 export function formatCouponAmount(value: unknown) {
-  return formatCompactAmount(value)
+  return formatWanAmount(value)
 }
 
 export function formatGoldBeanAmount(value: unknown) {
-  return formatCompactAmount(value)
+  return formatWanAmount(value)
+}
+
+export function formatCurrencyAmount(value: unknown, currency: ResourceCurrency) {
+  if (currency === 'gold')
+    return formatGoldAmount(value)
+  return formatWanAmount(value)
+}
+
+export function formatCurrencyAmountByLabel(value: unknown, label: string) {
+  const text = String(label || '')
+  if (text.includes('\u91D1\u5E01'))
+    return formatGoldAmount(value)
+  if (text.includes('\u70B9\u5238') || text.includes('\u91D1\u8C46\u8C46'))
+    return formatWanAmount(value)
+  return toFiniteNumber(value).toLocaleString('zh-CN')
 }

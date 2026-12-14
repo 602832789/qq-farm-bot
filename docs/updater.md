@@ -65,7 +65,7 @@ systemctl enable --now qq-farm-bot-update.timer \
 | `REPO` | `/opt/qq-farm-bot` | 部署目录（git checkout） |
 | `OPS` | `/opt/qq-farm-bot-ops` | 更新器脚本目录 |
 | `DATA` | `/var/lib/docker/volumes/qq-farm-data/_data` | 容器数据卷在宿主机上的路径 |
-| `UPSTREAM_BRANCH` | `master` | 跟踪的上游分支 |
+| `UPSTREAM_BRANCH` | `main` | 跟踪的上游分支 |
 | `AUTO_APPLY` | `0` | 设为 `1` 时，`update-check.sh` 检测到新提交会自动执行 `update-apply.sh` |
 | `EXPECTED_BRANCH` | 空 | 设置后要求部署目录处于该分支，否则拒绝更新 |
 | `IMAGE` / `ROLLBACK` / `CONTAINER` | `qq-farm-bot:latest` / `qq-farm-bot:rollback` / `qq-farm-bot` | 镜像与容器名 |

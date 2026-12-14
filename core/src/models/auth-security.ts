@@ -57,12 +57,7 @@ function loadLoginAttempts(): void {
 function saveLoginAttempts(): void {
     ensureDataDir();
     try {
-        // 必须原子写：这份文件是暴力破解锁定状态的唯一载体。
-        // 裸 writeFileSync 在断电 / 容器被 kill 时可能留下半截 JSON，
-        // loadLoginAttempts 解析失败会退回空对象 —— 所有账号的 15 分钟锁定
-        // 会被静默清零，攻击者只要触发一次截断就能继续爆破。
-        const { writeJsonFileAtomic } = require('../services/json-db');
-        writeJsonFileAtomic(LOGIN_ATTEMPTS_FILE, loginAttempts);
+        fs.writeFileSync(LOGIN_ATTEMPTS_FILE, JSON.stringify(loginAttempts, null, 2), 'utf8');
     } catch (e: any) {
         console.error('保存登录尝试记录失败:', e.message);
     }

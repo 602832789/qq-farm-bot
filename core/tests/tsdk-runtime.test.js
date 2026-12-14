@@ -15,10 +15,10 @@ const {
     resolveTsdkHostProfile,
 } = require('../dist/utils/tsdk-runtime');
 
-// 漂移基准，不是官方对拍结果：同一合成输入下确定性输出，换 TSDK 版本时尾部整段会变（v3.9.0.1793452320 与 v3.9.0.1793764291 两版之间前 40 字节仍不变）。
-// 官方凭据一致性见 docs/tsdk-runtime.md 与 docs/wechat-connection.md 的当日复核记录，本地只负责抓住「非预期的输入变化」。
-// 2026-12-13 重算：QQ 端 TSDK 换到 v3.9.0.1797075610（161048 B，取自 QQEX 农场小程序解包目录
-// 1112386029_3_8c4ba9aa197a2d0c626457d5a5c9dcce，对应客户端 1.18.1.20_20261210）后，
+// 漂移基准，不是官方对拍结果：同一合成输入下确定性输出，换 TSDK 版本时尾部整段会变。
+// 仅证明本仓库内置包与常量自洽且输出稳定；“与官方包逐字节一致”仍需按
+// core/docs/tsdk-update-runbook.md 用官方 miniapp 源码重新审计。
+// 2026-12-13 晚重算：TSDK 换到 QQ v3.9.0.1797075610（客户端 1.18.1.20_20261210）后，
 // version 字符串会进入 wasm 输出，凭据向量随之变化。连续两次运行结果一致，
 // 与时间无关，可稳定固化。
 const EXPECTED_QQ_CREDENTIAL_BYTES = Buffer.from(
@@ -52,7 +52,7 @@ test('QQ virtual user paths stay inside the account TSDK directory', () => {
     );
 });
 
-test('bundled TSDK matches the audited official QQ build', () => {
+test('bundled TSDK matches the pinned build constants', () => {
     const wasmPath = path.join(__dirname, '..', 'src', 'utils', 'tsdk.wasm');
     const hash = crypto.createHash('sha256').update(fs.readFileSync(wasmPath)).digest('hex');
 
@@ -60,7 +60,7 @@ test('bundled TSDK matches the audited official QQ build', () => {
     assert.equal(hash, TSDK_SHA256);
 });
 
-test('QQ host inputs reproduce the complete audited credential byte vector', async () => {
+test('QQ host inputs reproduce the complete pinned credential byte vector', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-farm-tsdk-test-'));
     const originalHttpsGet = https.get;
     let runtime;
@@ -95,7 +95,7 @@ test('QQ host inputs reproduce the complete audited credential byte vector', asy
     }
 });
 
-test('WeChat loads its audited WASM and reports unsupported host calls without user data', async () => {
+test('WeChat loads its pinned WASM and reports unsupported host calls without user data', async () => {
     const build = TSDK_BUILDS.wx;
     assert.equal(build.version, 'v3.9.0.1797074874');
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '../src/utils', build.file))).digest('hex'), build.sha256);

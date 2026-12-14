@@ -12,10 +12,14 @@ const { log, logWarn } = require('../utils/utils');
 const CHECK_INTERVAL_MS = 5 * 60_000;
 const nextChecks = new Map<string, number>();
 const running = new Map<string, Promise<void>>();
+
 interface PendingClaim { levels: number[]; createdAt: number }
 type PendingClaims = Partial<Record<1 | 2, PendingClaim>>;
 
-function enabled(): boolean { return getAutomation().farm_illustrated === true; }
+function enabled(): boolean {
+    return getAutomation().farm_illustrated === true;
+}
+
 function isDue(): boolean {
     const account = process.env.FARM_ACCOUNT_ID;
     return !!account && enabled() && !running.has(account) && Date.now() >= (nextChecks.get(account) || 0);
@@ -48,7 +52,6 @@ async function check(account: string, canContinue: () => boolean): Promise<void>
                 skipUnavailable: true,
                 beforeSend: (levels: number[]) => {
                     pending[type] = { levels, createdAt: Date.now() };
-                    // 发出领奖前持久记录；超时、断线和进程重启都不能触发盲目重放。
                     writeJsonFileAtomic(file, pending);
                 },
             });

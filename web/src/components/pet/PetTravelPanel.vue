@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import type { ActivityTabKey } from '@/stores/activity-center'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { ChuanshuMapTab, ChuanshuMemoryTab, ChuanshuTripTab } from '@/components/activity/gameplays/chuanshu'
+import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
 import { useAccountStore } from '@/stores/account'
 import { useTravelStore } from '@/stores/travel'
 
 /**
- * 「宠物小屋 → 宠物旅行」面板：宠物旅行是长期玩法，故从活动页独立出来常驻，入口统一收在宠物页。
- * 自动化总开关与细项统一放在「农场设置 → 日常」，这里只显示旅行数据和操作。
+ * 「个人 → 宠物旅行」面板：宠物旅行是长期玩法，故从活动页独立出来常驻。
+ * 只保留 trip / map / memory 三个 tab，川蜀纪行(pass) 仍留在活动中心。
  */
 
-type TravelTab = Extract<ActivityTabKey, 'trip' | 'map' | 'memory'> | 'coop' | 'diary'
+type TravelTab = 'trip' | 'map' | 'memory' | 'coop' | 'diary'
 
 const accountStore = useAccountStore()
 const travelStore = useTravelStore()
@@ -30,6 +30,7 @@ const TABS: Array<{ key: TravelTab, label: string }> = [
 ]
 
 const activeTab = ref<TravelTab>('trip')
+const tabOptions = TABS.map(tab => ({ value: tab.key, label: tab.label }))
 
 function accountId() {
   return String(currentAccountId.value || '')
@@ -41,14 +42,6 @@ const selfName = computed(() => String(accountStore.currentAccount?.nick || acco
 
 const pendingMap = computed<Record<string, boolean>>(() => pending.value ?? {})
 
-/**
- * 有数据就直接渲染：刷新时只有 loading 变 true、activity 还在，
- * 若把 loading 当成「整块隐藏」的条件，手动刷新会让整个页面闪一下再回来。
- */
-const showBody = computed(() => !!currentAccountId.value && (!!activity.value || (!loading.value && !error.value)))
-const showLoading = computed(() => !!currentAccountId.value && loading.value && !activity.value)
-const showError = computed(() => !!currentAccountId.value && !!error.value && !activity.value)
-
 async function refresh() {
   const id = accountId()
   if (!id)
@@ -58,12 +51,11 @@ async function refresh() {
 
 refresh()
 
-watch(currentAccountId, (nextId) => {
+watch(currentAccountId, () => {
   companion.value = null
   activeTab.value = 'trip'
-  // 切换账号时同步清空上一账号的页面快照，再为新账号发起全量初始化。
-  void travelStore.load(String(nextId || ''), true)
-}, { flush: 'sync' })
+  void refresh()
+})
 
 function place(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }) {
   travelStore.place(accountId(), input).then(() => {
@@ -71,14 +63,11 @@ function place(input: { foodId: string, foodCount?: number, toyId: string, dogId
   }).catch(() => {})
 }
 /**
- * 出发前要收回看家的狗再出发。
- * 守护与旅行只对**同一只狗**互斥（抓包「看护和收回.har」：另一只狗在旅行时
- * 仍可对空闲狗 DeployDog），所以只有当选中的出游狗就是看家那只时才需要
- * WithdrawDog → PlaceItem；否则直接出发，别把用户正在看家的狗收掉。
+ * 出发前还有狗在看家：先收回再出发。
+ * 守护与旅行互斥，服务端会直接拒绝带着守护狗出发，所以顺序必须是 WithdrawDog → PlaceItem。
  */
 async function recallAndPlace(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }) {
-  const guardId = String(activity.value?.guardDogId || '')
-  if (guardId && guardId === String(input.dogId)) {
+  if (activity.value?.guardDogId) {
     // mutate 失败返回 null（并已弹失败 toast），收回没成功就别继续出发
     const withdrawn = await travelStore.withdrawGuardDog(accountId())
     if (!withdrawn)
@@ -160,7 +149,6 @@ function unjoinPartner() {
 function invite(uid: string) {
   travelStore.sendInvite(accountId(), uid)
 }
-/** 回应同游邀请：上游精简后只剩「接受」，谢绝由邀请列表刷新自然过期。 */
 function accept(uid: string) {
   travelStore.replyInvite(accountId(), uid)
 }
@@ -171,52 +159,31 @@ function claimInitial() {
 
 <template>
   <div class="pet-travel">
-    <div class="pet-travel__bar">
-      <nav class="pet-travel__tabs" role="tablist" aria-label="宠物旅行">
-        <button
-          v-for="tab in TABS"
-          :key="tab.key"
-          type="button"
-          role="tab"
-          class="pet-travel__tab"
-          :class="{ 'pet-travel__tab--on': activeTab === tab.key }"
-          :aria-selected="activeTab === tab.key"
-          @click="activeTab = tab.key"
-        >
-          {{ tab.label }}
-        </button>
-      </nav>
-      <button
-        type="button"
-        class="pet-travel__refresh"
-        :disabled="!currentAccountId || loading"
-        title="重新读取旅行状态"
-        aria-label="重新读取旅行状态"
-        @click="refresh"
-      >
-        <span class="i-carbon-renew" :class="{ 'pet-travel__refresh--spin': loading }" aria-hidden="true" />
-      </button>
-    </div>
+    <header class="pet-travel__header">
+      <div class="pet-travel__heading">
+        <span class="pet-travel__mark" aria-hidden="true"><span class="i-carbon-map" /></span>
+        <div>
+          <h2>宠物旅行</h2>
+          <p>安排一段旅程，收集宠物带回的见闻与明信片。</p>
+        </div>
+      </div>
+      <SegmentedTabs v-model="activeTab" :options="tabOptions" aria-label="宠物旅行内容" />
+    </header>
 
     <div v-if="!currentAccountId" class="pet-travel__state">
-      <span class="pet-travel__mark" aria-hidden="true">·</span>
-      <b>请先选择账号</b>
-      <p>切到已登录的农场账号后，这里才会显示旅行数据。</p>
+      请先选择账号
     </div>
-    <div v-else-if="showLoading" class="pet-travel__state">
-      <span class="pet-travel__mark pet-travel__mark--pulse" aria-hidden="true">·</span>
-      <b>正在读取旅行状态…</b>
+    <div v-else-if="loading && !activity" class="pet-travel__state">
+      正在读取旅行状态…
     </div>
-    <div v-else-if="showError" class="pet-travel__state pet-travel__state--error">
-      <span class="pet-travel__mark pet-travel__mark--error" aria-hidden="true">!</span>
-      <b>旅行数据读取失败</b>
-      <p>{{ error }}</p>
+    <div v-else-if="error && !activity" class="pet-travel__state pet-travel__state--error">
+      <span>{{ error }}</span>
       <button type="button" @click="refresh">
         重试
       </button>
     </div>
 
-    <div v-if="showBody" class="pet-travel__body">
+    <div v-else class="pet-travel__body">
       <ChuanshuTripTab
         v-if="activeTab === 'trip' || activeTab === 'coop'"
         :section="activeTab === 'coop' ? 'coop' : 'main'"
@@ -261,174 +228,86 @@ function claimInitial() {
 
 <style scoped>
 .pet-travel {
-  /* 川蜀暖橙主色提到面板根：子面板（旅行 / 地图 / 纪念）靠 DOM 继承拿到同一套主色，
-     不必各自重复定义；深色下提亮一档，保证在深底上仍可读。 */
-  --chuanshu-accent: #c8693a;
-  --chuanshu-accent-soft: #fdf1e7;
   display: flex;
   min-width: 0;
-  min-height: 0;
-  flex: 1 1 auto;
   flex-direction: column;
-  gap: 12px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 3px;
-  scrollbar-gutter: stable;
+  gap: 14px;
   color: var(--ui-ink);
 }
-.dark .pet-travel {
-  --chuanshu-accent: #f0a476;
-  --chuanshu-accent-soft: rgb(240 164 118 / 14%);
-}
-.pet-travel__bar {
+.pet-travel__header {
   display: flex;
-  flex: none;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-surface-solid);
+  box-shadow: var(--ui-shadow-sm);
+}
+.pet-travel__heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
 }
-/* 分段胶囊：页签不再用下划线，五个入口一眼能看全，窄屏仍可横向滑动 */
-.pet-travel__tabs {
-  display: flex;
-  flex-shrink: 0;
-  gap: 2px;
+.pet-travel__mark {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--ui-primary);
+  background: var(--ui-primary-soft);
+  font-size: 21px;
+}
+.pet-travel__heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ui-ink);
+}
+.pet-travel__heading p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ui-muted);
+}
+.pet-travel__header :deep(.segmented) {
+  flex: none;
   max-width: 100%;
-  padding: 3px;
-  border: 1px solid var(--ui-border);
-  border-radius: 999px;
-  background: var(--ui-surface-soft);
   overflow-x: auto;
   scrollbar-width: none;
 }
-.pet-travel__tabs::-webkit-scrollbar {
+.pet-travel__header :deep(.segmented::-webkit-scrollbar) {
   display: none;
-}
-.pet-travel__tab {
-  padding: 6px 15px;
-  border: none;
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: var(--fw-500);
-  line-height: 18px;
-  color: var(--ui-muted);
-  background: transparent;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease;
-}
-.pet-travel__tab:hover {
-  color: var(--ui-ink);
-}
-.pet-travel__tab--on {
-  color: var(--chuanshu-accent);
-  font-weight: var(--fw-600);
-  background: var(--ui-surface-solid);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 9%);
-}
-.pet-travel__refresh {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  margin-left: auto;
-  border: 1px solid var(--ui-border);
-  border-radius: 50%;
-  font-size: 15px;
-  color: var(--ui-muted);
-  background: var(--ui-surface-solid);
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    border-color 0.15s ease;
-}
-.pet-travel__refresh:hover:not(:disabled) {
-  color: var(--ui-ink);
-  border-color: var(--ui-border-strong);
-}
-.pet-travel__refresh:disabled {
-  color: var(--ui-subtle);
-  cursor: not-allowed;
-}
-.pet-travel__refresh--spin {
-  animation: pet-travel-spin 0.9s linear infinite;
-}
-@keyframes pet-travel-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 .pet-travel__state {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 10px;
   padding: 48px 16px;
-  border: 1px dashed var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface-soft);
-  text-align: center;
-}
-.pet-travel__state b {
-  font-size: 13px;
-  font-weight: var(--fw-600);
-  color: var(--ui-ink);
-}
-.pet-travel__state p {
-  max-width: 340px;
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.6;
+  font-size: 12.5px;
   color: var(--ui-muted);
-}
-.pet-travel__mark {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  margin-bottom: 2px;
-  border-radius: 50%;
-  font-size: 20px;
-  line-height: 1;
-  color: var(--ui-subtle);
-  background: var(--ui-surface-solid);
   border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-surface);
 }
-.pet-travel__mark--pulse {
-  color: var(--chuanshu-accent);
-  animation: pet-travel-pulse 1.2s ease-in-out infinite;
-}
-.pet-travel__mark--error {
-  font-size: 15px;
-  font-weight: var(--fw-700);
-  color: var(--ui-danger);
-  border-color: color-mix(in srgb, var(--ui-danger) 34%, var(--ui-border));
-  background: var(--ui-danger-soft);
-}
-@keyframes pet-travel-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-.pet-travel__state--error b {
+.pet-travel__state--error {
   color: var(--ui-danger);
 }
 .pet-travel__state button {
-  margin-top: 6px;
-  padding: 5px 16px;
+  padding: 5px 14px;
   border: 1px solid var(--ui-border);
   border-radius: 999px;
   font-size: 11.5px;
   color: var(--ui-ink);
   background: var(--ui-surface-solid);
   cursor: pointer;
-}
-.pet-travel__state button:hover {
-  border-color: var(--ui-border-strong);
 }
 .pet-travel__body {
   display: flex;
@@ -436,10 +315,19 @@ function claimInitial() {
   flex-direction: column;
   gap: 12px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .pet-travel__refresh--spin,
-  .pet-travel__mark--pulse {
-    animation: none;
+@media (max-width: 720px) {
+  .pet-travel__header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px;
+  }
+  .pet-travel__heading p {
+    max-width: 38ch;
+  }
+  .pet-travel__header :deep(.segmented) {
+    width: 100%;
+    justify-content: flex-start;
   }
 }
 </style>

@@ -45,9 +45,7 @@ function isFarmPlacementItemMetadata(info: any): boolean {
 function isSelfFarmPlacementItemMetadata(info: any): boolean {
     if (!isFarmPlacementItemMetadata(info)) return false;
     const text = `${String(info.desc || '')} ${String(info.effectDesc || '')}`;
-    // 2026-12-11 官方把发疯大葱的描述从「自己农场或好友农场」改成「自己或好友农场」，
-    // 两种语序都要认，否则自己农场的入口会被误判成只能放好友农场。
-    return /自己的?(?:农场|或好友的?农场)|我的农场/.test(text);
+    return /自己农场|我的农场/.test(text);
 }
 
 /**
@@ -662,6 +660,7 @@ async function performFriendInteractionItemBatch(friendGidInput: unknown, itemId
     };
 }
 
+// 该函数出错即向上抛（只有 finally 做离场清理），不区分 propagateErrors，签名保留以兼容调用方。
 async function performFriendFarmInteractionItem(friendGidInput: unknown, itemIdInput: unknown, propagateErrors: boolean = false): Promise<any> {
     const friendGid = positiveDecimal(friendGidInput, 'INVALID_FRIEND_INTERACTION_GID', 'friendGid');
     const friendGidNumber = safePositiveNumber(friendGid, 'INVALID_FRIEND_INTERACTION_GID', 'friendGid');
@@ -675,13 +674,13 @@ async function performFriendFarmInteractionItem(friendGidInput: unknown, itemIdI
     if (!stack) throw businessError('FRIEND_INTERACTION_ITEM_UNAVAILABLE', `${info.name || `物品${itemId}`}当前没有可用库存`);
 
     const enterReply = await enterFriendFarm(friendGidNumber);
+    let itemName = String(info.name || `物品${itemId}`);
+    let ownerName = String(enterReply?.basic?.remark || enterReply?.basic?.name || `GID:${friendGid}`);
     try {
         const actualGid = int64String(enterReply?.basic?.gid);
         if (actualGid !== '0' && actualGid !== friendGid) {
             throw businessError('FRIEND_INTERACTION_HOST_MISMATCH', '进入的好友农场与所选 GID 不一致');
         }
-        const itemName = String(info.name || `物品${itemId}`);
-        const ownerName = String(enterReply?.basic?.remark || enterReply?.basic?.name || `GID:${friendGid}`);
         try {
             await sendFriendFarmItemUse(itemId, stack, friendGid);
         } catch (error: any) {
@@ -1019,6 +1018,57 @@ function useFriendInteractionItemBatch(friendGidInput: unknown, itemIdInput: unk
     return serializeMutation(() => performFriendInteractionItemBatch(friendGidInput, itemIdInput, landIdsInput, propagateErrors));
 }
 
+/**
+ * 在「已经进入」的好友农场里放置地块级道具，不再自己 Enter/Leave。
+ *
+ * `useFriendInteractionItemBatch` 适合用户在面板里单点操作，但好友巡查本来就为了偷菜/帮助
+ * 进了农场：如果放置道具再走一遍 Enter/Leave，一轮巡查会对同一好友多出两次场景切换，
+ * 而且会作废调用方手里那份 lands 快照。这里只提交 `UseRequest`，场景切换交给调用方。
+ */
+function useFriendInteractionItemInEnteredFarm(
+    friendGidInput: unknown,
+    itemIdInput: unknown,
+    landIdsInput: unknown,
+    landsInput: any[],
+): Promise<any> {
+    return serializeMutation(async () => {
+        const friendGid = positiveDecimal(friendGidInput, 'INVALID_FRIEND_INTERACTION_GID', 'friendGid');
+        const itemId = safePositiveNumber(itemIdInput, 'INVALID_FRIEND_INTERACTION_ITEM_ID', 'itemId');
+        const landIds = normalizeLandIds(landIdsInput);
+        if (landIds.length === 0) {
+            throw businessError('FRIEND_INTERACTION_LAND_REQUIRED', '至少需要一块目标土地');
+        }
+        const info = getItemById(itemId);
+        if (!isFriendLandInteractionMetadata(info)) {
+            throw businessError('FRIEND_INTERACTION_ITEM_UNSUPPORTED', '该物品不是可用于好友土地的特殊互动道具');
+        }
+        const stacks = await resolveUsableStacks(itemId, info, landIds.length);
+        const attempts = await runInteractionBatch(
+            itemId,
+            info,
+            stacks,
+            friendGid,
+            Array.isArray(landsInput) ? landsInput : [],
+            landIds,
+            true,
+            false,
+        );
+        const succeeded = attempts.filter((attempt: any) => attempt.ok);
+        const failed = attempts.filter((attempt: any) => !attempt.ok);
+        return {
+            isSelf: false,
+            itemId: String(itemId),
+            itemName: String(info?.name || ''),
+            successCount: succeeded.length,
+            failedCount: failed.length,
+            attempts,
+            message: succeeded.length > 0
+                ? `已对 ${succeeded.length} 块地使用${info?.name || '道具'}`
+                : `${info?.name || '道具'}未能使用`,
+        };
+    });
+}
+
 function useFriendFarmInteractionItem(friendGidInput: unknown, itemIdInput: unknown, propagateErrors: boolean = false): Promise<any> {
     return serializeMutation(() => performFriendFarmInteractionItem(friendGidInput, itemIdInput, propagateErrors));
 }
@@ -1043,6 +1093,7 @@ module.exports = {
     getFriendInteractionItems,
     getSelfInteractionItems,
     useFriendInteractionItemBatch,
+    useFriendInteractionItemInEnteredFarm,
     useFriendFarmInteractionItem,
     useSelfInteractionItemBatch,
     useSelfFarmPlacementItem,

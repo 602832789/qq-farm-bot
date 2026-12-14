@@ -5,18 +5,18 @@ export {};
 const { rpc, inScene, isUnlocked } = require('./transport');
 const { animalMap, mutationMap, cubMap, canMap, facilityMap, itemMap, taskMap, itemDto, pendingOperationView, quantity, levelInfo, error } = require('./model');
 const { getServerTimeSec } = require('../../utils/utils');
-const { logWarn } = require('../../utils/utils');
 const { types } = require('../../utils/proto');
 const { getUserState } = require('../../utils/network');
 const { getCareerInfoOrNull } = require('../career');
-
-/** 概览资产卡与今日统计共用的货币：金券 / 点券 / 松果 / 便便。 */
-const TRACKED_CURRENCY_IDS = [1007, 1002, 1008, 7002] as const;
 
 function bagItems(bag: any): any[] {
     return [...bag.physical_items, ...bag.virtual_items];
 }
 
+/**
+ * 可出售单价列表。产物可能同时标多种货币（例如金币 + 金券），
+ * 任一价格条目的 id 或 count 非法就整批作废，避免按不完整报价成交。
+ */
 function salePrices(item: any): any[] {
     if (item.is_locked || !item.show || item.show.sell_cond.length || BigInt(quantity(item.count)) <= 0n) return [];
     const prices = item.show.sells;
@@ -44,6 +44,7 @@ async function resourceBalance(raw: any, id: number): Promise<any> {
 function animalDto(animal: any): any {
     const cfg = animalMap.get(Number(animal.animal_id));
     const stageNames = ['未知', '幼崽期', '成长期', '生产期', '成熟期', '可收获'];
+    // 生产确认与货架上架是两个时点：服务端给出 delivering_until_ms，到期后才真正上架。
     const deliveringUntilMs = Number(animal.delivering_until_ms) || null;
     const nextTimes = [animal.infant_ready_at_ms, animal.grow_ready_at_ms, animal.produce_ready_at_ms, animal.mature_ready_at_ms].map(Number).filter(time => time > getServerTimeSec() * 1000);
     const mutation = animal.mutation;
@@ -52,36 +53,19 @@ function animalDto(animal: any): any {
         name: `${mutation?.mutation_type ? '巨大' : ''}${cfg?.name || `动物${animal.animal_id}`}`, image: itemDto({ id: (mutation?.mutation_type && mutationMap.get(Number(animal.animal_id))?.giant_product_item) || cfg?.product_item?.id || Number(animal.animal_id), count: 1 }).image,
         stage: animal.stage, stageName: animal.can_harvest ? '可收获' : animal.can_deliver ? '可生产' : animal.grass_blocked ? '缺少牧草' : stageNames[animal.stage],
         nextAtMs: nextTimes.length ? Math.min(...nextTimes) : null, deliveringUntilMs, grassBlocked: animal.grass_blocked,
-        // 经验预估用：各阶段的服务端权威时刻（动物 DTO 之前只暴露最近的一个）。
-        readyAtMs: {
-            infant: Number(animal.infant_ready_at_ms) || 0,
-            grow: Number(animal.grow_ready_at_ms) || 0,
-            produce: Number(animal.produce_ready_at_ms) || 0,
-            mature: Number(animal.mature_ready_at_ms) || 0,
-        },
         produceCount: animal.produce_count, maxProduceCount: cfg?.max_produce_count ?? null,
         canProduce: animal.can_deliver, canHarvest: animal.can_harvest, canFeed: animal.can_feed, canRelease: animal.can_donate,
         limitedCanUsed: animal.limited_can_used,
-        // 官方配置里的成长节奏：各阶段秒数、生产周期、每份产物耗草秒数。
-        growth: cfg ? {
-            infantSec: Number(cfg.infant_sec) || 0,
-            growSec: Number(cfg.grow_sec) || 0,
-            matureSec: Number(cfg.mature_sec) || 0,
-            productRoundSec: Number(cfg.product_round_sec) || 0,
-            productDropSec: Number(cfg.product_drop_sec) || 0,
-            grassSecPerItem: Number(cfg.grass_sec_per_item) || 0,
-            maxProduceCount: Number(cfg.max_produce_count) || 0,
-            produceExp: Number(cfg.produce_exp) || 0,
-            harvestExp: Number(cfg.harvest_exp) || 0,
-        } : null,
         mutation: mutation ? { type: mutation.mutation_type, source: mutation.source, weightX10: mutation.weight_display_x10, finalWeightX10: mutation.weight_final_x10, tier: mutation.tier, canStroke: mutation.strokable } : null,
     };
 }
 
+/** 一级棚（6002001）state=3 表示服务端已下发、等玩家发激活请求。 */
 function isPendingShed(facility: any): boolean {
     return facility.module_type === 7 && facility.facility_id === 6002001 && facility.state === 3;
 }
 
+/** 21 级才开放一级棚，等级不足时即使服务端下发也不给激活入口。 */
 function canActivateShed(facility: any, level: number): boolean {
     return level >= 21 && isPendingShed(facility);
 }
@@ -127,7 +111,9 @@ async function loadRaw(cells?: any): Promise<any> {
 }
 
 function shedAwaitingActivation(raw: any): any {
-    // 达到开放条件后，服务器下发待激活的一级棚和正式实例 ID（21 级起才自动解锁）。
+    // 达到开放条件后，服务端下发一级棚（facility_id 6002001）且 state=3 表示待激活，
+    // 需要单独发 ActivateFacility 才会变成正式可用设施，光靠 upgrade 不会自动解锁。
+    // 等级不足时服务端也可能下发这条占位记录，必须先按 21 级门槛过滤，否则会白发一次激活请求。
     const { level } = levelInfo(Number(balance(raw.bag, 1102).total));
     return raw.cells.facilities.find((facility: any) => canActivateShed(facility, level));
 }
@@ -139,11 +125,16 @@ function snapshot(raw: any): any {
         currencies: [1007, 1002, 1005, 1008, 7002].map(id => ({ ...itemDto({ id, count: balance(raw.bag, id).total }), locked: balance(raw.bag, id).locked })),
         buckets: [7003, 7004].map(id => ({ id, seconds: balance(raw.bag, id).total })),
         grass: balance(raw.bag, 7001).total,
+        // 沙漏（1006）用于加速建筑升级，顶部资源条要显示剩余秒数。
         hourglassSeconds: balance(raw.bag, 1006).total,
         facilities: raw.cells.facilities.filter((facility: any) => [6, 7, 8].includes(facility.module_type)).map((facility: any) => facilityDto(facility, info.level)),
     };
 }
 
+/**
+ * 可锁定判定：已锁定的物品要能解锁，未锁定的只允许 106/107 这类保护类型上锁。
+ * uid 为 0 表示服务端没给批次号，这种记录发上去只会被拒，直接排除。
+ */
 function canLockRanchItem(item: any): boolean {
     const type = itemMap.get(Number(item.id))?.type;
     return BigInt(quantity(item.uid)) > 0n && (item.is_locked || type === 106 || type === 107);
@@ -156,6 +147,7 @@ function inventory(raw: any): any[] {
         return {
             ...itemDto(item), uid: quantity(item.uid), locked: item.is_locked, lockable: canLockRanchItem(item), tabId: Number(item.tab_id) || Number(metadata?.show_tab_ids) || 0,
             type: metadata?.type || 0, sellPrices: item.show?.sells?.map(itemDto) || [],
+            // 是否可卖统一走 salePrices：锁定、有出售条件、数量为 0 或多货币报价不完整都会返回空。
             canSell: salePrices(item).length > 0,
             can: canMap.get(Number(item.id)) || null, animalId: animal?.id || null, giantCub: !!animal?.giantCubItemId,
             husbandryType: animal?.husbandry_type ?? null,
@@ -205,6 +197,12 @@ async function catalog(raw: any, shopId: number): Promise<any> {
     }) };
 }
 
+/**
+ * 读取仓鼠集市当前轮次状态。
+ *
+ * RotationShopNotify 只推「集市开张/刷新」，不带完整场次信息，所以收到通知后再用
+ * ShopProfiles 拉一次 rotation_state；shop_id 7 是仓鼠集市。
+ */
 async function readMarketRotation(): Promise<any> {
     const reply = await rpc('shopProfiles', { global_scene_id: 2 });
     const profile = reply.shop_profiles.find((shop: any) => Number(shop.shop_id) === 7);
@@ -231,6 +229,11 @@ async function market(raw: any): Promise<any> {
     };
 }
 
+/**
+ * 牧场商城目录。罐头商城（cans）与礼包商城（mall）走同一个协议分页：
+ * cansOnly 为真时只保留 all 罐头都能识别的商品；礼包商城额外放行沙漏（1006），
+ * 它不在罐头配置表里，但确实是商城正在卖的加速道具。
+ */
 async function ranchMallCatalog(raw: any, slotType = 6, cansOnly = false): Promise<any> {
     if (![6, 7].includes(slotType)) throw error('INVALID_ARGUMENT', '未知牧场商城');
     const reply = await rpc('canShop', { slot_type: slotType, is_manual_open: true, global_scene_id: 2 });
@@ -254,11 +257,15 @@ async function ranchMallCatalog(raw: any, slotType = 6, cansOnly = false): Promi
     return { slotType, goods };
 }
 
+/** 罐头商城是礼包商城去掉沙漏后的子集，判据只有 cansOnly 一个开关。 */
 function canCatalog(raw: any, slotType = 6): Promise<any> {
     return ranchMallCatalog(raw, slotType, true);
 }
 
-/** 牧场生涯统计（上游 PR #175）：概览页展示收获/成熟/偷取与产物排行。 */
+/**
+ * 牧场生涯统计。生涯接口本身也带农场数据，这里只取 ranch 段；
+ * products 过滤掉 0 数量，避免页面渲染一堆空产物行。
+ */
 async function ranchCareer(gid: number): Promise<any> {
     const career = (await getCareerInfoOrNull(gid))?.ranch;
     if (!career) return null;
@@ -270,91 +277,16 @@ async function ranchCareer(gid: number): Promise<any> {
     };
 }
 
-/**
- * 牧场分析：纯配置推导，不读游戏状态、不需要牧场已解锁。
- *
- * 周期 = 幼崽 + 成长 + 成熟时长；理论收获经验/小时 = harvest_exp × 3600 / 周期。
- * 不含生产等待、缺草中断、增益与变异，所以只能当「同档位横向比较」用。
- */
-function analyticsPayload(): any {
-    let rows: any[] = [];
-    try {
-        rows = require('../../gameConfig/ranch/MCAnimalConfig.json') || [];
-    }
-    catch {
-        rows = [];
-    }
-    const animals = rows
-        .filter((raw: any) => raw && raw.enable_flag !== false)
-        .map((raw: any) => {
-            const product = raw.product_item ? { ...itemDto({ id: raw.product_item.id, count: raw.product_item.count }) } : null;
-            const byproduct = raw.byproduct_item ? { ...itemDto({ id: raw.byproduct_item.id, count: raw.byproduct_item.count }) } : null;
-            const infantSec = Number(raw.infant_sec) || 0;
-            const growSec = Number(raw.grow_sec) || 0;
-            const matureSec = Number(raw.mature_sec) || 0;
-            const cycleSeconds = infantSec + growSec + matureSec;
-            return {
-                id: Number(raw.id),
-                name: String(raw.name || `动物 ${raw.id}`),
-                husbandryType: String(raw.husbandry_type || ''),
-                infantSec,
-                growSec,
-                matureSec,
-                cycleSeconds,
-                harvestExp: Number(raw.harvest_exp) || 0,
-                harvestExpPerHour: cycleSeconds > 0 ? Number(((Number(raw.harvest_exp) || 0) * 3600 / cycleSeconds).toFixed(2)) : null,
-                produceCycleSec: Number(raw.product_round_sec) || 0,
-                maxProduceCount: Number(raw.max_produce_count) || 0,
-                grassSecPerItem: Number(raw.grass_sec_per_item) || 0,
-                product,
-                byproduct,
-            };
-        })
-        .sort((a: any, b: any) => a.id - b.id);
-    return {
-        animals,
-        summary: {
-            animalCount: animals.length,
-            coopCount: animals.filter((animal: any) => animal.husbandryType === '窝').length,
-            penCount: animals.filter((animal: any) => animal.husbandryType === '棚').length,
-        },
-        assumptions: '依据官方基础配置：周期为幼崽、成长与成熟时长之和，未计生产等待、饲料中断、增益与变异，不代表实际收益。',
-    };
-}
-
 async function getState(view = 'animals', shopId?: number, hostGid?: string): Promise<any> {
-    if (!['animals', 'facilities', 'bag', 'shop', 'market', 'tasks', 'friends', 'illustrated', 'activities', 'cans', 'analytics', 'overview', 'mall'].includes(view)) throw error('INVALID_ARGUMENT', '未知牧场页面');
-    if (view === 'analytics') return analyticsPayload();
+    if (!['animals', 'facilities', 'bag', 'shop', 'market', 'tasks', 'friends', 'illustrated', 'activities', 'cans', 'overview', 'mall'].includes(view)) throw error('INVALID_ARGUMENT', '未知牧场页面');
     if (!isUnlocked()) return { unlocked: false, sceneId: 2, reason: '牧场尚未解锁，请先在游戏中完成开启条件' };
     return inScene(async (cells: any) => {
         const raw = await loadRaw(cells);
         const state = snapshot(raw);
         state.pendingOperations = require('./operation-state').forCurrentAccount().pending().map(pendingOperationView);
-        // 概览用：今日动作计数（今日统计）与三条每日例程倒计时。
-        // 金券 / 点券 / 松果 / 便便的当日增减也在这里记：当天首次观测为基线；
-        // 资产卡的「本次」用同一份观测，口径是进程内首次观测（重启后重新累计）。
-        const stats = require('./stats');
-        const trackedCurrencies: Record<string, number> = {};
-        for (const id of TRACKED_CURRENCY_IDS) {
-            const item = state.currencies.find((currency: any) => Number(currency.id) === id);
-            trackedCurrencies[String(id)] = Number(item?.count) || 0;
-        }
-        stats.recordCurrencies(trackedCurrencies);
-        // 牧场经验基线（本次运行）：给升级预估提供历史均值，口径与农场 runExpGained 一致。
-        stats.recordExp(state.exp);
-        const todayStats = stats.getToday();
-        state.operations = todayStats.actions;
-        state.operationsDate = todayStats.date;
-        state.currencyStats = todayStats.currencies || {};
-        state.currencyRun = stats.getRunCurrencies();
-        state.nextChecks = require('./daily').getRoutineChecks();
-        if (view === 'overview') {
-            state.career = await ranchCareer(getUserState().gid);
-            // 与农场首页同款升级预估：按当前动物生产/收获排期 + 本次运行历史均值推算。
-            state.levelForecast = require('./level-forecast').getRanchLevelForecast(
-                state, stats.getExpRun(), require('../../models/store').getAutomation());
-        }
         if (view === 'bag') state.bag = inventory(raw);
+        // 生涯统计只随概览返回：它在协议上是独立的路由，其它视图不需要多打一次。
+        if (view === 'overview') state.career = await ranchCareer(getUserState().gid);
         if (view === 'shop') state.shop = await catalog(raw, Number(shopId ?? 5));
         if (view === 'market') state.market = await market(raw);
         if (view === 'cans') state.canShop = await canCatalog(raw, Number(shopId ?? 6));
@@ -374,25 +306,18 @@ async function getState(view = 'animals', shopId?: number, hostGid?: string): Pr
         }
         if (view === 'friends') {
             if (hostGid !== undefined) {
-                state.friendRanch = await require('./friends').getFriend(hostGid);
-                // 赠牧草入口要显示自家牧草余量（道具 7001）：总数减锁定数。
+                // 赠送牧草要看当前账号背包余量，随好友详情一起下发，前端不必再猜库存。
                 const grass = balance(raw.bag, 7001);
+                state.friendRanch = await require('./friends').getFriend(hostGid);
                 state.friendRanch.grassAvailable = (BigInt(grass.total) - BigInt(grass.locked)).toString();
-            } else {
-                // 黑名单要按当前账号读：worker 里没有显式 accountId 时会回落兼容配置，
-                // 导致列表上的 blacklisted 全为 false。
-                const blacklist = new Set(require('../../models/store').getRanchFriendBlacklist(process.env.FARM_ACCOUNT_ID || undefined));
-                try {
-                    state.friends = (await getRanchFriendList(undefined, true)).map(friend => ({ ...friend, gid: String(friend.gid), blacklisted: blacklist.has(friend.gid) }));
-                }
-                catch (cause: any) {
-                    // 微信平台拉好友是一次 GetAll 大请求，超时或被农场巡检抢走场景都很常见。
-                    // 失败不能把整个 view=friends 打成 500（前端会永远停在「读取中」），
-                    // 返回空列表 + 原因，让面板显示可读的错误。
-                    logWarn('牧场', `好友列表读取失败：${cause?.message || cause}`, { module: 'ranch', event: 'ranch_friends', code: cause?.code || '' });
-                    state.friends = [];
-                    state.friendsError = String(cause?.message || cause || '好友列表读取失败');
-                }
+            }
+            // 牧场好友名单单独按 global_scene_id=2 同步，不再复用农场名单。
+            // 拉黑的好友仍留在列表里，但带 blacklisted 标记，前端据此置灰并跳过拜访。
+            else {
+                const blacklist = new Set(require('../../models/store').getRanchFriendBlacklist());
+                // 偷取/帮生产/清理的剩余次数要显示给用户，整条透传；布尔判据与 statusAtMs
+                // 是巡查依据，界面不自行推断。好友状态强制 fresh，避免拿缓存名单下发给界面。
+                state.friends = (await getRanchFriendList(undefined, true)).map(friend => ({ ...friend, gid: String(friend.gid), blacklisted: blacklist.has(friend.gid) }));
             }
         }
         return state;

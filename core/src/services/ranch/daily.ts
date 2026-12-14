@@ -25,12 +25,10 @@ interface RoutineState {
     nextCheckAt: number;
     result: string;
     lastError: string;
-    attempts?: number;
-    reason?: string;
 }
 
 function emptyState(): RoutineState {
-    return { dateKey: gameDate(), doneToday: false, lastAt: 0, nextCheckAt: 0, result: '', lastError: '', attempts: 0, reason: '' };
+    return { dateKey: gameDate(), doneToday: false, lastAt: 0, nextCheckAt: 0, result: '', lastError: '' };
 }
 
 let share: RoutineState = emptyState();
@@ -121,36 +119,24 @@ async function claimTasks(): Promise<void> {
     }
 }
 
-/** 「暂不可领」的单日复查上限；到期后当日放弃，避免整天空转。 */
-const MAX_NONE_ATTEMPTS = 6;
-
 async function claimBenefit(): Promise<void> {
     benefit = today(benefit);
     const now = Date.now();
     try {
         const outcome = await dailyBenefit.claim();
+        // 服务端没有可领的免费商品时不能伪装成「今日已完成」：留状态、写日志，并按退避间隔复查。
+        // 官方换过商品编号（2001 → 2013），旧实现在这里静默跳过，问题藏了六天才被发现。
         if (outcome.skipped && !outcome.claimed) {
-            // 暂不可领：打出原因并按 10 分钟间隔复查，单日最多 MAX_NONE_ATTEMPTS 次。
-            const attempts = (benefit.attempts || 0) + 1;
-            const exhausted = attempts >= MAX_NONE_ATTEMPTS;
-            benefit = {
-                ...benefit,
-                doneToday: exhausted,
-                lastAt: now,
-                nextCheckAt: exhausted ? 0 : now + RETRY_MS,
-                result: 'none',
-                lastError: '',
-                attempts,
-                reason: String(outcome.reason || '原因未知'),
-            };
-            log('牧场', `每日福利暂不可领（第 ${attempts}/${MAX_NONE_ATTEMPTS} 次检查）：${benefit.reason}${exhausted ? '，今日不再重试' : `，${Math.round(RETRY_MS / 60000)} 分钟后复查`}`, { module: 'ranch', event: 'ranch_daily_benefit', result: 'none' });
+            const reason = outcome.reason === 'no_gift' ? '服务端未下发免费福利商品' : '免费福利商品当前不可领取';
+            benefit = { ...benefit, doneToday: false, lastAt: 0, nextCheckAt: now + RETRY_MS, result: 'unavailable', lastError: `每日福利暂不可领：${reason}` };
+            log('牧场', benefit.lastError, { module: 'ranch', event: 'ranch_daily_benefit', result: 'skipped' });
             return;
         }
-        benefit = { ...benefit, doneToday: true, lastAt: outcome.claimed && !outcome.skipped ? now : 0, nextCheckAt: 0, result: outcome.claimed ? 'ok' : 'none', lastError: '', reason: '' };
+        benefit = { ...benefit, doneToday: true, lastAt: outcome.claimed && !outcome.skipped ? now : 0, nextCheckAt: 0, result: outcome.claimed ? 'ok' : 'none', lastError: '' };
         if (!outcome.skipped) log('牧场', `每日福利已领取：${rewardText(outcome.rewards)}`, { module: 'ranch', event: 'ranch_daily_benefit', result: 'ok' });
     } catch (error: any) {
         const unknown = isUnknown(error);
-        benefit = { ...benefit, doneToday: unknown, lastAt: now, nextCheckAt: unknown ? 0 : now + RETRY_MS, result: 'error', lastError: String(error?.message || error), reason: '' };
+        benefit = { ...benefit, doneToday: unknown, lastAt: now, nextCheckAt: unknown ? 0 : now + RETRY_MS, result: 'error', lastError: String(error?.message || error) };
         log('牧场', `每日福利领取失败：${benefit.lastError}`, { module: 'ranch', event: 'ranch_daily_benefit', result: 'error' });
     }
 }
@@ -180,7 +166,7 @@ function getOverview(taskEnabled: boolean, shareEnabled = true, benefitEnabled =
     return {
         unlocked,
         gifts: [
-            { key: 'mall_free_gifts', label: '每日福利', enabled: benefitEnabled, doneToday: !!dailyBenefit.getCachedState()?.claimed || benefit.doneToday && benefit.result !== 'error', lastAt: benefit.lastAt, result: ['error', 'none'].includes(benefit.result) ? benefit.result : '', lastError: benefit.lastError, reason: benefit.reason || '' },
+            { key: 'mall_free_gifts', label: '每日福利', enabled: benefitEnabled, doneToday: !!dailyBenefit.getCachedState()?.claimed || benefit.doneToday && !['error', 'unavailable'].includes(benefit.result), lastAt: benefit.lastAt, result: ['error', 'none', 'unavailable'].includes(benefit.result) ? benefit.result : '', lastError: benefit.lastError },
             { key: 'task_claim', label: '每日任务', enabled: taskEnabled, lastAt: tasks.lastAt, result: tasks.result === 'error' ? 'error' : '', lastError: tasks.lastError },
             { key: 'daily_share', label: '分享礼包', enabled: shareEnabled, mode: 'auto_claim', doneToday: shareClaimed() || (share.doneToday && !['error', 'locked'].includes(share.result)), lastAt: share.lastAt,
                 result: share.result === 'error' ? 'error' : '', lastError: share.lastError },
@@ -193,46 +179,4 @@ function markTasksChanged(): void {
     if (tasks.result !== 'error') tasks.nextCheckAt = 0;
 }
 
-/**
- * 牧场概览的三条倒计时：牧场 / 帮助 / 偷取。
- *
- * - 牧场：整轮牧场例程的下次检查时间（含养殖、饲料、集市等）
- * - 帮助：好友照料 / 清理次数用尽后的配额重置时间，未用尽就是下一轮巡查
- * - 偷取：偷取按好友产物成熟时间唤醒，没有独立计时，取下一轮巡查时间
- * 三个值都只是「下次大概什么时候动」，真正执行仍由 automation 开关决定。
- */
-function getRoutineChecks(): any {
-    const auto = getAutomation() || {};
-    let routine: any = null;
-    try {
-        routine = require('./automation').getRoutineState();
-    }
-    catch {
-        routine = null;
-    }
-    const routineAt = Number(routine?.nextCheckAt) > 0 && Number.isFinite(Number(routine.nextCheckAt))
-        ? Number(routine.nextCheckAt)
-        : 0;
-    let strokeReset = 0;
-    try {
-        if (auto.ranch_stroke)
-            strokeReset = Number(require('./friends').getInteractionQuotaResetAt('stroke')) || 0;
-    }
-    catch {
-        strokeReset = 0;
-    }
-    const now = Date.now();
-    const row = (enabled: boolean, nextAt: number) => ({
-        enabled,
-        done: !enabled,
-        nextAt: nextAt > now ? nextAt : (enabled ? routineAt : 0),
-        lastAt: 0,
-    });
-    return {
-        farm: row(true, routineAt),
-        help: row(auto.ranch_stroke !== false || auto.ranch_friend_clean !== false, strokeReset),
-        steal: row(auto.ranch_friend_steal !== false, routineAt),
-    };
-}
-
-module.exports = { claimShare, claimTasks, claimBenefit, getBenefitRoutineState, getShareRoutineState, getTaskRoutineState, getOverview, getRoutineChecks, markTasksChanged };
+module.exports = { claimShare, claimTasks, claimBenefit, getBenefitRoutineState, getShareRoutineState, getTaskRoutineState, getOverview, markTasksChanged };

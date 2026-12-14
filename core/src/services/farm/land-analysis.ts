@@ -14,11 +14,10 @@ const {
     getPlantGrowPhases,
     getItemById,
     getItemImageById,
-    getFruitPrice,
     getMutantEffectsByIds,
     getMutantDisplayPlantId,
 } = require('../../config/gameConfig');
-const { toNum, toTimeSec, getServerTimeSec, log, logWarn, logDebug } = require('../../utils/utils');
+const { toNum, toTimeSec, getServerTimeSec, log, logWarn } = require('../../utils/utils');
 
 const MATURE_PHASE_RECORD_ID = 19;
 const { buildLandUpgradeDetail } = require('./land-upgrade');
@@ -91,49 +90,6 @@ function getPlantMutantRecords(plant: any, currentPhase: any = null): any[] {
     return records;
 }
 
-// 官方 MutantEffect.actions 形如「类型:倍数」，与收获收益相关的类型只有三种：
-//   2 = 果实数量倍率、3 = 果实售价倍率、4 = 变身（产出替换为 mutant_effect_plant 指向的变体果实）。
-// 5（喜鹊等活动效果）、6（藏品变异）不改收益。多变异叠加时同类倍率相乘。
-const MUTANT_ACTION_COUNT = 2;
-const MUTANT_ACTION_PRICE = 3;
-const MUTANT_ACTION_TRANSFORM = 4;
-
-function parseMutantAction(actions: any): { type: number; value: number } {
-    const [type, value] = String(actions || '').split(':').map((part: string) => Number(part) || 0);
-    return { type: type || 0, value: value || 0 };
-}
-
-/**
- * 汇总当前作物全部变异效果对收获收益的加成，供土地气泡/详情展示「基础值 → 变异后」。
- * 返回的 details 只包含真正改变收益的变异，前端据此标注来源。
- */
-function buildMutantHarvestBonus(mutantEffects: any[]) {
-    let countMultiplier = 1;
-    let priceMultiplier = 1;
-    const details: any[] = [];
-    for (const effect of Array.isArray(mutantEffects) ? mutantEffects : []) {
-        const { type, value } = parseMutantAction(effect?.actions);
-        const name = String(effect?.name || effect?.effect_name || '变异');
-        const id = toNum(effect?.id);
-        if (type === MUTANT_ACTION_COUNT && value > 0) {
-            countMultiplier *= value;
-            details.push({ id, name, kind: 'count', multiplier: value, label: `数量×${value}` });
-        } else if (type === MUTANT_ACTION_PRICE && value > 0) {
-            priceMultiplier *= value;
-            details.push({ id, name, kind: 'price', multiplier: value, label: `售价×${value}` });
-        } else if (type === MUTANT_ACTION_TRANSFORM) {
-            const fruitName = String(effect?.fruitName || effect?.fruit_name || '').trim();
-            details.push({ id, name, kind: 'transform', multiplier: 1, label: fruitName ? `变身·${fruitName}` : '变身' });
-        }
-    }
-    return {
-        countMultiplier,
-        priceMultiplier,
-        transformed: details.some((detail: any) => detail.kind === 'transform'),
-        details,
-    };
-}
-
 function getPlantMutantConfigIds(plant: any, currentPhase: any = null): string[] {
     const values: any[] = Array.isArray(plant?.mutant_config_ids) ? [...plant.mutant_config_ids] : [];
     values.push(...getPlantMutantRecords(plant, currentPhase).map((record: any) => record?.mutant_config_id));
@@ -160,21 +116,12 @@ function getPlantCollectionMutations(plant: any, currentPhase: any): any[] {
 // 乌云必须以 interaction_uses / interaction_targets 的实时记录为准；field_40={8,1} 只是清理后仍保留的历史。
 const OWNER_CLEANABLE_INTERACTION_ITEM_IDS = new Set(['301101', '301102', '5006']);
 
-// 黄金虫物品 ID（老版 golden-bug-service.js GOLDEN_BUG_ITEM_ID）。自家地块上的黄金虫
-// 由农场主通过 Farming 清理；golden_bug_clear 开关控制是否自动清理。
-const GOLDEN_BUG_ITEM_ID = '301101';
-
-// 5005 青蛙是农场级事件，不绑定某一块土地；清理时通过 FarmingRequest.field 5 发送。
-const OWNER_CLEANABLE_FARM_SOCIAL_EVENT_ITEM_IDS = new Set(['5005']);
-
 // 农场级事件（青蛙、烟花桶、小兔子、发疯大葱等）不绑定某一块土地；
 // 它们出现在 AllLandsReply.social_events 里，清理时通过 FarmingRequest.field 5 发送。
 // 2026-12-05 抓包证实：小兔子 6011 同样走这条通道（social_events.item_id=6011，
 // 农场主点击后 FarmingRequest.social_event_item_ids=[6011]）。
 // 判定改为跟随物品表：type=23、可使用、且没有 interaction_type（地块级道具才有该字段）。
-// 本地保留固定集合 5005 作为兜底（物品表缺该行时青蛙仍能清），两者取并集。
 function isOwnerCleanableFarmSocialItem(itemId: string): boolean {
-    if (OWNER_CLEANABLE_FARM_SOCIAL_EVENT_ITEM_IDS.has(itemId)) return true;
     const info = getItemById(Number(itemId));
     if (!info) return false;
     if (Number(info.type) !== 23 || Number(info.can_use) <= 0) return false;
@@ -249,15 +196,6 @@ function hasOwnerCleanableInteraction(plant: any): boolean {
     const targets: any[] = Array.isArray(plant?.interaction_targets) ? plant.interaction_targets : [];
     return [...uses, ...targets]
         .some((entry: any) => OWNER_CLEANABLE_INTERACTION_ITEM_IDS.has(normalizePositiveId(entry?.item_id)));
-}
-
-/** 仅黄金虫（301101）是否落在自家地块上、需要农场主通过 Farming 清理。 */
-function hasOwnerCleanableGoldenBug(plant: any): boolean {
-    if (!GOLDEN_BUG_ITEM_ID) return false;
-    const uses: any[] = Array.isArray(plant?.interaction_uses) ? plant.interaction_uses : [];
-    const targets: any[] = Array.isArray(plant?.interaction_targets) ? plant.interaction_targets : [];
-    return [...uses, ...targets]
-        .some((entry: any) => normalizePositiveId(entry?.item_id) === GOLDEN_BUG_ITEM_ID);
 }
 
 function getPlantInteractionEffects(plant: any): any[] {
@@ -392,9 +330,6 @@ function buildLandDetail(land: any, options: { friendMode?: boolean; landsMap?: 
         needInteractionCleanup: false,
         protocolField40: null,
         leftInorcFertTimes: null,
-        harvestExpPerSeason: 0,
-        harvestGoldPerSeason: 0,
-        harvestBonus: null,
     };
     if (!base.unlocked) {
         return {
@@ -433,43 +368,15 @@ function buildLandDetail(land: any, options: { friendMode?: boolean; landsMap?: 
     const mutantEffects = getMutantEffectsByIds(mutantConfigIds).map((effect: any) => effect.id === 18
         ? { ...effect, collections: getPlantCollectionMutations(plant, currentPhase) }
         : effect);
-    // 协议没有独立的“紫晶共鸣”布尔值：紫金 / 蓝晶土地由 level 标识，
+    // 协议没有独立的“紫晶共鸣”布尔值：紫金土地由 level 标识，
     // 是否存在加成及具体比例必须以服务端 LandInfo.buff.plant_exp_bonus 为准。
-    // 6 级蓝晶土地的 plant_mutant_exp_bonus（12500）比 5 级紫金（12000）更高，
-    // 只判 level === 5 会让蓝晶上的变异作物拿不到共鸣加成。
-    const purpleCrystalResonanceExpBonus = level >= 5 && mutantConfigIds.length > 0
+    const purpleCrystalResonanceExpBonus = level === 5 && mutantConfigIds.length > 0
         ? Math.max(0, landBuff.plantExpBonus)
         : 0;
     const displayPlantId = getMutantDisplayPlantId(plantId, mutantConfigIds);
     const plantName = getPlantName(displayPlantId) || getPlantName(plantId) || plant.name || '未知';
     const plantCfg = getPlantById(plantId);
     const seedId = toNum(plantCfg?.seed_id);
-    // 成熟后每季可收获的经验与金币（老版 getSeedHarvestInfo 口径：经验取 plant.exp，
-    // 金币取果实单价 × 果实数量）。变异效果在此基础上叠加：
-    //   actions 2:x = 数量倍率，同时放大经验与金币；
-    //   actions 3:x = 售价倍率，只放大金币；
-    //   多个变异同时存在时同类倍率相乘，形成叠加效果。
-    //   actions 4:0 = 变身果实：产出换成活动/金豆豆计价的特殊果实，不作为金币收益口径，
-    //   仅在 harvestBonus 里标注，避免把金豆豆数量误显示成金币。
-    const harvestBaseExp = toNum(plantCfg?.exp) || 0;
-    const harvestBaseFruitId = toNum(plantCfg?.fruit?.id) || 0;
-    const harvestBaseGold = harvestBaseFruitId > 0
-        ? getFruitPrice(harvestBaseFruitId) * (toNum(plantCfg?.fruit?.count) || 0)
-        : 0;
-    const mutantBonus = buildMutantHarvestBonus(mutantEffects);
-    const harvestExpPerSeason = Math.round(harvestBaseExp * mutantBonus.countMultiplier);
-    const harvestGoldPerSeason = Math.round(
-        harvestBaseGold * mutantBonus.countMultiplier * mutantBonus.priceMultiplier,
-    );
-    // 当前阶段的起止时间（秒），供详情弹窗画阶段进度条；末段（成熟）无结束时间。
-    const phaseBeginSec = toTimeSec(currentPhase.begin_time);
-    const phaseEndSecRaw = Array.isArray(plant.phases)
-        ? plant.phases
-            .map((phase: any) => toTimeSec(phase?.begin_time))
-            .filter((time: number) => time > phaseBeginSec)
-            .sort((left: number, right: number) => left - right)[0]
-        : null;
-    const phaseEndTime = Number.isFinite(phaseEndSecRaw) && phaseEndSecRaw ? phaseEndSecRaw : null;
     const plantSize = Math.max(1, toNum(plantCfg?.size) || toNum(sourceLand?.land_size) || landSize || 1);
     const totalSeason = Math.max(1, toNum(plantCfg?.seasons) || 1);
     const currentSeasonRaw = toNum(plant.season);
@@ -500,26 +407,10 @@ function buildLandDetail(land: any, options: { friendMode?: boolean; landsMap?: 
         plantName,
         seedId,
         seedImage: seedId > 0 ? getSeedImageBySeedId(seedId) : '',
-        // 作物当前阶段的官方贴图（plant_images/Crop_*）：变异形态查不到时回退到原作物。
+        imagePhase: toNum(currentPhase.image_phase) || phaseVal,
         plantImage: getPlantPhaseImage(displayPlantId, toNum(currentPhase.image_phase) || phaseVal)
             || getPlantPhaseImage(plantId, toNum(currentPhase.image_phase) || phaseVal),
         phaseName: currentPhase.phaseName || PHASE_NAMES[phaseVal] || '',
-        phaseStartTime: phaseBeginSec > 0 ? phaseBeginSec : null,
-        phaseEndTime,
-        harvestExpPerSeason,
-        harvestGoldPerSeason,
-        // 收益构成：基础值 + 变异叠加明细，前端据此展示「基础 → 变异后」。
-        harvestBonus: {
-            baseExp: Math.round(harvestBaseExp),
-            baseGold: Math.round(harvestBaseGold),
-            countMultiplier: mutantBonus.countMultiplier,
-            priceMultiplier: mutantBonus.priceMultiplier,
-            transformed: mutantBonus.transformed,
-            transformedPlantName: mutantBonus.transformed && displayPlantId !== plantId
-                ? (getPlantName(displayPlantId) || '')
-                : '',
-            details: mutantBonus.details,
-        },
         currentSeason,
         totalSeason,
         matureInSec,
@@ -637,7 +528,6 @@ function getOrganicFertilizerTargetsFromLands(lands: any[]): number[] {
         const currentPhase = getCurrentPhase(plant.phases, false, '', toNum(plant.id));
         if (!currentPhase) continue;
         if (currentPhase.phase === PlantPhase.DEAD) continue;
-        if (currentPhase.phase === PlantPhase.MATURE) continue;
 
         targets.push(landId);
     }
@@ -888,7 +778,6 @@ function analyzeLands(lands: any[], debug?: boolean, ownGid?: number): {
     needWeed: number[];
     needBug: number[];
     needInteractionCleanup: number[];
-    goldenBugLandIds: number[];
     growing: number[];
     empty: number[];
     dead: number[];
@@ -902,7 +791,6 @@ function analyzeLands(lands: any[], debug?: boolean, ownGid?: number): {
         needWeed: [] as number[],
         needBug: [] as number[],
         needInteractionCleanup: [] as number[],
-        goldenBugLandIds: [] as number[],
         growing: [] as number[],
         empty: [] as number[],
         dead: [] as number[],
@@ -948,9 +836,6 @@ function analyzeLands(lands: any[], debug?: boolean, ownGid?: number): {
 
         if (hasOwnerCleanableInteraction(plant)) {
             result.needInteractionCleanup.push(id);
-        }
-        if (hasOwnerCleanableGoldenBug(plant)) {
-            result.goldenBugLandIds.push(id);
         }
 
         if (phaseVal === PlantPhase.DEAD) {
@@ -1144,10 +1029,7 @@ function hasRemainingSeasons(plant: any): boolean {
     const totalSeason = Math.max(1, toNum(plantCfg && plantCfg.seasons) || 1);
     const rawSeason = toNum(plant.season);
     const currentSeason = rawSeason > 0 ? rawSeason : 1;
-    // 只有「当前季 < 总季数」才表示还有下一季。原先还额外把「当前季大于 1」当成有剩余季，
-    // 但那只是「不是第一季」，与是否还有下一季无关，会把末季作物误判成仍在生长
-    // （跳过铲除、并对其做无意义的补肥）。
-    return currentSeason < totalSeason;
+    return currentSeason > 1 || currentSeason < totalSeason;
 }
 
 function classifyHarvestedLandsByMap(landIds: number[], landsMap: Map<number, any>): {
@@ -1190,7 +1072,7 @@ function classifyHarvestedLandsByMap(landIds: number[], landsMap: Map<number, an
         });
     }
     if (landIds.length > 0) {
-        const meta = {
+        log('农场', `收后分类 ${landIds.length} 块: 铲${removable.length}/长${growing.length}/未知${unknown.length}`, {
             module: 'farm',
             event: '收获后状态分类',
             result: 'ok',
@@ -1198,22 +1080,7 @@ function classifyHarvestedLandsByMap(landIds: number[], landsMap: Map<number, an
             growing: [...growing],
             unknown: [...unknown],
             details,
-        };
-        // 全部可判定的常规收获不值得逐条留痕：这类日志每条近百个字段，
-        // 收获一多就把日志撑满，真正异常的「有地块状态不明」反而被埋掉。
-        // 有未知地块时保留完整明细，并按「块数+未知数」折叠，避免同一批反复刷。
-        if (unknown.length === 0) {
-            logDebug('农场', `收后分类 ${landIds.length} 块: 铲${removable.length}/长${growing.length}/未知0`, meta);
-        } else {
-            log('农场', `收后分类 ${landIds.length} 块: 铲${removable.length}/长${growing.length}/未知${unknown.length}`, {
-                ...meta,
-                result: 'partial',
-                throttle: {
-                    key: `harvest_classify:${landIds.length}:${removable.length}:${unknown.length}`,
-                    windowMs: 10 * 60 * 1000,
-                },
-            });
-        }
+        });
     }
     return { removable, growing, unknown };
 }
@@ -1246,19 +1113,10 @@ async function resolveRemovableHarvestedLands(harvestedLandIds: number[], harves
             growing.push(...secondPass.growing);
             unknown = secondPass.unknown;
         } catch (e: any) {
-            // 这条以前只留 e.message，出现「Cannot read properties of undefined (reading 'encode')」
-            // 时完全不知道是哪一行的哪个类型没注册。补上前几行调用栈，同时按错误内容折叠：
-            // 同一个错误一小时只留一条，后面补「同类另有 N 条」，既能看到频次又不刷屏。
-            const stackHead = typeof e?.stack === 'string'
-                ? e.stack.split('\n').map((s: string) => s.trim()).filter(Boolean).slice(0, 3).join(' | ')
-                : '';
             logWarn('农场', `收后状态补拉失败: ${e.message}`, {
                 module: 'farm',
                 event: '收获后状态补拉',
                 result: 'error',
-                errorName: e?.name || '',
-                errorStack: stackHead,
-                throttle: { key: `harvest_repull_fail:${e?.message || 'unknown'}`, windowMs: 60 * 60 * 1000 },
             });
         }
     }
@@ -1266,13 +1124,11 @@ async function resolveRemovableHarvestedLands(harvestedLandIds: number[], harves
     if (unknown.length > 0) {
         // 收获响应可能省略 2x2 主地块，或全量土地响应暂时不完整；
         // 把未知状态当成枯死会误铲仍在生长/进入下一季的合种作物。
-        // 同一组未知地块会被反复观察到，按地块集合折叠，避免每轮重打。
         logWarn('农场', `收后仍有 ${unknown.length} 块土地状态未知，已跳过铲除 (${unknown.join(',')})`, {
             module: 'farm',
             event: '收获后状态补拉',
             result: 'skip_unknown',
             landIds: unknown,
-            throttle: { key: `harvest_unknown:${unknown.join('-')}`, windowMs: 10 * 60 * 1000 },
         });
         fallbackRemoved = unknown.length;
     }
@@ -1284,49 +1140,15 @@ async function resolveRemovableHarvestedLands(harvestedLandIds: number[], harves
     };
 }
 
-/**
- * 老版 2×2 催熟的目标识别（纯函数）。
- * - size2LandIds：2×2 作物主地块（未锁、非从属，作物尺寸为 2 或整组占用 4 块地）
- * - excludedIds：所有从属地块 + 2×2 主地块，常规施肥必须跳过这些，
- *   避免普通肥只落在合种作物的其中一个地块上。
- */
-function pickRipen2x2Lands(lands: any[]): { size2LandIds: number[]; excludedIds: Set<number> } {
-    const list: any[] = Array.isArray(lands) ? lands : [];
-    const landsMap = buildLandMap(list);
-    const isSlave = (land: any): boolean => {
-        const masterId = toNum(land && land.master_land_id);
-        return (masterId > 0 && masterId !== toNum(land && land.id)) || isOccupiedSlaveLand(land, landsMap);
-    };
-    const size2LandIds: number[] = [];
-    const excludedIds = new Set<number>();
-    for (const land of list) {
-        if (!land) continue;
-        const landId = toNum(land && land.id);
-        if (!landId) continue;
-        if (isSlave(land)) {
-            excludedIds.add(landId);
-            continue;
-        }
-        if (land.unlocked === false) continue;
-        const { occupiedLandIds } = getDisplayLandContext(land, landsMap);
-        const plantCfg = getPlantById(toNum(land.plant && land.plant.id));
-        const plantSize = Math.max(1, toNum(plantCfg && plantCfg.size) || 1);
-        if (plantSize === 2 || occupiedLandIds.length === 4) size2LandIds.push(landId);
-    }
-    for (const landId of size2LandIds) excludedIds.add(landId);
-    return { size2LandIds, excludedIds };
-}
-
 module.exports = {
-    pickRipen2x2Lands,
     getCurrentPhase,
     getPlantStatusFlags,
     getPlantMutantConfigIds,
     getExtendedStatusInteractionItemId,
     getPlantInteractionEffects,
     hasOwnerCleanableInteraction,
-    isOwnerCleanableFarmSocialItem,
     getCleanableFarmSocialEventItemIds,
+    isOwnerCleanableFarmSocialItem,
     buildFarmSocialEventDetails,
     buildLandDetail,
     getOrganicFertilizerTargetsFromLands,

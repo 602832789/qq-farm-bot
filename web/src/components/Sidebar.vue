@@ -1,34 +1,44 @@
 <script setup lang="ts">
-import type { GameScene } from '@/stores/scene'
-import { useDateFormat, useIntervalFn, useMediaQuery, useNow } from '@vueuse/core'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api'
-import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
-import { isMenuActive, menuLink, visibleMenuRoutes } from '@/router/menu'
-import { isRanchMenuActive, ranchMenu } from '@/router/ranch-menu'
+
+import SidebarSceneSwitch from '@/components/SidebarSceneSwitch.vue'
+import UpdateModal from '@/components/UpdateModal.vue'
+import { MENU_GROUPS, menuRoutes } from '@/router/menu'
+import type { MenuGroup } from '@/router/menu'
 import { useAccountStore } from '@/stores/account'
 import { useAppStore } from '@/stores/app'
 import { SCENE_BRAND, useSceneStore } from '@/stores/scene'
+import { useShopStore } from '@/stores/shop'
 import { useStatusStore } from '@/stores/status'
+import { useUpdateStore } from '@/stores/update'
+import { useUserStore } from '@/stores/user'
 
 const accountStore = useAccountStore()
 const statusStore = useStatusStore()
 const appStore = useAppStore()
+const userStore = useUserStore()
+const shopStore = useShopStore()
+const updateStore = useUpdateStore()
 const sceneStore = useSceneStore()
 const route = useRoute()
 const router = useRouter()
-const { currentAccount } = storeToRefs(accountStore)
+const { currentAccount, currentAccountId } = storeToRefs(accountStore)
 const { status, realtimeConnected } = storeToRefs(statusStore)
+const { mysteryOffer, mysteryOfferAccountId } = storeToRefs(shopStore)
 const { sidebarOpen } = storeToRefs(appStore)
 const { scene } = storeToRefs(sceneStore)
+
+const wsErrorNotifiedAt = ref<Record<string, number>>({})
 
 const systemConnected = ref(true)
 const serverUptimeBase = ref(0)
 const lastPingTime = ref(Date.now())
-const now = useNow()
-const formattedTime = useDateFormat(now, 'YYYY-MM-DD HH:mm:ss')
+// 运行时长只显示到秒，1s 刷新即可；默认的逐帧刷新会让整个侧栏每帧重渲染。
+const now = useNow({ interval: 1000 })
 
 async function checkConnection() {
   try {
@@ -63,6 +73,10 @@ async function refreshStatusFallback() {
 onMounted(() => {
   accountStore.fetchAccounts()
   checkConnection()
+  // 上游新版本只在装了宿主机更新器时才有值，未安装时这里读到的就是 null，界面不显示徽标。
+  updateStore.fetchStatus()
+  // 获取当前用户信息
+  userStore.fetchUserInfo()
 })
 
 onBeforeUnmount(() => {
@@ -81,6 +95,20 @@ watch(() => currentAccount.value?.id || currentAccount.value?.uin || '', () => {
   refreshStatusFallback()
 }, { immediate: true })
 
+watch(() => status.value?.wsError, (wsError: any) => {
+  if (!wsError || Number(wsError.code) !== 400 || !currentAccount.value)
+    return
+
+  const errAt = Number(wsError.at) || 0
+  const accId = String(currentAccount.value.id || currentAccount.value.uin || '')
+  const lastNotified = wsErrorNotifiedAt.value[accId] || 0
+  if (errAt <= lastNotified)
+    return
+
+  wsErrorNotifiedAt.value[accId] = errAt
+  router.push('/settings')
+}, { deep: true })
+
 const uptime = computed(() => {
   const diff = Math.floor(serverUptimeBase.value + (now.value.getTime() - lastPingTime.value) / 1000)
   const h = Math.floor(diff / 3600)
@@ -93,7 +121,7 @@ const connectionStatus = computed(() => {
   if (!systemConnected.value) {
     return {
       text: '系统离线',
-      color: 'bg-red-500',
+      tone: 'danger',
       pulse: false,
     }
   }
@@ -101,7 +129,7 @@ const connectionStatus = computed(() => {
   if (!currentAccount.value?.id) {
     return {
       text: '请添加账号',
-      color: 'bg-gray-400',
+      tone: 'idle',
       pulse: false,
     }
   }
@@ -110,382 +138,576 @@ const connectionStatus = computed(() => {
   if (isConnected) {
     return {
       text: '运行中',
-      color: 'bg-green-500',
+      tone: 'success',
       pulse: true,
     }
   }
 
   return {
     text: '未连接',
-    color: 'bg-gray-400',
+    tone: 'idle',
     pulse: false,
   }
 })
 
-/** 侧栏导航项：农场用 menuRoutes 的一份投影，牧场用 ranchMenu，两者结构对齐后共用同一份渲染。 */
-interface NavItem {
-  key: string
-  to: ReturnType<typeof menuLink> | string
-  label: string
-  icon: string
-  active: boolean
-}
-
-const farmItems = computed<NavItem[]>(() => visibleMenuRoutes().map(item => ({
-  key: item.name,
-  to: menuLink(item),
-  label: item.label,
-  icon: item.icon,
-  active: isMenuActive(item, route.path),
-})))
-
-const ranchItems = computed<NavItem[]>(() => ranchMenu.map(item => ({
-  key: item.name,
-  to: item.path,
-  label: item.label,
-  icon: item.icon,
-  active: isRanchMenuActive(item, route.path),
-})))
-
-const navItems = computed(() => (scene.value === 'ranch' ? ranchItems.value : farmItems.value))
-const brand = computed(() => SCENE_BRAND[scene.value])
-
-const SCENE_OPTIONS: Array<{ key: GameScene, label: string, icon: string }> = [
-  { key: 'farm', label: '农场', icon: 'i-carbon-sprout' },
-  { key: 'ranch', label: '牧场', icon: 'i-carbon-wheat' },
-]
-
-/**
- * 场景切换 = 换整套侧栏 + 跳到该场景的首页。
- * 只改 scene 不跳转会出现「侧栏已经是牧场菜单、页面还停在农场」的错位。
- */
-function switchScene(option: GameScene) {
-  if (scene.value === option)
-    return
-  sceneStore.select(option)
-  void router.push(option === 'ranch' ? '/ranch' : '/')
-}
-
-const desktop = useMediaQuery('(min-width: 1024px)')
-const sidebarElement = ref<HTMLElement | null>(null)
-
-function onDrawerKeydown(event: KeyboardEvent) {
-  if (desktop.value || !sidebarOpen.value || event.key !== 'Tab')
-    return
-  const focusable = sidebarElement.value?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')
-  if (!focusable?.length)
-    return
-  const first = focusable[0]!
-  const last = focusable[focusable.length - 1]!
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault()
-    last.focus()
-  }
-  else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault()
-    first.focus()
-  }
-}
-
-watch(sidebarOpen, async (open) => {
-  if (open && !desktop.value) {
-    await nextTick()
-    sidebarElement.value?.querySelector<HTMLElement>('a[href], button:not([disabled])')?.focus()
-  }
+// 根据用户角色和当前浏览场景过滤导航菜单
+const navItems = computed(() => {
+  const isAdmin = userStore.isAdmin
+  return menuRoutes
+    .filter(item => item.showInNav !== false && (!item.adminOnly || isAdmin))
+    .filter(item => !item.scenes || item.scenes.includes(scene.value))
+    .map(item => ({
+      path: item.path ? `/${item.path}` : '/',
+      label: item.label,
+      icon: item.icon,
+      group: item.group as MenuGroup | undefined,
+    }))
 })
-watch(desktop, () => appStore.closeSidebar())
 
-/**
- * 面板版本号：构建期常量只作首屏兜底，拿到 `/api/version` 后以服务端为准。
- *
- * `__APP_VERSION_LABEL__` 是 vite `define` 烘焙进来的，只有 `pnpm build:web` 才会变；
- * 而提交钩子每次提交都会 bump 版本号。只显示构建常量的话，改完代码提交、后端也重启了，
- * 面板上还挂着旧版本号，看着像改动没生效——所以运行时再问一次服务端。
- */
-const versionLabel = ref(__APP_VERSION_LABEL__)
-
-async function loadVersionLabel() {
-  try {
-    const res = await api.get('/api/version')
-    const label = String(res.data?.data?.label || '').trim()
-    if (label)
-      versionLabel.value = label
-  }
-  catch {
-    // 服务暂时不可达就保持构建期常量，不要因此把版本号整行清空。
-  }
-}
-onMounted(() => {
-  void loadVersionLabel()
+/** 分组只是导航的信息层级，权限和场景过滤仍在 navItems 里完成，不在模板里再判一次。 */
+const navGroups = computed(() => {
+  const main = navItems.value.filter(item => !item.group)
+  const groups = MENU_GROUPS.map(group => ({
+    key: group.key as string,
+    label: group.label,
+    items: navItems.value.filter(item => item.group === group.key),
+  })).filter(group => group.items.length)
+  return [{ key: 'main', label: '', items: main }, ...groups].filter(group => group.items.length)
 })
+
+// 牧场场景没有可配置的品牌名，整站按场景换皮时固定用牧场标题。
+const brand = computed(() => (scene.value === 'ranch'
+  ? SCENE_BRAND.ranch
+  : { title: appStore.loginPageConfig.title || SCENE_BRAND.farm.title, subtitle: SCENE_BRAND.farm.subtitle }))
+
+const hasActiveMysteryOffer = computed(() => {
+  const offer = mysteryOffer.value
+  if (!currentAccountId.value || mysteryOfferAccountId.value !== String(currentAccountId.value))
+    return false
+  if (!offer?.active)
+    return false
+  const endTime = Number(offer.endTime || 0)
+  const endMs = endTime > 10_000_000_000 ? endTime : endTime * 1000
+  return !endMs || endMs > Date.now()
+})
+
+const version = __APP_VERSION__
+
+function isActive(path: string) {
+  return route.path === path
+}
 
 watch(
   () => route.path,
   () => {
+    // Close sidebar on route change (mobile only)
     if (window.innerWidth < 1024)
       appStore.closeSidebar()
   },
 )
+
+const showThemePanel = ref(false)
+const logoutLoading = ref(false)
+
+/** 退出登录：先让后端吊销 token，再清本地凭证并回到登录页。 */
+async function handleLogout() {
+  if (logoutLoading.value)
+    return
+  logoutLoading.value = true
+  try {
+    await userStore.logout()
+    await router.push('/login')
+  }
+  finally {
+    logoutLoading.value = false
+  }
+}
 </script>
 
 <template>
   <aside
-    id="farm-sidebar"
-    ref="sidebarElement"
-    class="farm-sidebar"
-    :class="{ 'is-open': sidebarOpen }"
-    :inert="!desktop && !sidebarOpen"
-    :aria-hidden="!desktop && !sidebarOpen ? true : undefined"
-    :role="!desktop && sidebarOpen ? 'dialog' : undefined"
-    :aria-modal="!desktop && sidebarOpen ? true : undefined"
-    aria-label="庄园导航"
-    @keydown="onDrawerKeydown"
-    @keydown.esc="appStore.closeSidebar"
+    id="app-sidebar"
+    class="app-sidebar"
+    :class="sidebarOpen ? 'is-open' : ''"
   >
-    <div class="farm-brand">
-      <div class="farm-brand-logo">
-        <img src="/icon.png" alt="" aria-hidden="true">
+    <!-- Brand -->
+    <div class="sidebar-brand">
+      <div class="sidebar-mark">
+        <img src="/icon.png" :alt="`${brand.title}图标`" class="h-full w-full object-cover">
       </div>
       <div class="min-w-0 flex-1">
-        <div class="farm-brand-title">
+        <div class="sidebar-brand-title truncate">
           {{ brand.title }}
         </div>
-        <div class="farm-brand-caption">
+        <div class="sidebar-brand-sub truncate">
           {{ brand.subtitle }}
         </div>
       </div>
-    </div>
-
-    <div class="farm-brand-divider" aria-hidden="true" />
-
-    <!-- 场景开关：农场 / 牧场各有一套侧栏与页面，这里切的是整个应用的浏览场景。 -->
-    <div class="farm-scene-switch" role="group" aria-label="农牧场切换">
       <button
-        v-for="option in SCENE_OPTIONS"
-        :key="option.key"
-        type="button"
-        class="farm-scene-option"
-        :class="{ 'is-active': scene === option.key }"
-        :aria-pressed="scene === option.key"
-        @click="switchScene(option.key)"
+        aria-label="关闭导航"
+        class="sidebar-icon-button lg:hidden"
+        @click="appStore.closeSidebar"
       >
-        <span :class="option.icon" aria-hidden="true" />
-        <span>{{ option.label }}</span>
+        <div class="i-carbon-close text-lg" />
       </button>
     </div>
 
-    <nav class="farm-navigation" aria-label="主导航">
-      <RouterLink
-        v-for="item in navItems"
-        :key="item.key"
-        :to="item.to"
-        class="farm-nav-item"
-        :class="{ 'is-active': item.active }"
-        :aria-current="item.active ? 'page' : undefined"
-        @click="appStore.closeSidebar"
-      >
-        <span :class="item.icon" class="farm-nav-icon" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
-      </RouterLink>
+    <!-- 场景切换：农场 / 牧场。放在「概览」之上，切换后整站菜单与标题一起换 -->
+    <SidebarSceneSwitch />
+
+    <!-- Navigation -->
+    <nav class="sidebar-nav custom-scrollbar" aria-label="主导航">
+      <div v-for="group in navGroups" :key="group.key" class="sidebar-group">
+        <div v-if="group.label" class="sidebar-group-label">
+          {{ group.label }}
+        </div>
+        <router-link
+          v-for="item in group.items"
+          :key="item.path"
+          :to="item.path"
+          class="sidebar-link"
+          :class="{ 'is-active': isActive(item.path) }"
+          :aria-current="isActive(item.path) ? 'page' : undefined"
+        >
+          <span class="sidebar-link-icon" :class="item.icon" />
+          <span class="sidebar-link-label">{{ item.label }}</span>
+          <span
+            v-if="item.path === '/shop' && hasActiveMysteryOffer"
+            class="sidebar-link-dot"
+            title="神秘商人已出现"
+          />
+        </router-link>
+      </div>
     </nav>
 
-    <div class="farm-sidebar-footer">
-      <div class="flex items-center justify-between gap-2 text-xs">
-        <span class="flex items-center gap-2">
-          <span class="h-2 w-2 rounded-full" :class="[connectionStatus.color, { 'animate-pulse': connectionStatus.pulse }]" />
-          {{ connectionStatus.text }}
+    <!-- Footer -->
+    <div class="sidebar-footer">
+      <div class="sidebar-status">
+        <span class="sidebar-status-dot" :class="[`is-${connectionStatus.tone}`, { 'is-pulsing': connectionStatus.pulse }]" />
+        <span class="sidebar-status-text">{{ connectionStatus.text }}</span>
+        <span class="sidebar-status-uptime">{{ uptime }}</span>
+      </div>
+
+      <div class="sidebar-actions">
+        <span class="sidebar-version">
+          v{{ version }}
+          <button
+            v-if="updateStore.status?.hasUpdate || updateStore.status?.state === 'running'"
+            type="button"
+            class="sidebar-update-badge"
+            :class="updateStore.status?.state === 'running' ? 'animate-pulse' : ''"
+            :title="updateStore.status?.state === 'running' ? '正在更新' : `新版本 ${updateStore.status?.latestShort || ''}`"
+            @click="updateStore.modalOpen = true"
+          >
+            {{ updateStore.status?.state === 'running' ? '更新中' : '新版本' }}
+          </button>
         </span>
-        <span class="text-xs text-[var(--muted-text)] tabular-nums">{{ uptime }}</span>
+
+        <div class="sidebar-icon-group">
+          <button
+            class="sidebar-icon-button"
+            :class="{ 'is-active': showThemePanel }"
+            title="主题设置"
+            aria-label="主题设置"
+            @click="showThemePanel = !showThemePanel"
+          >
+            <span class="i-carbon-color-palette" />
+          </button>
+          <a
+            href="https://github.com/xxxscarlxrd404/qq-farm-bot"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="sidebar-icon-button"
+            title="打开 GitHub 项目主页"
+            aria-label="打开 GitHub 项目主页"
+          >
+            <span class="i-carbon-logo-github" />
+          </a>
+          <button
+            class="sidebar-icon-button"
+            :disabled="logoutLoading"
+            title="退出登录并返回登录页"
+            aria-label="退出登录"
+            @click="handleLogout"
+          >
+            <span v-if="logoutLoading" class="i-svg-spinners-90-ring-with-bg" />
+            <span v-else class="i-carbon-logout" />
+          </button>
+        </div>
       </div>
-      <div class="mt-3 flex items-center justify-between gap-1">
-        <span class="text-[11px] text-[var(--muted-text)] tabular-nums">{{ formattedTime }}</span>
-        <ThemeSwitcher />
-      </div>
-      <div class="mt-2 flex items-center justify-between text-[11px] text-[var(--muted-text)]">
-        <span>{{ versionLabel }}</span>
-        <a href="https://github.com/602832789/qq-farm-bot" target="_blank" rel="noopener noreferrer" aria-label="打开 GitHub 项目主页">GitHub ↗</a>
+
+      <!-- 主题选择弹出面板 -->
+      <div v-show="showThemePanel" class="theme-popover glass-panel">
+        <div class="theme-popover-title">
+          主题
+        </div>
+        <div class="theme-grid">
+          <button
+            v-for="(t, key) in appStore.themes"
+            :key="key"
+            class="theme-swatch"
+            :class="{ 'is-active': appStore.currentTheme === key }"
+            :aria-pressed="appStore.currentTheme === key"
+            :title="t.name"
+            :style="{ background: t.gradient }"
+            @click="appStore.applyTheme(key as any); showThemePanel = false"
+          >
+            <span class="theme-swatch-name">{{ t.name }}</span>
+            <span v-if="appStore.currentTheme === key" class="i-carbon-checkmark theme-swatch-check" />
+          </button>
+        </div>
       </div>
     </div>
   </aside>
+
+  <UpdateModal />
 </template>
 
 <style scoped>
-.farm-sidebar {
+.app-sidebar {
   position: fixed;
   inset: 0 auto 0 0;
   z-index: 50;
   display: flex;
-  flex-direction: column;
-  width: min(300px, 88vw);
-  height: 100dvh;
-  padding: 18px 14px 14px;
-  border-right: 1px solid var(--surface-border);
-  background: var(--farm-sidebar);
-  transform: translateX(-100%);
-  transition: transform 180ms ease;
-}
-.farm-sidebar.is-open {
-  transform: translateX(0);
-}
-.farm-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 2px 4px 10px;
-}
-.farm-brand-logo {
-  width: 42px;
-  height: 42px;
-  flex: none;
-  overflow: hidden;
-  border-radius: 999px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
-  border: 1px solid var(--surface-border);
-}
-.farm-brand-logo img {
-  width: 100%;
   height: 100%;
-  transform: scale(1.25);
-  object-fit: cover;
+  width: min(17rem, calc(100% - 3rem));
+  flex-direction: column;
+  border-right: 1px solid var(--surface-border);
+  background: var(--surface-1);
+  transform: translateX(-100%);
+  visibility: hidden;
+  transition: transform 200ms ease, visibility 200ms ease;
 }
-.farm-brand-title {
-  color: var(--theme-text);
-  font-size: 15px;
-  font-weight: 750;
-  letter-spacing: 0;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
+
+.app-sidebar.is-open {
+  transform: translateX(0);
+  visibility: visible;
 }
-.farm-brand-caption {
-  margin-top: 2px;
-  color: var(--muted-text);
-  font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  letter-spacing: 0;
-  /* 场景英文副标题必须单行：QQ RANCH ASSISTANT 比 FARM 长，
-     换行会把品牌区撑高，导致农场/牧场左上角高度不一致。 */
-  white-space: nowrap;
+
+@media (min-width: 1024px) {
+  .app-sidebar {
+    position: static;
+    width: var(--sidebar-w);
+    flex: none;
+    transform: none;
+    visibility: visible;
+  }
 }
-.farm-brand-divider {
-  height: 1px;
+
+.sidebar-brand {
+  display: flex;
+  height: var(--topbar-h);
   flex: none;
-  margin: 0 4px 8px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--theme-primary) 45%, transparent), transparent);
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0 0.875rem;
+  border-bottom: 1px solid var(--surface-border);
 }
-.farm-scene-switch {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  margin: 0 4px 10px;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--surface-2);
-}
-.farm-scene-option {
-  display: inline-flex;
+
+.sidebar-mark {
+  display: flex;
+  height: 2.125rem;
+  width: 2.125rem;
+  flex: none;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 36px;
-  border-radius: 9px;
-  color: var(--muted-text);
-  font-size: 13px;
-  font-weight: 650;
-  transition:
-    background 150ms,
-    color 150ms;
-}
-.farm-scene-option:hover {
-  color: var(--theme-text);
-}
-.farm-scene-option.is-active {
+  overflow: hidden;
+  border-radius: var(--r-md);
   background: var(--theme-gradient);
-  color: #fff;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--theme-primary) 24%, transparent);
+  box-shadow: var(--shadow-1);
 }
-.farm-navigation {
-  flex: 1;
+
+.sidebar-mark img {
+  border-radius: inherit;
+}
+
+.sidebar-brand-title {
+  color: var(--text-1);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.sidebar-brand-sub {
+  margin-top: 1px;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+}
+
+.sidebar-nav {
   min-height: 0;
+  flex: 1;
+  padding: 0.625rem 0.625rem 1rem;
   overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 2px 2px 4px;
 }
-.farm-nav-item {
+
+.sidebar-group + .sidebar-group {
+  margin-top: 1.125rem;
+}
+
+.sidebar-group-label {
+  padding: 0 0.625rem 0.375rem;
+  color: var(--text-3);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.sidebar-link {
   position: relative;
   display: flex;
+  height: 2.5rem;
   align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  margin-bottom: 2px;
-  padding: 6px 8px;
-  border-radius: 12px;
-  color: var(--theme-text);
-  font-size: 14px;
-  font-weight: 500;
-  opacity: 1;
-  transition:
-    background 150ms ease,
-    color 150ms ease;
+  gap: 0.625rem;
+  padding: 0 0.625rem;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: 0.9375rem;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.farm-nav-item:hover {
+
+.sidebar-link:hover {
   background: var(--surface-2);
+  color: var(--text-1);
 }
-.farm-nav-icon {
-  display: inline-grid;
-  /* 尺寸跟随文字字号：容器 1.55em ≈ 文字行高，图标 1em 与文字同高，避免图标比文字显大。 */
-  width: 1.55em;
-  height: 1.55em;
-  flex: none;
-  place-items: center;
-  border-radius: 6px;
-  color: color-mix(in srgb, var(--theme-text) 58%, transparent);
-  font-size: 1em;
-  transition:
-    background 150ms ease,
-    color 150ms ease;
-}
-.farm-nav-item:hover .farm-nav-icon {
-  background: color-mix(in srgb, var(--theme-text) 7%, transparent);
-  color: var(--theme-text);
-}
-.farm-nav-item.is-active {
-  background: color-mix(in srgb, var(--theme-primary) 9%, transparent);
+
+.sidebar-link.is-active {
+  background: color-mix(in srgb, var(--theme-primary) 11%, transparent);
   color: var(--theme-primary);
-  font-weight: 650;
-  opacity: 1;
+  font-weight: 600;
 }
-.farm-nav-item.is-active .farm-nav-icon {
-  background: var(--theme-gradient);
-  color: #fff;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--theme-primary) 28%, transparent);
-}
-.farm-nav-item.is-active::before {
+
+.sidebar-link.is-active::before {
   content: '';
   position: absolute;
   top: 50%;
-  left: -4px;
+  left: 0;
+  height: 1rem;
   width: 3px;
-  height: 56%;
+  border-radius: 0 3px 3px 0;
+  background: var(--theme-primary);
   transform: translateY(-50%);
-  border-radius: 0 4px 4px 0;
-  background: var(--theme-gradient);
 }
-.farm-sidebar-footer {
+
+.sidebar-link-icon {
+  width: 1.125rem;
+  flex: none;
+  font-size: 1.125rem;
+  text-align: center;
+}
+
+.sidebar-link-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-link-dot {
+  height: 0.375rem;
+  width: 0.375rem;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+.sidebar-footer {
   position: relative;
   flex: none;
-  margin-top: 10px;
-  padding: 12px 8px 0;
+  padding: 0.625rem;
   border-top: 1px solid var(--surface-border);
 }
-@media (min-width: 1024px) {
-  .farm-sidebar {
-    position: relative;
-    z-index: 35;
-    flex-shrink: 0;
-    width: 236px;
-    height: 100%;
-    transform: none;
+
+.sidebar-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: 0.8125rem;
+}
+
+.sidebar-status-dot {
+  height: 0.4375rem;
+  width: 0.4375rem;
+  flex: none;
+  border-radius: var(--r-pill);
+}
+
+.sidebar-status-dot.is-success {
+  background: var(--success);
+}
+
+.sidebar-status-dot.is-danger {
+  background: var(--danger);
+}
+
+.sidebar-status-dot.is-idle {
+  background: var(--text-3);
+}
+
+.sidebar-status-dot.is-pulsing {
+  animation: status-pulse 2s ease-in-out infinite;
+}
+
+@keyframes status-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 0%, transparent);
+  }
+}
+
+.sidebar-status-text {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.sidebar-status-uptime {
+  margin-left: auto;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  padding: 0 0.25rem;
+}
+
+.sidebar-version {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.sidebar-update-badge {
+  border-radius: var(--r-pill);
+  padding: 0.0625rem 0.375rem;
+  background: color-mix(in srgb, var(--theme-primary) 14%, transparent);
+  color: var(--theme-primary);
+  font-size: 0.625rem;
+  font-weight: 600;
+}
+
+.sidebar-icon-group {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  margin-left: auto;
+}
+
+.sidebar-icon-button {
+  display: inline-flex;
+  height: 1.875rem;
+  width: 1.875rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  color: var(--text-3);
+  font-size: 1rem;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.sidebar-icon-button:hover,
+.sidebar-icon-button.is-active {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.sidebar-icon-button:disabled {
+  opacity: 0.5;
+}
+
+.theme-popover {
+  position: absolute;
+  right: 0.625rem;
+  bottom: calc(100% - 0.25rem);
+  left: 0.625rem;
+  z-index: 60;
+  padding: 0.625rem;
+}
+
+.theme-popover-title {
+  margin-bottom: 0.5rem;
+  padding: 0 0.25rem;
+  color: var(--text-3);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+.theme-swatch {
+  position: relative;
+  display: flex;
+  height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  color: #fff;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.theme-swatch:hover {
+  transform: translateY(-1px);
+}
+
+.theme-swatch.is-active {
+  box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--theme-primary);
+}
+
+.theme-swatch-name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+.theme-swatch-check {
+  position: absolute;
+  top: 0.1875rem;
+  right: 0.25rem;
+  font-size: 0.75rem;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-3) 30%, transparent);
+  border-radius: var(--r-pill);
+}
+
+.custom-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-3) 50%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-status-dot.is-pulsing {
+    animation: none;
   }
 }
 </style>

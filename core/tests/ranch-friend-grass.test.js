@@ -1,57 +1,173 @@
-/**
- * 好友牧场赠牧草（v3.35.7 同步上游 c3c5e5e）的接线护栏。
- *
- * 这条链路横跨 actions / friends / state / 前端面板四层，任何一层掉链子都不会报错，
- * 只会表现为「点赠送没反应」或「牧草余量永远是 0」，所以用静态断言把关键接线钉住：
- *   - actions.addGrass 带 hostGid 时走 withFriendVisit（而不是进自己农场）
- *   - friends 导出 withFriendVisit
- *   - state 在 hostGid 分支回填 grassAvailable（前端才知道能送多少）
- *   - 面板确实把 hostGid 传下来
- */
-
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
+const assert = require('node:assert/strict');
 
-const read = relative => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
+/**
+ * 好友赠送牧草（上游 PR#179）。
+ *
+ * 这条链路跨了三层：动作要能带 hostGid 进好友牧场（inActionScene → withFriendVisit）、
+ * 下发时要带 host_gid、回包要按好友牧草机确认。任何一层漏了，表现都是「界面点得动但
+ * 牧草送不出去」或者「送出去了但页面以为失败」，所以这里用桩件把整条链路跑一遍，
+ * 而不是只对源码做字符串断言。
+ */
+const HOST_GID = '123456789';
+const FACILITY_ID = 1;
 
-const actions = read('src/services/ranch/actions.ts');
-const friends = read('src/services/ranch/friends.ts');
-const state = read('src/services/ranch/state.ts');
-const panel = read('../web/src/components/ranch/RanchFriendsPanel.vue');
+function loadActions({ feedCount = 90, capacity = 100, stock = '500', reply = null, friendEntry = null } = {}) {
+    const mock = (name, exports) => {
+        const id = require.resolve(`../dist/${name}`);
+        require.cache[id] = { id, filename: id, loaded: true, exports };
+    };
+    const sent = [];
+    const visited = [];
+    const cells = {
+        facilities: [{
+            instance_id: FACILITY_ID,
+            module_type: 8,
+            state: 1,
+            capacity,
+            level: 3,
+            feed_machine: { feed_count: feedCount },
+        }],
+    };
+    const makeError = (code, message) => Object.assign(new Error(message), { code });
+    const item = (raw) => ({ id: Number(raw.id), count: String(raw.count), name: '牧草', image: '' });
+    const entry = friendEntry ?? { basic: { gid: HOST_GID, name: '好友甲' }, homestead_cells: cells };
 
-test('actions：addGrass 带 hostGid 时进入好友农场，而不是自己农场', () => {
-    assert.match(actions, /function inActionScene\(/, '要有 action 场景分流函数');
-    assert.match(actions, /action === 'addGrass' && input\.hostGid !== undefined/, '按 addGrass + hostGid 判定好友赠送');
-    assert.match(actions, /withFriendVisit\(input\.hostGid/, '好友赠送必须走 withFriendVisit');
-    assert.match(actions, /plan\.payload\.host_gid = raw\.recipient\.gid/, '请求体要带上对方 gid');
+    mock('services/ranch/transport', {
+        inScene: async work => work(cells),
+        rpc: async (route, payload) => {
+            sent.push({ route, payload });
+            return reply ?? { detail: { feed_count: feedCount + Number(payload.add_count) }, consumed: [] };
+        },
+    });
+    // 赠送牧草会扣自家背包：before 与回读后的 after 必须给出不同余量，
+    // 真实链路靠这一步确认扣减真的发生了（actions.ts 的「库存扣减与费用不匹配」判据）。
+    const bagBefore = { total: stock, physical_items: [] };
+    const bagAfter = { total: String(Number(stock) - 10), physical_items: [] };
+    mock('services/ranch/state', {
+        loadRaw: async () => ({ cells, bag: bagBefore }),
+        loadBag: async () => bagAfter,
+        snapshot: () => ({ facilities: [] }),
+        balance: (bag) => ({ total: bag?.total ?? '0', locked: '0' }),
+        resourceBalance: async raw => ({ total: raw?.bag?.total ?? '0', locked: '0' }),
+        taskList: () => [],
+        catalog: async () => ({ goods: [] }),
+        market: async () => ({ opened: true, present: true, goods: [] }),
+        canCatalog: async () => ({ goods: [] }),
+        ranchMallCatalog: async () => ({ goods: [] }),
+        canLockRanchItem: () => true,
+        salePrices: () => ({}),
+        shedAwaitingActivation: () => null,
+    });
+    mock('services/ranch/model', {
+        animalMap: new Map(),
+        cubMap: new Map(),
+        canMap: new Map(),
+        facilityMap: new Map(),
+        itemMap: new Map(),
+        taskMap: new Map(),
+        error: makeError,
+        positiveId: (value, label) => {
+            const parsed = Number(value);
+            if (!Number.isFinite(parsed) || parsed <= 0) throw makeError('INVALID_ARGUMENT', `${label}参数无效`);
+            return parsed;
+        },
+        positiveCount: (value) => {
+            const parsed = Math.floor(Number(value));
+            if (!Number.isFinite(parsed) || parsed <= 0) throw makeError('INVALID_ARGUMENT', '数量参数无效');
+            return parsed;
+        },
+        quantity: value => Number(value ?? 0),
+        itemDto: item,
+        sumItems: items => items,
+        signature: items => JSON.stringify(items),
+    });
+    mock('services/ranch/operation-state', {
+        forCurrentAccount: () => ({
+            spend: async (_options, work) => work(),
+            withLock: async work => work(),
+            acknowledge: () => {},
+            reserved: () => 0,
+        }),
+    });
+    mock('services/stats', { recordOperation: () => {} });
+    mock('services/ranch/friends', {
+        withFriendVisit: async (hostGid, work) => {
+            visited.push(String(hostGid));
+            return work(entry, HOST_GID);
+        },
+        prepareSteal: async () => null,
+        prepareInteraction: async () => null,
+        interact: async () => null,
+        steal: async () => null,
+    });
+
+    const id = require.resolve('../dist/services/ranch/actions');
+    delete require.cache[id];
+    return { actions: require(id), sent, visited, cells, bagBefore };
+}
+
+test('好友赠送牧草：进入好友牧场并下发 host_gid', async () => {
+    const { actions, sent, visited, cells, bagBefore } = loadActions();
+    const plan = await actions.planAction('addGrass', { hostGid: HOST_GID, facilityId: FACILITY_ID, count: 10 }, {
+        cells,
+        bag: bagBefore,
+        recipient: { gid: HOST_GID, name: '好友甲' },
+    });
+    assert.equal(plan.payload.host_gid, HOST_GID, '赠送牧草必须带 host_gid，否则会补到自己机器上');
+    assert.equal(plan.payload.instance_id, FACILITY_ID);
+    assert.equal(plan.payload.add_count, 10);
+    assert.equal(plan.label, '向好友甲赠送牧草', '报价弹窗要显示送给谁，不能沿用自家补草文案');
+
+    // 自家补草仍走 inScene，不应触发好友拜访。
+    await actions.planAction('addGrass', { facilityId: FACILITY_ID, count: 5 }, { cells, bag: bagBefore });
+    assert.equal(visited.length, 0, '没有 hostGid 时不能进好友牧场');
+
+    const prepared = await actions.prepareAction('addGrass', { hostGid: HOST_GID, facilityId: FACILITY_ID, count: 3 });
+    assert.deepEqual(visited, [HOST_GID], '报价阶段就要按好友牧场读取，否则容量判据会用自家机器');
+    assert.equal(prepared.count, 3);
+    assert.equal(sent.length, 0, '报价不允许发写请求');
 });
 
-test('actions：赠牧草的目标与回包校验单独处理', () => {
-    assert.match(actions, /ranch:addGrass:\$\{before\.recipient\.gid\}/, '花费目标要按好友维度区分');
-    assert.match(actions, /好友牧草机回包不匹配/, '回包 feed_count 不足要判异常');
-    assert.match(actions, /已向\$\{before\.recipient\.name\}赠送/, '完成提示带对方昵称');
+test('好友赠送牧草：超过对方牧草机剩余容量时拒绝', async () => {
+    const { actions, cells, bagBefore } = loadActions({ feedCount: 98, capacity: 100 });
+    await assert.rejects(
+        () => actions.planAction('addGrass', { hostGid: HOST_GID, facilityId: FACILITY_ID, count: 5 }, {
+            cells,
+            bag: bagBefore,
+            recipient: { gid: HOST_GID, name: '好友甲' },
+        }),
+        (cause) => {
+            assert.equal(cause.code, 'RANCH_GRASS_CAPACITY');
+            return true;
+        },
+    );
 });
 
-test('actions：本地 operateCore 拆分保留（好友动作短路到 friends 服务）', () => {
-    assert.match(actions, /async function operateCore\(/, 'operateCore 是本地拆分，不能被上游 operate 覆盖');
-    assert.match(actions, /async function operate\(/, '对外入口仍是 operate');
+test('好友赠送牧草：回包按好友牧草机确认，不拿自家快照冒充结果', async () => {
+    const { actions, sent } = loadActions({ feedCount: 90, capacity: 100 });
+    const input = { hostGid: HOST_GID, facilityId: FACILITY_ID, count: 10 };
+    const quote = await actions.prepareAction('addGrass', input);
+    const result = await actions.operate('addGrass', { ...input, expected: quote.expected });
+    assert.equal(sent[0].route, 'addGrass');
+    assert.equal(sent[0].payload.host_gid, HOST_GID);
+    assert.equal(result.status, 'confirmed');
+    assert.equal(result.notice, '已向好友甲赠送 10 份牧草');
+    assert.equal(result.snapshot, null, '好友回包不含自家快照，不能把好友数据当自己的下发');
+    assert.equal(result.refreshRequired, true, '缺少可确认的自家快照时必须要求刷新核对');
+    assert.deepEqual(result.costs.map(cost => [cost.id, cost.count]), [[7001, '10']], '消耗要按牧草 7001 记账，界面据此显示成本');
 });
 
-test('friends：导出 withFriendVisit，并保留牧场动作计数', () => {
-    assert.match(friends, /async function withFriendVisit\(/, '要有好友农场访问包装');
-    assert.match(friends, /module\.exports = \{[^}]*withFriendVisit/, 'withFriendVisit 必须导出');
-    assert.match(friends, /recordRanchAction\('steal'\)|recordRanchAction\(plan\.action\)/, '偷取/互动计数不能丢');
-});
-
-test('state：好友视图回填 grassAvailable，且好友列表失败不打成 500', () => {
-    assert.match(state, /state\.friendRanch\.grassAvailable = \(BigInt\(grass\.total\) - BigInt\(grass\.locked\)\)\.toString\(\)/, '牧草余量 = 总数 - 锁定');
-    assert.match(state, /friendsError = String\(/, '好友列表读取失败要降级成可读错误');
-});
-
-test('前端：面板按好友传 hostGid，并按余量与容量夹取数量', () => {
-    assert.match(panel, /request\('addGrass', \{ hostGid: targetDetail\.gid/, '赠送请求要带 hostGid');
-    assert.match(panel, /grassAvailableOf/, '要读后端回填的牧草余量');
-    assert.match(panel, /Math\.min\(Number\(grassAvailableOf/, '赠送数量不能超过可用余量');
+test('好友赠送牧草：回包牧草数不符时按结果未知处理', async () => {
+    // 回包的数量超过机器容量，说明这份回包不是本次赠送的结果。
+    const { actions } = loadActions({ reply: { detail: { feed_count: 150 }, consumed: [] } });
+    const input = { hostGid: HOST_GID, facilityId: FACILITY_ID, count: 10 };
+    const quote = await actions.prepareAction('addGrass', input);
+    await assert.rejects(
+        () => actions.operate('addGrass', { ...input, expected: quote.expected }),
+        (cause) => {
+            assert.equal(cause.code, 'RANCH_RESULT_UNKNOWN');
+            return true;
+        },
+    );
 });

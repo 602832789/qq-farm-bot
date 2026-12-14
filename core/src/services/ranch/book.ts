@@ -7,56 +7,21 @@ export {};
 const { inScene, rpc } = require('./transport');
 const { animalMap, mutationMap, itemDto, quantity, sumItems, signature, error } = require('./model');
 const illustratedSort = new Map(illustratedConfig.map(row => [row.param, row.sort]));
+// 普通产物 id → 巨大产物 id：图鉴里「巨大」页签按巨大产物单独展示条目与图标。
 const giantProducts = new Map<number, number>();
 for (const [animalId, mutation] of mutationMap) {
-    giantProducts.set(animalMap.get(animalId).product_item.id, mutation.giant_product_item);
-}
-// 图鉴条目按产物 ID 排列，这里反查动物配置，给图鉴补成长节奏与巨大体重区间。
-const animalByProduct = new Map<number, any>();
-for (const animal of Array.from((animalMap as any)?.values?.() ?? [])) {
-    const cfg: any = animal;
-    if (cfg && cfg.product_item) animalByProduct.set(Number(cfg.product_item.id), cfg);
+    const animal = animalMap.get(animalId);
+    if (animal?.product_item?.id) giantProducts.set(animal.product_item.id, mutation.giant_product_item);
 }
 
-function growthDto(cfg: any): any {
-    if (!cfg) return null;
-    return {
-        infantSec: Number(cfg.infant_sec) || 0,
-        growSec: Number(cfg.grow_sec) || 0,
-        matureSec: Number(cfg.mature_sec) || 0,
-        productRoundSec: Number(cfg.product_round_sec) || 0,
-        productDropSec: Number(cfg.product_drop_sec) || 0,
-        grassSecPerItem: Number(cfg.grass_sec_per_item) || 0,
-        maxProduceCount: Number(cfg.max_produce_count) || 0,
-        produceExp: Number(cfg.produce_exp) || 0,
-        harvestExp: Number(cfg.harvest_exp) || 0,
-    };
-}
-
-/** 巨大变异的体重档位（weight 形如 "20000,40000;40000,70000;..."，单位 g）。 */
-function giantWeightDto(animalId: number): any {
-    const mutation = mutationMap.get(animalId);
-    if (!mutation) return null;
-    const tiersList = String(mutation.weight || '').split(';').filter(Boolean).map((segment: string) => {
-        const [lo, hi] = segment.split(',').map(value => Number(value) || 0);
-        return { minG: lo, maxG: hi };
-    }).filter((tier: any) => tier.maxG > 0);
-    return {
-        baseWeightG: Number(mutation.base_weight) || 0,
-        giantScalePermille: Number(mutation.giant_scale) || 0,
-        weightTiers: tiersList,
-        giantProductId: Number(mutation.giant_product_item) || 0,
-        giantCubItemId: Number(mutation.giant_cub_item_id) || 0,
-    };
-}
-
+// 普通图鉴接口单独抽出来：自动补领只需要「有没有可领」和奖励列表，不必拉整份动物列表。
 async function readNormalBook(): Promise<any> {
     const normal = await rpc('book', { type: 101 });
     if (normal.type !== 101) throw error('RANCH_RESPONSE_MISMATCH', '牧场图鉴类型不匹配');
     return normal;
 }
 
-function weightLevelDto(level: any) {
+function weightLevelDto(level: any): any {
     return { id: level.id, score: quantity(level.score_condition), claimed: level.claimed,
         canClaim: level.can_claim && !level.claimed, rewards: level.rewards.map(itemDto) };
 }
@@ -67,21 +32,18 @@ async function getBook(): Promise<any> {
     const weight = await rpc('weightBook');
     return {
         normal: { level: normal.current_level, progress: normal.total_progress, nextProgress: normal.next_level_progress,
+            // 可领状态与预览奖励都以等级列表为准，拿不到时退回列表自带的汇总奖励。
             canClaim: claim.count > 0, rewards: claim.count ? claim.rewards : normal.total_rewards.map(itemDto) },
         giant: { score: quantity(weight.total_score), calculationMode: weight.calc_mode,
-            // 本地增强：概览页巨大图鉴等级 = 已领取（claimed）的最高档位 id，与官方界面口径一致。
-            currentLevel: weight.levels.map(weightLevelDto).reduce((acc: number, level: any) => Math.max(acc, level.claimed ? Number(level.id) || 0 : 0), 0),
             levels: weight.levels.map(weightLevelDto) },
         animals: [...normal.list].sort((a: any, b: any) => (illustratedSort.get(a.fruit_id) ?? a.fruit_id) - (illustratedSort.get(b.fruit_id) ?? b.fruit_id)).map((entry: any) => {
             const item = itemDto({ id: entry.fruit_id, count: 1 });
             const giantId = giantProducts.get(item.id);
             const giantItem = giantId ? itemDto({ id: giantId, count: 1 }) : null;
+            // 巨大产物与普通产物共用同一张图时清空 image，前端按「缺图」降级而不是重复展示同一图标。
             if (giantItem && giantItem.image === item.image) giantItem.image = '';
-            const cfg = animalByProduct.get(Number(item.id));
             return {
                 ...item, rarity: entry.rarity, layer: entry.layer, unlocked: entry.unlocked, progress: entry.progress,
-                growth: growthDto(cfg),
-                giantWeight: cfg ? giantWeightDto(Number(cfg.id)) : null,
                 giantItem,
                 giant: entry.giant ? { unlocked: entry.giant.unlocked, tier: entry.giant.tier,
                     tierName: tiers.find(row => row.tier === entry.giant.tier)?.tier_name || '',
@@ -94,6 +56,7 @@ async function getBook(): Promise<any> {
     };
 }
 
+// 一键清除巨大图鉴未读标记：先按普通产物 ID 收集未读项，逐条上报后回读确认。
 async function clearGiantBookNew(): Promise<{ cleared: number[]; notice: string }> {
     return inScene(async () => {
         const { list } = await readNormalBook();
@@ -105,7 +68,7 @@ async function clearGiantBookNew(): Promise<{ cleared: number[]; notice: string 
         try {
             for (const id of unread) await rpc('clearBookNew', { fruit_ids: [id], scope: 2 }, true);
         } catch (cause) {
-            // 中断后只回读。先前已生效的条目仍可确认。
+            // 中断后只回读：先前已生效的条目仍然可以确认。
             writeError = cause as Error;
         }
         const updated = await readNormalBook().catch((cause: Error) => {
@@ -120,7 +83,7 @@ async function clearGiantBookNew(): Promise<{ cleared: number[]; notice: string 
     });
 }
 
-// 可领状态以图鉴列表为准。等级列表缺少可领标记时，先显示列表奖励，实际领取以一键回包为准。
+// 可领状态以图鉴列表为准；等级列表缺少可领标记时先显示列表奖励，实际领取以一键回包为准。
 async function prepareNormalClaim(book?: any): Promise<any> {
     const normal = book || await readNormalBook();
     if (!normal.has_claimable_reward) return { kind: 'normal', ids: [], count: 0, rewards: [] };
@@ -133,6 +96,7 @@ async function prepareNormalClaim(book?: any): Promise<any> {
 }
 
 async function prepareBookClaim(kind: string): Promise<any> {
+    // 只读本次要领的那一种图鉴：普通图鉴不需要 weightBook，巨大图鉴也不需要动物列表。
     if (kind === 'normal') return prepareNormalClaim();
     if (kind !== 'giant') throw error('INVALID_ARGUMENT', '请选择普通或巨大图鉴');
     const weight = await rpc('weightBook');
@@ -148,14 +112,15 @@ async function claimBook(plan: any): Promise<{ rewards: any[]; completed: number
         const completed = ids.length;
         const rewards = reply.total_rewards;
         const knownLevels = plan.ids.length > 0;
-        // 未知可领等级时，预览只显示单级奖励，ClaimAllRewardsV2 仍可能一次发放多级。
+        // 未知可领等级时预览只显示单级奖励，ClaimAllRewardsV2 仍可能一次发放多级。
         if (!completed || new Set(ids).size !== completed || ids.some(id => id <= 0)
             || !rewards.length || rewards.some((item: any) => BigInt(quantity(item.id)) <= 0n || BigInt(quantity(item.count)) <= 0n)
             || (knownLevels && completed !== plan.count)
             || ((knownLevels || completed === 1) && signature(rewards) !== signature(plan.rewards))) {
             throw error('RANCH_RESULT_UNKNOWN', '图鉴领奖数量或奖励不匹配，请刷新核对');
         }
-        // 回包中的奖励 ID 与显示等级不同（1 级实包返回 ID 2）。先按图鉴列表的可领标记确认，仍可领时再按等级核对。
+        // 回包中的奖励 ID 与显示等级并不一致（1 级实包返回 ID 2）。
+        // 所以先按图鉴列表的可领标记确认，列表仍显示可领时再按等级列表核对。
         const unconfirmed = (cause: Error) => {
             throw error('RANCH_RESULT_UNKNOWN', `图鉴奖励已提交，未能读取领取后的状态：${cause.message}`);
         };
@@ -173,6 +138,14 @@ async function claimBook(plan: any): Promise<{ rewards: any[]; completed: number
         const reply = await rpc('claimWeight', { id: level.id }, true);
         if (!reply.claimed_ids.includes(level.id) || signature(reply.rewards) !== signature(level.rewards)) throw error('RANCH_RESULT_UNKNOWN', '巨大图鉴奖励回包未能确认，请刷新核对');
         rewards.push(...reply.rewards);
+    }
+    // 回包只证明这一级已领，重新读一次列表确认所有档位都落库，避免下一轮重复领。
+    const after = await rpc('weightBook').catch((cause: Error) => {
+        throw error('RANCH_RESULT_UNKNOWN', `巨大图鉴奖励已提交，未能回读状态：${cause.message}`);
+    });
+    const claimed = new Set(after.levels.filter((level: any) => level.claimed).map((level: any) => level.id));
+    if (!plan.ids.every((id: number) => claimed.has(id))) {
+        throw error('RANCH_RESULT_UNKNOWN', '巨大图鉴等级尚未确认已领取，请刷新核对');
     }
     return { rewards, completed: plan.count };
 }

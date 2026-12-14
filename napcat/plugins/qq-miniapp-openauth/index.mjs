@@ -3,16 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 function config(ctx) {
-  try {
-    return JSON.parse(fs.readFileSync(ctx.configPath, 'utf8'));
-  } catch (error) {
-    // 文件不存在 = 首次安装、没配 token，按插件既有约定保持本地免鉴权。
-    // 但「文件在、却读不出 / JSON 损坏」不能再静默当成 {}：那会让 /miniapp、
-    // /logout 这些 NoAuth 路由在本该有 token 时全部敞开，授权 Code 可被任意取走。
-    if (error?.code === 'ENOENT') return {};
-    console.error('[qq-miniapp-openauth] 配置文件不可读，插件路由将拒绝服务：', error?.message || error);
-    return { __configError: String(error?.message || error) };
-  }
+  try { return JSON.parse(fs.readFileSync(ctx.configPath, 'utf8')); } catch { return {}; }
 }
 function safe(value, seen = new WeakSet(), depth = 0) {
   if (value == null || ['string', 'number', 'boolean'].includes(typeof value)) return value;
@@ -79,37 +70,20 @@ function authorized(req, res, token) {
 }
 
 export async function plugin_init(ctx) {
-  const loaded = config(ctx);
-  const token = String(loaded.token || '');
-  const configError = String(loaded.__configError || '');
-  // 配置损坏时宁可 503，也不能退回「无 token = 免鉴权」。
-  const guard = (req, res) => {
-    if (configError) {
-      res.status(503).json({ ok: false, error: 'plugin config unreadable' });
-      return false;
-    }
-    return authorized(req, res, token);
-  };
+  const token = String(config(ctx).token || '');
   ctx.router.getNoAuth('/status', async (req, res) => {
-    if (!guard(req, res)) return;
+    if (!authorized(req, res, token)) return;
     const service = misc(ctx);
     res.json({ ok: true, ready: Boolean(service), ...selfProfile(ctx), methods: ['checkSessionForMiniApp', 'loginWithAppId', 'getOpenCodeWithAppId', 'getOpenAuth'].filter(name => typeof service?.[name] === 'function') });
   });
   ctx.router.postNoAuth('/miniapp', async (req, res) => {
-    if (!guard(req, res)) return;
+    if (!authorized(req, res, token)) return;
     const appId = String(req.body?.appId || '');
     if (!/^\d{6,20}$/.test(appId)) return res.status(400).json({ ok: false, error: 'Invalid appId' });
     const service = misc(ctx);
     if (!service) return res.status(503).json({ ok: false, error: 'QQ NodeMiscService is not ready' });
     const attempts = [];
-    // 顺序有讲究：`getOpenAuth` 必须排第一。
-    //   1. 它是 NapCat 4.18.x / QQ 9.9.37 上唯一确认存在的入口
-    //      （NodeIKernelNodeMiscService 的接口声明里只有它，其余三个名字在当前版本上不存在）；
-    //   2. 它的第一个参数传 true 表示「要新的 Code」，而 `checkSessionForMiniApp`
-    //      语义是查已有会话，很可能返回上一轮已经被 worker 消费掉的旧 Code —— 那种
-    //      Code 写进账号后连接会被网关拒绝，要等下一轮才能自愈。
-    // 后三个是更早版本 NapCat 的命名，保留为兜底，但不再优先。
-    for (const operation of ['getOpenAuth', 'checkSessionForMiniApp', 'loginWithAppId', 'getOpenCodeWithAppId']) {
+    for (const operation of ['checkSessionForMiniApp', 'loginWithAppId', 'getOpenCodeWithAppId', 'getOpenAuth']) {
       if (typeof service[operation] !== 'function') continue;
       try {
         const value = operation === 'getOpenAuth' ? await service[operation](true, appId) : await service[operation](appId);
@@ -121,7 +95,7 @@ export async function plugin_init(ctx) {
     res.status(502).json({ ok: false, error: 'QQNT OpenAuth methods returned no authorization code', attempts });
   });
   ctx.router.postNoAuth('/logout', async (req, res) => {
-    if (!guard(req, res)) return;
+    if (!authorized(req, res, token)) return;
     const service = loginService(ctx);
     try {
       for (const method of ['offline', 'logout', 'logOut', 'signOut']) {

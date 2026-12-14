@@ -1,10 +1,10 @@
-import type { ActivityRecord } from './activity-center'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/api'
 import { useToastStore } from './toast'
 
 /** 川蜀纪行（宠物旅行）前端状态：独立 store，不复用活动中心快照，避免污染既有活动。 */
+type ActivityRecord = Record<string, any>
 
 export interface TravelItemDto {
   id: string
@@ -236,7 +236,7 @@ export interface TravelInviteDto {
   level: number
   /** 1=可邀请 3=好友旅行中 4=疲劳中 6=已结伴 */
   state: number
-  /** 我已发出邀请、对方还没处理（与 state 无关：抓包实测待响应时 state 仍是 1） */
+  /** 我已发出邀请、对方还没处理（与 state 无关：待响应时 state 仍是 1） */
   pending: boolean
   beginTime: number
   endTime: number
@@ -317,16 +317,16 @@ export interface TravelActivityDto {
     sent: TravelInviteDto[]
     received: TravelInviteDto[]
     inviteCode: string
-    /** 本次已结伴的同游人数（TravelData.field 11.4），>0 时不能再邀请 */
+    /** 本次行程的同行人数 = TravelData.field 11 实时名单长度 */
     companionCount: number
-    /** 正在同游的好友（ListSentInvites state=6 的行；接受方可能为空，只剩人数） */
+    /** 正在同游的好友（只认 GetTravelInfo 实时下发的 TravelData.field 11） */
     companions: Array<{ uid: string, nickname: string, avatar: string }>
     alreadyCompanion: boolean
     /** 出发后 60 分钟内可邀请 */
     inviteWindowSec: number
     inviteDeadline: number
     inviteOpen: boolean
-    /** 这次有邀请列表没读到（网关限流）：界面沿用上一次的名单，别把空当权威 */
+    /** 本次有邀请列表没读到（网关限流）：界面沿用上一次名单，别把空当权威 */
     degraded?: boolean
   }
 }
@@ -363,7 +363,7 @@ function failMessage(error: unknown): string {
   const detail = String(data.errorDetail || '').trim()
   if (!detail || detail === message)
     return message
-  if (/^(?:活动操作失败|请求失败)/.test(message))
+  if (/^(活动操作失败|请求失败)/.test(message))
     return detail
   return `${message}：${detail}`
 }
@@ -378,16 +378,11 @@ export const useTravelStore = defineStore('travel', () => {
   const toast = useToastStore()
   const pending = ref<Record<string, boolean>>({})
   const loadedAccountId = ref('')
-  /** 当前请求世代：切账号时递增，旧账号迟到的响应不得写入共享状态。 */
-  let sequence = 0
-  /** 分区读取节奏：只串行旅行分区 GET，避免快速切 tab 形成请求突发。 */
-  let sectionQueue: Promise<void> = Promise.resolve()
-  let lastSectionStartedAt = 0
-  const SECTION_REQUEST_GAP_MS = 650
   /** 已领信件记录：服务端领完就从 TravelData.field 9 删掉，只能自己在本地留档 */
   const letterLog = ref<TravelLetterLogDto[]>([])
-  /** 好友持卡缓存按账号 + 卡片隔离，避免切账号显示前一账号的数据。 */
+  /** 好友持卡：按 cardId 缓存在前端，索要面板打开时查一次 */
   const cardHolders = ref<Record<string, TravelCardHolderDto[]>>({})
+  let sequence = 0
 
   const LETTER_LOG_LIMIT = 30
   function letterLogKey(accountId: string) {
@@ -422,35 +417,10 @@ export const useTravelStore = defineStore('travel', () => {
     pending.value = { ...pending.value, [key]: value }
   }
 
-  function resetForAccount(id: string) {
-    sequence++
-    loadedAccountId.value = ''
-    activity.value = null
-    pass.value = null
-    letterLog.value = []
-    cardHolders.value = {}
-    error.value = ''
-    loading.value = false
-    passLoading.value = false
-    pending.value = {}
-    if (id)
-      letterLog.value = readLetterLog(id)
-  }
-
   async function load(accountId: string, force = false) {
     const id = String(accountId || '').trim()
-    if (!id) {
-      if (loadedAccountId.value || activity.value)
-        resetForAccount('')
+    if (!id)
       return false
-    }
-    if (loadedAccountId.value && loadedAccountId.value !== id) {
-      resetForAccount(id)
-    }
-    else if (!loadedAccountId.value && activity.value) {
-      activity.value = null
-      cardHolders.value = {}
-    }
     if (!force && loadedAccountId.value === id && activity.value)
       return true
     const version = ++sequence
@@ -464,9 +434,8 @@ export const useTravelStore = defineStore('travel', () => {
       if (version !== sequence)
         return false
       const next = payload<TravelActivityDto>(response)
-      // 后台把邀请列表读失败时（网关限流，实测刚发完邀请紧接着刷新会整段读不到）
-      // next.invites 是空数组，直接覆盖会让「好友」瞬间清零、要点手工刷新才回来。
-      // 这种情况下同一个账号沿用上一次的名单，其它字段仍用新的。
+      // 网关限流时后端的 invites 是空数组，直接覆盖会让「好友」瞬间清零、要手工刷新才回来。
+      // degraded 且新名单为空时沿用同一账号上一次的名单，其它字段仍用新的。
       const previous = activity.value
       if (next.invites?.degraded && previous && loadedAccountId.value === id) {
         if (!next.invites.sent.length)
@@ -494,15 +463,12 @@ export const useTravelStore = defineStore('travel', () => {
     const id = String(accountId || '').trim()
     if (!id)
       return false
-    const version = sequence
     passLoading.value = true
     try {
       const response = await api.get('/api/activity-center/travel/pass', {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      if (version !== sequence || (loadedAccountId.value && loadedAccountId.value !== id))
-        return false
       pass.value = payload<TravelPassDto>(response)
       return true
     }
@@ -510,8 +476,7 @@ export const useTravelStore = defineStore('travel', () => {
       return false
     }
     finally {
-      if (version === sequence)
-        passLoading.value = false
+      passLoading.value = false
     }
   }
 
@@ -553,9 +518,9 @@ export const useTravelStore = defineStore('travel', () => {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      const result = payload<any>(response)
       const extra = input.foodCount && input.foodCount > 1 ? `（${input.foodCount} 份食物）` : ''
-      // autoSettled：上一次被「当前不能调整行囊」挡住时，后端已自动补领上一趟游历结算并重发
+      const result = payload<any>(response)
+      // autoSettled：撞到 1049003 时后端已自动补领上一趟游历结算并重发成功
       if (result?.autoSettled)
         toast.success(`已自动领取上一趟游历结算，宠物已出发${extra}`)
       else
@@ -565,15 +530,30 @@ export const useTravelStore = defineStore('travel', () => {
   }
 
   /**
+   * 操作完成后只覆盖当前 tab 用到的字段。后端分区接口仍会返回完整 DTO 骨架，
+   * 但没读的分组是空值，前端按字段白名单合并，避免把别的 tab 冲成空。
+   */
+  const SECTION_FIELDS = {
+    trip: [
+      'trip', 'settlePending', 'level', 'exp', 'nextLevelExp', 'levelSkills',
+      'guardDogId', 'dogs', 'foods', 'toys', 'letters', 'wallet', 'invites',
+    ],
+    memory: [
+      'activityId', 'groupId', 'title', 'serverTime', 'beginTime', 'endTime', 'active',
+      'cities', 'diaries', 'collection', 'collections', 'cardChip', 'cardQuota', 'letterTemplates',
+      'cardInbox', 'cardFresh',
+    ],
+  } as const
+
+  /**
    * 邀请动作后只刷邀请列表。全量 load 会并发发 GetTravelInfo / Bag / GetDogInfo /
    * GetDailyQuota 等 6 个只读请求，紧接着的 ListSentInvites 实测会撞网关 1000032；
    * 邀请只改变邀请列表，其余面板字段没必要重读。
    */
   async function loadInvites(accountId: string) {
     const id = String(accountId || '').trim()
-    if (!id || !activity.value || loadedAccountId.value !== id)
+    if (!id || !activity.value)
       return false
-    const version = sequence
     try {
       const response = await api.get('/api/activity-center/travel/invites', {
         headers: { 'x-account-id': id },
@@ -584,7 +564,7 @@ export const useTravelStore = defineStore('travel', () => {
         received: TravelInviteDto[]
         degraded: boolean
       }>(response)
-      if (!next || version !== sequence || loadedAccountId.value !== id || !activity.value)
+      if (!next)
         return false
       const current = activity.value
       current.invites = {
@@ -593,79 +573,24 @@ export const useTravelStore = defineStore('travel', () => {
         received: next.degraded && !next.received.length ? current.invites.received : next.received,
       }
       return true
-    }
-    catch {
+    } catch {
       return false
     }
   }
 
-  /**
-   * 操作完成后只覆盖当前 tab 用到的字段。后端分区接口仍会返回完整 DTO 骨架，
-   * 但没读的分组是空值，前端按字段白名单合并，避免把别的 tab 冲成空。
-   */
-  const SECTION_FIELDS = {
-    trip: [
-      'trip',
-      'settlePending',
-      'level',
-      'exp',
-      'nextLevelExp',
-      'levelSkills',
-      'guardDogId',
-      'dogs',
-      'foods',
-      'toys',
-      'letters',
-      'wallet',
-      'invites',
-    ],
-    memory: [
-      'activityId',
-      'groupId',
-      'title',
-      'serverTime',
-      'beginTime',
-      'endTime',
-      'active',
-      'cities',
-      'diaries',
-      'collection',
-      'collections',
-      'cardChip',
-      'cardQuota',
-      'letterTemplates',
-    ],
-  } as const
-
   async function loadSection(accountId: string, section: keyof typeof SECTION_FIELDS) {
     const id = String(accountId || '').trim()
-    if (!id || !activity.value || loadedAccountId.value !== id)
+    const current = activity.value
+    if (!id || !current || loadedAccountId.value !== id)
       return false
-    const version = sequence
-    let releaseQueue!: () => void
-    const queued = new Promise<void>((resolve) => {
-      releaseQueue = resolve
-    })
-    const previous = sectionQueue
-    sectionQueue = previous.then(() => queued)
-    await previous
     try {
-      if (version !== sequence || loadedAccountId.value !== id || !activity.value)
-        return false
-      const waitMs = Math.max(0, SECTION_REQUEST_GAP_MS - (Date.now() - lastSectionStartedAt))
-      if (waitMs)
-        await new Promise(resolve => window.setTimeout(resolve, waitMs))
-      if (version !== sequence || loadedAccountId.value !== id || !activity.value)
-        return false
-      lastSectionStartedAt = Date.now()
       const response = await api.get(`/api/activity-center/travel/${section}`, {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
       const next = payload<Partial<TravelActivityDto>>(response)
-      if (!next || version !== sequence || loadedAccountId.value !== id || !activity.value)
+      if (!next)
         return false
-      const current = activity.value
       const merged = { ...current }
       for (const key of SECTION_FIELDS[section])
         (merged as any)[key] = (next as any)[key]
@@ -676,12 +601,8 @@ export const useTravelStore = defineStore('travel', () => {
         merged.invites.received = current.invites.received
       activity.value = merged
       return true
-    }
-    catch {
+    } catch {
       return false
-    }
-    finally {
-      releaseQueue()
     }
   }
 
@@ -842,20 +763,18 @@ export const useTravelStore = defineStore('travel', () => {
 
   /** 好友持卡数量（只读查询，不消耗索要次数） */
   function loadCardHolders(accountId: string, cardId: string) {
-    const id = String(accountId || '').trim()
+    const id = String(accountId || '')
     const key = String(cardId || '')
-    if (!id || !key || loadedAccountId.value !== id)
+    if (!key)
       return Promise.resolve([])
-    const version = sequence
-    return mutate(`cardHolders:${key}`, async () => {
+    return mutate('cardHolders', async () => {
       const response = await api.get('/api/activity-center/travel/card/holders', {
         params: { cardId: key },
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
       const rows = payload<TravelCardHolderDto[]>(response) || []
-      if (version === sequence && loadedAccountId.value === id)
-        cardHolders.value = { ...cardHolders.value, [key]: rows }
+      cardHolders.value = { ...cardHolders.value, [key]: rows }
       return rows
     }, async () => {})
   }
@@ -952,7 +871,7 @@ export const useTravelStore = defineStore('travel', () => {
 
   /**
    * 行囊食物购买（TravelService.BuyGoods）。
-   * 成功后只刷行程分区（行囊库存、钱包余额、旅行进度）。
+   * 成功后整页刷新：背包库存、钱包余额、旅行进度都由 GetTravelInfo 重新下发。
    */
   function buyFood(accountId: string, input: { goodsId: string, count: number }) {
     const id = String(accountId || '')

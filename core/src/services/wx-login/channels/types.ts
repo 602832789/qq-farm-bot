@@ -1,19 +1,13 @@
-import type { CookieJar } from './http';
-
 export {};
 
-/**
- * 扫码渠道标识，与账号持久化的 wxLoginProvider 字段一一对应。
- *
- * 扩展新渠道：在 channels/ 下新增一个实现 ScanChannel 的文件，
- * 然后在 registry.ts 的 CHANNELS / CHANNEL_ORDER 各加一行即可，
- * service / 路由 / 前端都不需要改动。
- */
-export type ChannelId = 'gameassist' | 'ldplayer' | 'appstore';
+import type { CookieJar } from './http';
 
-export const CHANNEL_IDS: ChannelId[] = ['gameassist', 'ldplayer', 'appstore'];
+/** 扫码渠道。与账号持久化的 provider 字段一一对应。 */
+export type ChannelId = 'appstore' | 'gameassist' | 'qbbrowser' | 'ldplayer' | 'pcmgr';
 
-/** 渠道兑换出的可持久化凭据。loginBuffer 之后统一交给原生协议层换游戏 Code。 */
+export const CHANNEL_IDS: ChannelId[] = ['appstore', 'gameassist', 'qbbrowser', 'ldplayer', 'pcmgr'];
+
+/** 渠道兑换出的可持久化凭据。loginBuffer 之后统一交给原生协议层取 Code。 */
 export interface ChannelCredential {
     provider: ChannelId;
     openid: string;
@@ -28,7 +22,7 @@ export interface ChannelCredential {
     observedAt: number;
     /** loginBuffer 字段 3 声明的宿主 AppID，用于防止渠道之间串用。 */
     hostAppId: string;
-    /** 渠道专属凭据（scope、业务标识等）。 */
+    /** 渠道专属凭据（管家 accountId/loginkey/guid、浏览器 guid 等）。 */
     providerData?: Record<string, any>;
 }
 
@@ -64,26 +58,20 @@ export class ChannelExchangeError extends Error {
     }
 }
 
-/**
- * 渠道实现契约。
- * - buildOAuth：给出二维码页地址与 state。
- * - exchange：把扫码回调拿到的 code 换成 loginBuffer 与长效凭据。
- * - refresh（可选）：滚动长效凭据并重新签发 loginBuffer；一次性票据渠道不实现。
- */
 export interface ScanChannel {
     id: ChannelId;
     /** 界面展示名。 */
     label: string;
-    /** 扫码页上的简短说明。 */
+    /** 该渠道扫码页/卡片上的简短说明。 */
     description: string;
     /** loginBuffer 的宿主 AppID，用于解析后校验。 */
     hostAppId: string;
     /** 没有刷新能力时，掉线只能重扫；自动连回排程必须跳过。 */
     canRefresh: boolean;
-    /** 可能需要先做渠道激活（如应用宝的 guid 注册），允许异步。 */
-    buildOAuth: () => OAuthSpec | Promise<OAuthSpec>;
-    exchange: (code: string, ctx: ExchangeContext) => Promise<ChannelCredential>;
-    refresh?: (credential: ChannelCredential, ctx: RefreshContext) => Promise<ChannelCredential>;
+    /** 可能需要先做会话激活（如应用宝的 guid 注册），允许异步。 */
+    buildOAuth(): OAuthSpec | Promise<OAuthSpec>;
+    exchange(code: string, ctx: ExchangeContext): Promise<ChannelCredential>;
+    refresh?(credential: ChannelCredential, ctx: RefreshContext): Promise<ChannelCredential>;
 }
 
 /** 从 loginBuffer（base64 protobuf：1=ticket 2=device 3=hostAppId）里读宿主 AppID。 */
@@ -95,7 +83,7 @@ export function loginBufferHostAppId(loginBuffer: string): string {
     } catch {
         return '';
     }
-    // 只解析顶层的 1/2/3 字段：格式固定，手写解析避免依赖字段顺序。
+    // 只解析顶层的 1/2/3 字段：格式固定，手写解析避免依赖顺序。
     let offset = 0;
     while (offset < raw.length) {
         const tagByte = raw[offset++];
@@ -111,7 +99,7 @@ export function loginBufferHostAppId(loginBuffer: string): string {
         let shift = 0n;
         while (offset < raw.length) {
             const byte = raw[offset++];
-            length |= BigInt(byte & 0x7F) << shift;
+            length |= BigInt(byte & 0x7f) << shift;
             if (!(byte & 0x80)) break;
             shift += 7n;
         }

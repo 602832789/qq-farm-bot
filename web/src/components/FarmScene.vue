@@ -1,52 +1,43 @@
-<script setup lang="ts">
-import { useIntervalFn } from '@vueuse/core'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+<script lang="ts">
+// All farm scenes reuse decoded textures. This matters when several friends are expanded.
+</script>
 
-/**
- * 场景视图：等距农场画面。
- * 底图与土地贴图直接取 /game-config 素材，作物、状态气泡叠在对应地块上，
- * 点击地块打开新版土地详情弹窗。坐标沿用旧版 4 列等距布局。
- */
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import LandCard from '@/components/LandCard.vue'
+
 const props = withDefaults(defineProps<{
-  lands?: any[]
+  lands: any[]
+  weather?: any
 }>(), {
-  lands: () => [],
+  weather: undefined,
 })
 
 const emit = defineEmits<{
-  open: [land: any]
+  (e: 'fertilize', land: any): void
 }>()
 
-const CANVAS_W = 1200
-const CANVAS_H = 650
-const LAND_W = 210
-const LAND_H = 125
-const STEP_X = 115
-const STEP_Y = 59
-const MERGED_W = LAND_W + STEP_X * 2
-const MERGED_H = LAND_H + STEP_Y * 2
-
-const imageCache = new Map<string, HTMLImageElement>()
+const farmSceneImageCache = new Map<string, HTMLImageElement>()
 
 const viewport = ref<HTMLElement | null>(null)
-const canvasEl = ref<HTMLCanvasElement | null>(null)
+const canvas = ref<HTMLCanvasElement | null>(null)
 const visible = ref(false)
-const now = ref(Date.now())
-/** 土地数据到达的时间戳，配合后端给的 matureInSec 做本地递减。 */
-const snapshotAt = ref(Date.now())
-let observer: IntersectionObserver | null = null
+const selectedLandId = ref<number | null>(null)
+const width = 1200
+const height = 650
+const landWidth = 210
+const landHeight = 125
+const stepX = 115
+const stepY = 59
+const mergedWidth = landWidth + stepX * 2
+const mergedHeight = landHeight + stepY * 2
+let visibilityObserver: IntersectionObserver | null = null
 
-useIntervalFn(() => {
-  now.value = Date.now()
-}, 1000)
+const displayLands = computed(() =>
+  (Array.isArray(props.lands) ? props.lands : []).filter(land => !land?.occupiedByMaster),
+)
 
-watch(() => props.lands, () => {
-  snapshotAt.value = Date.now()
-}, { immediate: true })
-
-/** 合种副地不单独画，由主地一次性铺满 2×2。 */
-const displayLands = computed(() => (Array.isArray(props.lands) ? props.lands : []).filter(land => !land?.occupiedByMaster))
-
+// Crop countdowns change every second, but they do not change the canvas ground layer.
 const canvasSignature = computed(() => displayLands.value.map(land => [
   land?.id,
   land?.level,
@@ -71,7 +62,7 @@ function position(land: any) {
   const points = ids.map((id: number) => {
     const column = (id - 1) % 4
     const row = Math.floor((id - 1) / 4)
-    return { x: 700 + column * STEP_X - row * STEP_X, y: 86 + (column + row) * STEP_Y }
+    return { x: 700 + column * stepX - row * stepX, y: 86 + (column + row) * stepY }
   })
   return {
     x: points.reduce((sum: number, point: { x: number }) => sum + point.x, 0) / points.length,
@@ -79,45 +70,26 @@ function position(land: any) {
   }
 }
 
-/**
- * 土地等级上限。官方 LandLevel.json 目前到 6 级（蓝晶土地），
- * 写死 5 会让 6 级土地被降级成 5 级贴图 —— 蓝晶看起来和紫晶一模一样。
- */
-const MAX_LAND_LEVEL = 6
+// 土地贴图等级上限需与官方 LandLevel.json 保持一致（6 = 蓝晶土地）。
+const MAX_LAND_TEXTURE_LEVEL = 6
 
-/**
- * 需要 180° 旋转贴图的等级。官方 LandTypes.json 里只有紫晶土地（5 级）
- * 的 rotateTexture 为 true，其余等级（含 6 级蓝晶）都是正向素材。
- */
-const ROTATED_LAND_LEVELS = new Set([5])
-
-/**
- * 按优先级返回候选贴图：主图在前，回退图在后。
- * 6 级素材是后补的，部署包若漏了这一批图，回退到 5 级比留一块空地好。
- */
-function textureUrls(land: any): string[] {
-  const level = Math.min(MAX_LAND_LEVEL, Math.max(1, Number(land?.level) || 1))
-  if (String(land?.status || '') === 'locked' || land?.unlocked === false)
-    return ['/game-config/land_images/land_locked.png']
-  const large = Number(land?.plantSize) > 1
-  // 合种贴图只有普通地面版；6 级是唯一同时提供 valid / dry 两种合种素材的等级。
-  const dry = Boolean(land?.needWater) && (!large || level === MAX_LAND_LEVEL)
-  const prefix = dry ? 'land_dry' : 'land_valid'
-  const suffix = large ? '_2x2' : ''
-  const primary = `/game-config/land_images/${prefix}${level}${suffix}.png`
-  if (level !== MAX_LAND_LEVEL)
-    return [primary]
-  return [primary, `/game-config/land_images/${prefix}${level - 1}${suffix}.png`]
+function textureUrl(land: any) {
+  const level = Math.min(MAX_LAND_TEXTURE_LEVEL, Math.max(1, Number(land?.level) || 1))
+  if (Number(land?.plantSize) > 1)
+    return `/game-config/land_images/land_valid${level}_2x2.png`
+  if (land?.status === 'locked')
+    return '/game-config/land_images/land_locked.png'
+  return `/game-config/land_images/${land?.needWater ? `land_dry${level}` : `land_valid${level}`}.png`
 }
 
 function loadImage(src: string) {
-  const cached = imageCache.get(src)
+  const cached = farmSceneImageCache.get(src)
   if (cached)
     return Promise.resolve(cached)
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image()
     image.onload = () => {
-      imageCache.set(src, image)
+      farmSceneImageCache.set(src, image)
       resolve(image)
     }
     image.onerror = reject
@@ -125,49 +97,38 @@ function loadImage(src: string) {
   })
 }
 
-/** 依次尝试候选地址，全失败返回 null（该地块跳过不画，不留空洞噪点）。 */
-async function loadFirstImage(sources: string[]) {
-  for (const src of sources) {
-    const image = await loadImage(src).catch(() => null)
-    if (image)
-      return image
-  }
-  return null
-}
-
 async function draw() {
   if (!visible.value)
     return
   await nextTick()
-  const context = canvasEl.value?.getContext('2d')
+  const context = canvas.value?.getContext('2d')
   if (!context)
     return
-  context.clearRect(0, 0, CANVAS_W, CANVAS_H)
+  context.clearRect(0, 0, width, height)
   const field = await loadImage('/game-config/scene_images/farm-field-base.png').catch(() => null)
   if (field) {
     const scale = 1.16
-    context.drawImage(field, (CANVAS_W - CANVAS_W * scale) / 2 + 10, (CANVAS_H - CANVAS_H * scale) / 2 + 8, CANVAS_W * scale, CANVAS_H * scale)
+    context.drawImage(field, (width - width * scale) / 2 + 10, (height - height * scale) / 2 + 8, width * scale, height * scale)
   }
   const lands = [...displayLands.value].sort((a, b) => position(a).y - position(b).y)
-  const textures = await Promise.all(lands.map(land => loadFirstImage(textureUrls(land))))
+  const textures = await Promise.all(lands.map(land => loadImage(textureUrl(land)).catch(() => null)))
   lands.forEach((land, index) => {
-    const texture = textures[index]
-    if (!texture)
+    if (selectedLandId.value === Number(land?.id) || !textures[index])
       return
     const { x, y } = position(land)
     const large = Number(land?.plantSize) > 1
-    const drawWidth = large ? MERGED_W : LAND_W
-    const drawHeight = large ? MERGED_H : LAND_H
-    // 旋转只作用于单块地：合种素材本身就是正向铺满 2×2 的。
-    if (ROTATED_LAND_LEVELS.has(Number(land?.level)) && !large) {
+    const drawWidth = large ? mergedWidth : landWidth
+    const drawHeight = large ? mergedHeight : landHeight
+    // 5 级起的贴图相对 1-4 级是镜像朝向，蓝晶土地沿用 5 级的朝向。
+    if (Number(land?.level) >= 5 && !large) {
       context.save()
       context.translate(x, y)
       context.rotate(Math.PI)
-      context.drawImage(texture, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
+      context.drawImage(textures[index]!, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
       context.restore()
     }
     else {
-      context.drawImage(texture, x - drawWidth / 2, y - drawHeight / 2, drawWidth, drawHeight)
+      context.drawImage(textures[index]!, x - drawWidth / 2, y - drawHeight / 2, drawWidth, drawHeight)
     }
   })
 }
@@ -175,196 +136,103 @@ async function draw() {
 function landStyle(land: any) {
   const { x, y } = position(land)
   const large = Number(land?.plantSize) > 1
-  const drawWidth = large ? MERGED_W : LAND_W
-  const drawHeight = large ? MERGED_H : LAND_H
+  const drawWidth = large ? mergedWidth : landWidth
+  const drawHeight = large ? mergedHeight : landHeight
   return {
-    left: `${(x - drawWidth / 2) / CANVAS_W * 100}%`,
-    top: `${(y - drawHeight / 2) / CANVAS_H * 100}%`,
-    width: `${drawWidth / CANVAS_W * 100}%`,
-    height: `${drawHeight / CANVAS_H * 100}%`,
+    left: `${x / width * 100}%`,
+    top: `${(y - drawHeight / 2) / height * 100}%`,
+    width: `${drawWidth / width * 100}%`,
+    height: `${drawHeight / height * 100}%`,
     zIndex: Math.round(y) + (large ? 2 : 1),
   }
 }
 
-const isLocked = (land: any) => String(land?.status || '') === 'locked' || land?.unlocked === false
-const isEmpty = (land: any) => !isLocked(land) && (String(land?.status || '') === 'empty' || !String(land?.plantName || '').trim())
-
-function formatTime(sec: number) {
-  const value = Math.max(0, Math.floor(Number(sec) || 0))
-  const h = Math.floor(value / 3600)
-  const m = Math.floor((value % 3600) / 60)
-  const s = value % 60
-  return `${h > 0 ? `${h}:` : ''}${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+function selectLand(land: any) {
+  const id = Number(land?.id) || null
+  selectedLandId.value = selectedLandId.value === id ? null : id
 }
 
-/** 后端给的是某一刻的剩余秒数，本地按秒扣减，父组件刷新后自动校正。 */
-function remainSec(land: any) {
-  const base = Number(land?.matureInSec) || 0
-  if (base <= 0)
-    return 0
-  const elapsed = Math.floor((now.value - snapshotAt.value) / 1000)
-  return Math.max(0, base - elapsed)
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (selectedLandId.value === null)
+    return
+  const target = event.target
+  if (target instanceof Element && target.closest('.land-card, .land-bubble'))
+    return
+  selectedLandId.value = null
 }
 
-type BubbleTone = 'muted' | 'ripe' | 'steal' | 'dead' | 'growing'
-interface LandBubble {
-  text: string
-  tone: BubbleTone
-  /** 文本是否为成熟倒计时；窄屏下只有这种气泡值得保留。 */
-  countdown: boolean
-}
-
-/** 气泡：优先展示可操作状态，其次倒计时，最后是作物阶段。 */
-function bubble(land: any): LandBubble {
-  if (isLocked(land))
-    return { text: '未解锁', tone: 'muted', countdown: false }
-  if (isEmpty(land))
-    return { text: '空地', tone: 'muted', countdown: false }
-  const status = String(land?.status || '')
-  if (status === 'harvestable')
-    return { text: '可收获', tone: 'ripe', countdown: false }
-  if (status === 'stealable')
-    return { text: '可偷', tone: 'steal', countdown: false }
-  if (status === 'dead')
-    return { text: '已枯萎', tone: 'dead', countdown: false }
-  const remain = remainSec(land)
-  if (remain > 0)
-    return { text: formatTime(remain), tone: 'growing', countdown: true }
-  return { text: String(land?.phaseName || '生长中'), tone: 'growing', countdown: false }
-}
-
-const failedMutantIcons = ref(new Set<string>())
-
-function markMutantFailed(key: string) {
-  failedMutantIcons.value = new Set(failedMutantIcons.value).add(key)
-}
-
-/** 气泡里倒计时前只保留变异效果小图标；缺水/草/虫等提示不再占倒计时前位置。 */
-function mutantsOf(land: any) {
-  if (isLocked(land) || isEmpty(land) || land?.occupiedByMaster)
-    return []
-  const effects = Array.isArray(land?.mutantEffects) && land.mutantEffects.length
-    ? land.mutantEffects
-    : (Array.isArray(land?.mutantConfigIds) ? land.mutantConfigIds.map((id: any) => ({ id, name: `变异 #${id}` })) : [])
-  const list: Array<{ key: string, image: string, icon: string, label: string }> = []
-  for (const effect of effects) {
-    const id = Number(effect?.id) || 0
-    const name = String(effect?.name || effect?.effect_name || '').trim()
-    if (!name)
-      continue
-    const collections = id === 18 && Array.isArray(effect.collections) ? effect.collections : []
-    for (const collection of collections) {
-      const key = `m${id}:${collection.seriesId}:${collection.itemId}`
-      list.push({
-        key,
-        image: failedMutantIcons.value.has(key) ? '' : safeImage(String(collection.image || '')),
-        icon: 'i-carbon-trophy',
-        label: `藏品变异 · ${collection.name}`,
-      })
-    }
-    if (collections.length)
-      continue
-    const key = `m${id}${name}`
-    list.push({
-      key,
-      image: id > 0 && id !== 18 && !failedMutantIcons.value.has(key) ? `/game-config/seed_images_named/mutant/${id}.png` : '',
-      icon: id === 18 ? 'i-carbon-trophy' : 'i-carbon-star',
-      label: `变异 · ${name}`,
-    })
-  }
-  return list
-}
-
-function safeImage(url: string) {
-  return url && url.startsWith('http://') ? url.replace('http://', 'https://') : url
-}
-
-function cropStyle(land: any) {
-  const large = Number(land?.plantSize) > 1
-  // 作物只占地块中间一小块，避免等距排列时挡住相邻地块。
-  return large
-    ? { width: '26%', height: '46%', bottom: '30%' }
-    : { width: '32%', height: '56%', bottom: '24%' }
+function handleDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape')
+    selectedLandId.value = null
 }
 
 watch(canvasSignature, draw, { flush: 'post' })
+watch(selectedLandId, draw)
 watch(visible, (isVisible) => {
   if (isVisible)
     draw()
 })
-
 onMounted(() => {
-  canvasEl.value!.width = CANVAS_W
-  canvasEl.value!.height = CANVAS_H
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
+  document.addEventListener('keydown', handleDocumentKeydown)
   if (!viewport.value)
     return
-  observer = new IntersectionObserver(([entry]) => {
+  visibilityObserver = new IntersectionObserver(([entry]) => {
     visible.value = Boolean(entry?.isIntersecting)
   }, { rootMargin: '160px 0px' })
-  observer.observe(viewport.value)
+  visibilityObserver.observe(viewport.value)
 })
-
 onUnmounted(() => {
-  observer?.disconnect()
-  observer = null
+  visibilityObserver?.disconnect()
+  document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  document.removeEventListener('keydown', handleDocumentKeydown)
 })
 </script>
 
 <template>
-  <div ref="viewport" class="farm-scene">
-    <div class="farm-scene__stage">
-      <canvas ref="canvasEl" class="farm-scene__canvas" :width="CANVAS_W" :height="CANVAS_H" aria-hidden="true" />
-      <button
+  <div ref="viewport" class="farm-scene-viewport" :class="{ 'farm-scene-selected': selectedLandId !== null }">
+    <div class="farm-scene-stage">
+      <canvas ref="canvas" class="farm-scene-canvas" :width="visible ? width : 1" :height="visible ? height : 1" aria-hidden="true" />
+      <div v-if="weather?.rainstorm" class="farm-rainstorm-effect" aria-hidden="true">
+        <img class="farm-rain-fog" src="/game-config/effect_images/rain-poem/rain-fog.png" alt="">
+        <div class="farm-rain-streaks farm-rain-streaks-a" />
+        <div class="farm-rain-streaks farm-rain-streaks-b" />
+        <div class="farm-thunder-flash" />
+      </div>
+      <LandCard
         v-for="land in displayLands"
         :key="land.id"
-        type="button"
-        :data-land-id="land.id"
-        class="scene-plot"
-        :class="[`scene-plot--${bubble(land).tone}`, { 'is-large': Number(land.plantSize) > 1 }]"
+        :land="land"
+        isometric
         :style="landStyle(land)"
-        :aria-label="`第 ${land.id} 块地，${isEmpty(land) ? '空地' : isLocked(land) ? '未解锁' : land.plantName}，${bubble(land).text}`"
-        :title="`#${land.id} ${isEmpty(land) ? '空地' : isLocked(land) ? '未解锁' : land.plantName}`"
-        @click="emit('open', land)"
-      >
-        <img v-if="!isLocked(land) && !isEmpty(land) && land.seedImage" class="scene-plot__crop" :src="safeImage(land.seedImage)" :style="cropStyle(land)" alt="" loading="lazy" referrerpolicy="no-referrer">
-        <span class="scene-plot__stack">
-          <span v-if="mutantsOf(land).length" class="scene-plot__badges">
-            <span v-for="item in mutantsOf(land)" :key="item.key" class="scene-plot__mutant" :title="item.label"><img v-if="item.image" :src="item.image" alt="" @error="markMutantFailed(item.key)"><span v-else :class="item.icon" /></span>
-          </span>
-          <span class="scene-plot__bubble" :class="[`is-${bubble(land).tone}`, { 'is-countdown': bubble(land).countdown }]">
-            {{ bubble(land).text }}
-          </span>
-        </span>
-      </button>
+        :selected="selectedLandId === Number(land.id)"
+        :selection-active="selectedLandId !== null"
+        :show-actions="false"
+        @select="selectLand"
+        @fertilize="emit('fertilize', land)"
+      />
     </div>
   </div>
-  <p class="farm-scene__hint">
-    场景视图按 4 列等距排布，点击任意地块查看详情；合种作物会占满 2×2 区域。
-  </p>
 </template>
 
 <style scoped>
-.farm-scene {
+.farm-scene-viewport {
   container-type: inline-size;
   overflow: hidden;
-  /* 旧版场景的最大宽度就是画布原始尺寸：超过 1200 就只是放大贴图，
-     地块与气泡一起被拉大，在宽屏上会顶满整块内容区。 */
   width: 100%;
   max-width: 1200px;
   margin-inline: auto;
-  border-radius: 16px;
+  border-radius: 1rem;
   background: #a8d85d;
   box-shadow: inset 0 0 0 1px rgb(53 101 37 / 18%);
 }
-
-.farm-scene__stage {
+.farm-scene-stage {
   position: relative;
   isolation: isolate;
   width: 100%;
   aspect-ratio: 1200 / 650;
 }
-
-.farm-scene__canvas {
+.farm-scene-canvas {
   position: absolute;
   z-index: 0;
   inset: 0;
@@ -373,187 +241,188 @@ onUnmounted(() => {
   height: 100%;
   pointer-events: none;
 }
-
-.scene-plot {
+.farm-scene-selected :deep(.land-card:not(.land-card-selected) .land-bubble) {
+  display: none !important;
+}
+.farm-rainstorm-effect {
   position: absolute;
-  display: block;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  transition:
-    filter 0.15s ease,
-    transform 0.15s ease;
-}
-
-.scene-plot:hover {
-  filter: brightness(1.05);
-}
-
-.scene-plot:focus-visible {
-  outline: 2px solid rgb(255 255 255 / 85%);
-  outline-offset: 2px;
-  border-radius: 12px;
-}
-
-.scene-plot__crop {
-  position: absolute;
-  left: 50%;
-  object-fit: contain;
-  transform: translateX(-50%);
-  filter: drop-shadow(0 3px 3px rgb(48 39 22 / 28%));
+  z-index: 1000;
+  inset: 0;
+  overflow: hidden;
   pointer-events: none;
+  background: rgb(15 32 55 / 18%);
 }
-
-.scene-plot--dead .scene-plot__crop {
-  filter: grayscale(0.85) drop-shadow(0 3px 3px rgb(48 39 22 / 25%));
-}
-
-/* 气泡与变异图标同处一层定位容器：图标独立于气泡显隐，
-   窄屏收起气泡时仍能看到变异标记。 */
-.scene-plot__stack {
+.farm-rain-fog,
+.farm-rain-streaks,
+.farm-thunder-flash {
   position: absolute;
-  left: 50%;
-  top: 4%;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.scene-plot__badges {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 1px;
-}
-
-.scene-plot__bubble {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  color: #3f4a39;
-  background: rgb(255 255 255 / 92%);
-  box-shadow: 0 1px 3px rgb(45 66 52 / 18%);
-  font-size: clamp(9px, 1.05cqw, 13px);
-  font-weight: 650;
-  line-height: 1.45;
-  white-space: nowrap;
-}
-
-.scene-plot__bubble.is-ripe {
-  color: #fff;
-  background: rgb(74 143 63 / 95%);
-}
-
-.scene-plot__bubble.is-steal {
-  color: #fff;
-  background: rgb(140 92 196 / 95%);
-}
-
-.scene-plot__bubble.is-dead {
-  color: #fff;
-  background: rgb(122 122 122 / 92%);
-}
-
-.scene-plot__bubble.is-muted {
-  color: #6a7263;
-  background: rgb(255 255 255 / 80%);
-}
-
-.scene-plot__need {
-  display: inline-grid;
-  flex: none;
-  width: clamp(9px, 1cqw, 12px);
-  height: clamp(9px, 1cqw, 12px);
-  place-items: center;
-  border-radius: 999px;
-  color: #fff;
-  font-size: clamp(7px, 0.75cqw, 10px);
-  line-height: 0;
-}
-
-.scene-plot__need.is-water {
-  background: #4b9fd5;
-}
-
-.scene-plot__need.is-weed {
-  background: #5a9f4e;
-}
-
-.scene-plot__need.is-bug {
-  background: #d9605c;
-}
-
-.scene-plot__mutant {
-  display: inline-grid;
-  flex: none;
-  width: clamp(10px, 1.1cqw, 14px);
-  height: clamp(10px, 1.1cqw, 14px);
-  place-items: center;
-  color: #c08a12;
-  font-size: clamp(8px, 0.85cqw, 11px);
-  line-height: 0;
-}
-
-.scene-plot__mutant img,
-.scene-plot__mutant > span {
-  display: block;
+  inset: 0;
   width: 100%;
   height: 100%;
+}
+.farm-rain-fog {
+  object-fit: cover;
+  opacity: 0.18;
+  mix-blend-mode: screen;
+  animation: farm-rain-fog-drift 8s ease-in-out infinite alternate;
+}
+.farm-rain-streaks {
+  inset: -24%;
+  width: 148%;
+  height: 148%;
+  background: url('/game-config/effect_images/rain-poem/rain-streaks.png') repeat;
+  background-size: 36% auto;
+  opacity: 0.52;
+  filter: drop-shadow(1px 2px 1px rgb(155 211 255 / 42%));
+  transform: rotate(4deg);
+  animation: farm-rain-fall 0.78s linear infinite;
+}
+.farm-rain-streaks-b {
+  background-size: 25% auto;
+  opacity: 0.28;
+  transform: rotate(7deg) scaleX(-1);
+  animation-delay: -0.4s;
+  animation-duration: 1.08s;
+}
+.farm-thunder-flash {
+  background: rgb(208 235 255 / 72%);
+  opacity: 0;
+  animation: farm-thunder-flash 7.5s steps(1, end) infinite;
+}
+.farm-scene-stage :deep(.land-card) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.farm-scene-stage :deep(.land-card-image) {
+  position: absolute;
+  left: 50%;
+  top: 35%;
+  width: 42%;
+  height: 68%;
+  margin: 0;
+  transform: translate(-50%, -50%);
+}
+.farm-scene-stage :deep(.land-card-image-seed-single) {
+  top: 50%;
+}
+.farm-scene-stage :deep(.land-card-image-seed img) {
+  width: 23%;
+  max-width: none;
+}
+.farm-scene-stage :deep(.land-isometric-size-2 .land-card-image) {
+  left: 50%;
+  top: auto;
+  bottom: 42%;
+  width: 56%;
+  height: 54%;
+  align-items: flex-end;
+  transform: translateX(-50%);
+}
+.farm-scene-stage :deep(.land-isometric-size-2 .land-card-image-seed) {
+  top: 50%;
+  bottom: auto;
+  align-items: center;
+  transform: translate(-50%, -50%);
+}
+.farm-scene-stage :deep(.land-isometric-size-2 .land-card-image-seed img) {
+  width: 13%;
+}
+.farm-scene-stage :deep(.land-isometric-size-2 .land-card-image-paradise .land-crop-image) {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  transform: scale(1.35);
+  transform-origin: 50% 82%;
   object-fit: contain;
 }
-
-.farm-scene__hint {
-  max-width: 1200px;
-  margin: 8px auto 0;
-  color: var(--ui-muted);
-  font-size: 12px;
-  text-align: center;
+.farm-scene-stage :deep(.land-card-name),
+.farm-scene-stage :deep(.land-card-meta),
+.farm-scene-stage :deep(.land-card-season),
+.farm-scene-stage :deep(.land-card-flags),
+.farm-scene-stage :deep(.land-mutant-effects),
+.farm-scene-stage :deep(.land-ground-single),
+.farm-scene-stage :deep(.land-ground-merged) {
+  display: none;
 }
-
-/* 窄屏：地块小、气泡容易叠在一起，收起「纯阶段名」与空地标签，
-   但成熟倒计时必须保留（否则看不到还要等多久），只缩小字号。 */
-@container (max-width: 560px) {
-  .scene-plot__bubble {
-    padding: 0 5px;
-    font-size: 9px;
+.farm-scene-stage :deep(.land-card-selected .land-ground-single),
+.farm-scene-stage :deep(.land-card-selected .land-ground-merged) {
+  display: block;
+  left: 50%;
+  top: 50%;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: fill;
+  opacity: 1;
+  transform: translate(-50%, -50%);
+  filter: saturate(1.08) brightness(1.06) drop-shadow(0 10px 7px rgb(62 46 27 / 35%));
+}
+.farm-scene-stage :deep(.land-card-selected .land-ground-single.land-ground-rotated),
+.farm-scene-stage :deep(.land-card-selected .land-ground-merged.land-ground-rotated) {
+  transform: translate(-50%, -50%) rotate(180deg);
+}
+.farm-scene-stage :deep(.land-card-selected .land-ground-layer) {
+  inset: 0;
+}
+.farm-scene-stage :deep(.land-isometric-size-2 .land-ground-merged) {
+  width: 100%;
+  max-height: none;
+}
+.farm-scene-stage :deep(.land-isometric-size-2 .land-ground-layer) {
+  inset: 0;
+}
+@media (max-width: 639px) {
+  .farm-scene-stage :deep(.land-card) {
+    padding: 1px;
   }
-
-  .scene-plot__bubble.is-countdown {
-    padding: 0 4px;
+  .farm-scene-stage :deep(.land-card-id) {
     font-size: 8px;
   }
-
-  .scene-plot__bubble.is-growing:not(.is-countdown),
-  .scene-plot__bubble.is-muted {
-    display: none;
+}
+@keyframes farm-rain-fall {
+  from {
+    background-position: 0 -45%;
   }
-
-  .scene-plot__need {
-    width: 8px;
-    height: 8px;
-    font-size: 6px;
-  }
-
-  .scene-plot__mutant {
-    width: 9px;
-    height: 9px;
-    font-size: 7px;
+  to {
+    background-position: -5% 0;
   }
 }
-
-.dark .farm-scene {
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
+@keyframes farm-rain-fog-drift {
+  from {
+    transform: translateX(-4%) scale(1.08);
+  }
+  to {
+    transform: translateX(4%) scale(1.12);
+  }
 }
-
+@keyframes farm-thunder-flash {
+  0%,
+  3%,
+  5%,
+  48%,
+  51%,
+  100% {
+    opacity: 0;
+  }
+  2%,
+  4% {
+    opacity: 0.75;
+  }
+  49% {
+    opacity: 0.42;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .scene-plot {
-    transition: none;
+  .farm-rain-fog,
+  .farm-rain-streaks,
+  .farm-thunder-flash {
+    animation: none;
+  }
+  .farm-rain-streaks-b,
+  .farm-thunder-flash {
+    display: none;
   }
 }
 </style>

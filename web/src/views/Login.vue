@@ -1,519 +1,236 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import api, { getApiErrorMessage } from '@/api'
+import { useStorage } from '@vueuse/core'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
-import BrandMark from '@/components/ui/BrandMark.vue'
-import { useUserStore } from '@/stores/user'
+import { useAppStore } from '@/stores/app'
 
-declare const __APP_VERSION_LABEL__: string
+const route = useRoute()
+const router = useRouter()
+const appStore = useAppStore()
+const tokenRef = useStorage('admin_token', '')
 
-const userStore = useUserStore()
-// 构建期常量只作首屏兜底：提交钩子 bump 版本号时不会重建前端，
-// 只认常量的话登录页会一直挂着旧版本。挂载后向服务端要真值。
-const appVersionLabel = ref(__APP_VERSION_LABEL__)
-const gameVersion = ref('')
-const wxGameVersion = ref('')
-const username = ref('')
+const username = ref('admin')
 const password = ref('')
-const error = ref('')
-const success = ref('')
-const loading = ref(false)
-const lockoutRemaining = ref(0)
-const rateLimitRemaining = ref(0)
+const submitting = ref(false)
+const errorMessage = ref('')
+// 后端在 423/429 时返回 remainingMs；用它把解锁倒计时显示出来，倒计时结束前禁止再次提交。
+const blockedUntil = ref(0)
+const now = ref(Date.now())
+// 倒计时在组件建立时就开始跑，卸载时清掉，避免锁定状态下的剩余时间显示停在旧值。
+const countdown = setInterval(() => now.value = Date.now(), 1000)
 
-const usernameValid = computed(() => {
-  const name = username.value
-  if (!name)
-    return { valid: false, message: '' }
-  if (name.length < 3)
-    return { valid: false, message: '用户名至少3位' }
-  if (name.length > 32)
-    return { valid: false, message: '用户名最多32位' }
-  if (!/^\w+$/.test(name))
-    return { valid: false, message: '只能包含字母、数字、下划线' }
-  return { valid: true, message: '' }
+const brandTitle = computed(() => appStore.loginPageConfig.title || 'QQ农场智能助手')
+const blockedRemaining = computed(() => Math.max(0, blockedUntil.value - now.value))
+const blockedText = computed(() => {
+  const seconds = Math.ceil(blockedRemaining.value / 1000)
+  if (seconds <= 0)
+    return ''
+  if (seconds >= 60)
+    return `${Math.ceil(seconds / 60)} 分钟`
+  return `${seconds} 秒`
 })
+const canSubmit = computed(() => !submitting.value && blockedRemaining.value <= 0 && !!password.value)
 
-function validateForm(): boolean {
-  if (!username.value) {
-    error.value = '请输入用户名'
-    return false
-  }
-  if (!usernameValid.value.valid) {
-    error.value = usernameValid.value.message
-    return false
-  }
-  if (!password.value) {
-    error.value = '请输入密码'
-    return false
-  }
-  return true
+const showPasswordForm = ref(false)
+const newPassword = ref('')
+const confirmPassword = ref('')
+const changingPassword = ref(false)
+const changeMessage = ref('')
+const passwordMismatch = computed(() => !!confirmPassword.value && newPassword.value !== confirmPassword.value)
+const canChangePassword = computed(() => !!newPassword.value && newPassword.value === confirmPassword.value && !changingPassword.value)
+
+function failureMessage(error: any) {
+  const payload = error?.response?.data
+  const remainingMs = Number(payload?.remainingMs) || 0
+  if (payload?.errorType === 'locked')
+    return `连续登录失败次数过多，账号已锁定，请在 ${Math.max(1, Math.ceil(remainingMs / 60000))} 分钟后重试`
+  if (payload?.errorType === 'rate_limit')
+    return `登录尝试过于频繁，请在 ${Math.max(1, Math.ceil(remainingMs / 1000))} 秒后重试`
+  return String(payload?.error || error?.message || '登录失败，请稍后重试')
 }
 
-async function handleSubmit() {
-  if (!validateForm())
+async function submit() {
+  if (!canSubmit.value)
     return
-
-  loading.value = true
-  error.value = ''
-  success.value = ''
-
+  submitting.value = true
+  errorMessage.value = ''
   try {
-    const result = await userStore.login(username.value, password.value)
-    if (result.ok) {
-      if (result.data?.mustChangePassword)
-        success.value = '登录成功，请修改默认密码'
-      setTimeout(() => {
-        window.location.href = '/'
-      }, 500)
-    }
-    else if (result.errorType === 'rate_limit') {
-      error.value = result.error || '请求过于频繁，请稍后重试'
-      if (result.remainingMs)
-        rateLimitRemaining.value = Math.ceil(result.remainingMs / 1000)
-    }
-    else if (result.errorType === 'locked') {
-      error.value = result.error || '账户已被锁定'
-      if (result.remainingMs)
-        lockoutRemaining.value = Math.ceil(result.remainingMs / 1000 / 60)
-    }
-    else {
-      error.value = result.error || '登录失败'
-    }
+    const { data } = await api.post('/api/login', { username: username.value.trim(), password: password.value }, { skipErrorToast: true } as any)
+    if (!data?.ok || !data?.data?.token)
+      throw Object.assign(new Error(String(data?.error || '登录失败')), { response: { data } })
+    tokenRef.value = data.data.token
+    showPasswordForm.value = data.data.mustChangePassword === true
+    if (!showPasswordForm.value)
+      await goHome()
   }
-  catch (e: any) {
-    const data = e.response?.data
-    if (data?.errorType === 'rate_limit') {
-      error.value = getApiErrorMessage(data, '请求过于频繁')
-      if (data.remainingMs)
-        rateLimitRemaining.value = Math.ceil(data.remainingMs / 1000)
-    }
-    else if (data?.errorType === 'locked') {
-      error.value = getApiErrorMessage(data, '账户已被锁定')
-      if (data.remainingMs)
-        lockoutRemaining.value = Math.ceil(data.remainingMs / 1000 / 60)
-    }
-    else {
-      error.value = getApiErrorMessage(e, '操作异常')
-    }
+  catch (error: any) {
+    const payload = error?.response?.data
+    const remainingMs = Number(payload?.remainingMs) || 0
+    if (payload?.errorType === 'locked' || payload?.errorType === 'rate_limit')
+      blockedUntil.value = Date.now() + remainingMs
+    errorMessage.value = failureMessage(error)
   }
   finally {
-    loading.value = false
+    submitting.value = false
   }
 }
 
-async function fetchGameVersion() {
+async function changePassword() {
+  if (!canChangePassword.value)
+    return
+  changingPassword.value = true
+  changeMessage.value = ''
   try {
-    const res = await api.get('/api/game-version')
-    if (res.data.ok) {
-      gameVersion.value = res.data.clientVersion
-      wxGameVersion.value = res.data.wxClientVersion || ''
-    }
+    const { data } = await api.post('/api/user/change-password', { oldPassword: password.value, newPassword: newPassword.value }, { skipErrorToast: true } as any)
+    if (!data?.ok)
+      throw new Error(String(data?.error || '密码修改失败'))
+    // 后端修改成功后会吊销全部 token，必须重新登录。
+    tokenRef.value = ''
+    password.value = ''
+    newPassword.value = ''
+    confirmPassword.value = ''
+    showPasswordForm.value = false
+    changeMessage.value = '密码已修改，请使用新密码重新登录'
   }
-  catch (e) {
-    console.error('获取游戏版本失败:', e)
+  catch (error: any) {
+    changeMessage.value = String(error?.response?.data?.error || error?.message || '密码修改失败')
   }
-}
-
-/** 面板版本号取服务端仓库根 version.json，构建期常量只兜底（服务不可达时不清空）。 */
-async function fetchWebVersion() {
-  try {
-    const res = await api.get('/api/version')
-    const label = String(res.data?.data?.label || '').trim()
-    if (label)
-      appVersionLabel.value = label
-  }
-  catch (e) {
-    console.error('获取面板版本失败:', e)
+  finally {
+    changingPassword.value = false
   }
 }
 
-onMounted(() => {
-  void fetchGameVersion()
-  void fetchWebVersion()
-})
+async function goHome() {
+  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+  await router.replace(redirect.startsWith('/') ? redirect : '/')
+}
+
+onBeforeUnmount(() => clearInterval(countdown))
 </script>
 
 <template>
-  <main class="login-container">
-    <!-- 老版移植：农场风景装饰层（天空/太阳/农田/作物） -->
-    <div class="bg-decoration" aria-hidden="true">
-      <div class="sky-gradient" />
-      <div class="sun-decoration" />
-      <div class="ground-pattern" />
-      <div class="plant-decoration plant-left" />
-      <div class="plant-decoration plant-right" />
-    </div>
+  <div class="login-root h-full w-full overflow-auto">
+    <div class="login-halo" aria-hidden="true" />
 
-    <section class="login-card">
-      <header class="logo-area">
-        <BrandMark class="logo-icon" :size="58" />
+    <div class="relative mx-auto max-w-sm min-h-full flex flex-col justify-center gap-7 px-5 py-10">
+      <header class="flex flex-col items-center gap-3 text-center">
+        <div class="login-mark">
+          <img src="/icon.png" :alt="`${brandTitle}图标`" class="h-full w-full object-cover">
+        </div>
         <div>
-          <span class="logo-kicker">QQ FARM</span>
-          <h1 class="logo-title">
-            QQ农场智能助手
+          <h1 class="text-[1.375rem] text-[var(--text-1)] font-semibold tracking-tight">
+            {{ brandTitle }}
           </h1>
-          <p class="logo-subtitle">
-            超级管理员登录
+          <p class="mt-1.5 text-[var(--text-meta)] text-[var(--text-3)]">
+            登录后管理农场账号与自动化任务
           </p>
         </div>
       </header>
 
-      <form class="form-area" @submit.prevent="handleSubmit">
-        <div class="form-group">
-          <label class="form-label" for="username">
-            <span class="i-carbon-user" />
-            用户名
-          </label>
+      <section class="ui-card-elevated p-5 sm:p-6">
+        <form class="flex flex-col gap-4" @submit.prevent="submit">
           <BaseInput
-            id="username"
             v-model="username"
-            type="text"
-            placeholder="请输入用户名"
+            label="用户名"
             autocomplete="username"
-            required
+            placeholder="admin"
+            :disabled="submitting"
           />
-          <p v-if="username && !usernameValid.valid" class="form-hint error">
-            {{ usernameValid.message }}
-          </p>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="password">
-            <span class="i-carbon-locked" />
-            密码
-          </label>
           <BaseInput
-            id="password"
             v-model="password"
             type="password"
-            placeholder="请输入密码"
+            label="密码"
             autocomplete="current-password"
-            required
+            placeholder="请输入密码"
+            :disabled="submitting"
           />
-        </div>
 
-        <div v-if="error" class="message error-message" role="alert">
-          <span class="i-carbon-warning-alt" />
-          <div>
-            {{ error }}
-            <span v-if="lockoutRemaining > 0">（{{ lockoutRemaining }} 分钟后解锁）</span>
-            <span v-if="rateLimitRemaining > 0">（{{ rateLimitRemaining }} 秒后可重试）</span>
-          </div>
-        </div>
-        <div v-if="success" class="message success-message" role="status">
-          <span class="i-carbon-checkmark-filled" />
-          {{ success }}
-        </div>
+          <p v-if="errorMessage" role="alert" class="rounded-lg bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">
+            {{ errorMessage }}{{ blockedRemaining > 0 ? `（剩余 ${blockedText}）` : '' }}
+          </p>
+          <p v-else-if="changeMessage" class="rounded-lg bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-3 py-2 text-[0.8125rem] text-[var(--success)]">
+            {{ changeMessage }}
+          </p>
 
-        <BaseButton type="submit" variant="primary" block :loading="loading" class="submit-btn">
-          <span v-if="!loading" class="inline-flex items-center gap-2">
-            <span class="i-carbon-login" />
+          <BaseButton type="submit" size="lg" :loading="submitting" :disabled="!canSubmit" block>
             登录
-          </span>
-        </BaseButton>
-      </form>
+          </BaseButton>
+          <button
+            v-if="!showPasswordForm"
+            type="button"
+            class="text-[0.8125rem] text-[var(--theme-primary)] hover:underline"
+            @click="showPasswordForm = true; changeMessage = ''"
+          >
+            修改密码
+          </button>
+        </form>
 
-      <footer class="card-footer">
-        <div class="footer-info">
-          <span>Web {{ appVersionLabel }}</span>
-          <span v-if="gameVersion">QQ {{ gameVersion }}</span>
-          <span v-if="wxGameVersion">微信 {{ wxGameVersion }}</span>
-        </div>
-        <a href="https://github.com/602832789/qq-farm-bot" target="_blank" rel="noopener noreferrer" class="github-link" aria-label="GitHub">
-          <span class="i-carbon-logo-github" />
-        </a>
-      </footer>
-    </section>
-  </main>
+        <form v-if="showPasswordForm" class="mt-5 flex flex-col gap-4 border-t border-[var(--surface-border)] pt-5" @submit.prevent="changePassword">
+          <p class="text-sm text-[var(--text-1)] font-medium">
+            修改登录密码
+          </p>
+          <p v-if="!changeMessage" class="text-xs text-[var(--text-3)] -mt-2">
+            首次登录默认仍是出厂密码，建议先修改；修改成功后需要用新密码重新登录。
+          </p>
+          <BaseInput
+            v-model="newPassword"
+            type="password"
+            label="新密码"
+            autocomplete="new-password"
+            :disabled="changingPassword"
+          />
+          <BaseInput
+            v-model="confirmPassword"
+            type="password"
+            label="确认新密码"
+            autocomplete="new-password"
+            :error="passwordMismatch ? '两次输入的密码不一致' : ''"
+            :disabled="changingPassword"
+          />
+          <div class="flex gap-3">
+            <BaseButton type="submit" variant="success" :loading="changingPassword" :disabled="!canChangePassword" class="flex-1">
+              保存新密码
+            </BaseButton>
+            <BaseButton variant="ghost" type="button" :disabled="changingPassword" @click="showPasswordForm = false">
+              收起
+            </BaseButton>
+          </div>
+        </form>
+      </section>
+
+      <p class="text-center text-xs text-[var(--text-3)]">
+        登录凭证只保存在本机浏览器
+      </p>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.login-container {
+.login-root {
   position: relative;
-  display: grid;
-  width: 100%;
-  min-height: 100dvh;
-  place-items: center;
-  overflow: hidden;
-  padding: 28px 18px;
-  color: var(--ui-ink);
-  /* 老版移植：农场风景底色（天空 → 麦田）。 */
-  background: linear-gradient(180deg, #cfe8f9 0%, #edf7f9 48%, #fef9e8 55%, #eff8df 100%);
+  background: var(--app-bg);
 }
 
-.dark .login-container {
-  background: linear-gradient(180deg, #16241c 0%, #1b2c22 48%, #22301f 55%, #182016 100%);
-}
-
-.bg-decoration {
-  position: absolute;
+.login-halo {
+  position: fixed;
   inset: 0;
   pointer-events: none;
-  overflow: hidden;
-}
-
-.sky-gradient {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  height: 56%;
-  background: linear-gradient(180deg, rgba(187, 222, 251, 0.42) 0%, rgba(255, 249, 230, 0.55) 100%);
-}
-
-.ground-pattern {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 45%;
-  opacity: 0.58;
   background:
-    repeating-linear-gradient(
-      90deg,
-      rgba(129, 199, 132, 0.04) 0,
-      rgba(129, 199, 132, 0.04) 40px,
-      rgba(255, 255, 255, 0.12) 40px,
-      rgba(255, 255, 255, 0.12) 80px
-    ),
-    linear-gradient(180deg, #f1f8e9 0%, #dcedc8 100%);
+    radial-gradient(60rem 32rem at 50% -12%, color-mix(in srgb, var(--theme-primary) 16%, transparent), transparent 70%);
 }
 
-.sun-decoration {
-  position: absolute;
-  top: 8%;
-  right: 12%;
-  width: 78px;
-  height: 78px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 224, 130, 0.75) 0%, rgba(255, 213, 79, 0.44) 52%, transparent 72%);
-  filter: blur(1px);
-}
-
-.plant-decoration {
-  position: absolute;
-  bottom: 6%;
-  width: 72px;
-  height: 120px;
-  opacity: 0.18;
-}
-
-.plant-decoration::before,
-.plant-decoration::after {
-  content: '';
-  position: absolute;
-  border-radius: 999px 999px 999px 0;
-  background: #81c784;
-  transform-origin: bottom center;
-}
-
-.plant-decoration::before {
-  left: 28px;
-  bottom: 42px;
-  width: 28px;
-  height: 48px;
-  transform: rotate(34deg);
-}
-
-.plant-decoration::after {
-  left: 12px;
-  bottom: 46px;
-  width: 30px;
-  height: 44px;
-  transform: rotate(-36deg);
-}
-
-.plant-decoration {
-  background: linear-gradient(86deg, transparent 45%, #81c784 47%, #81c784 53%, transparent 55%) bottom center / 30px
-    76px no-repeat;
-}
-
-.plant-left {
-  left: 9%;
-}
-
-.plant-right {
-  right: 9%;
-  transform: scaleX(-1);
-}
-
-.login-card {
-  position: relative;
-  z-index: 1;
-  width: min(430px, 100%);
-  padding: 30px;
-  border: 1px solid var(--ui-border);
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--ui-bg) 82%, transparent);
-  box-shadow:
-    0 28px 76px rgba(55, 75, 61, 0.16),
-    inset 0 1px 0 var(--glass-highlight);
-  -webkit-backdrop-filter: blur(24px) saturate(135%);
-  backdrop-filter: blur(24px) saturate(135%);
-}
-
-.logo-area {
+.login-mark {
   display: flex;
+  height: 3.5rem;
+  width: 3.5rem;
   align-items: center;
-  gap: 14px;
-  padding-bottom: 24px;
-  border-bottom: 1px solid var(--ui-border);
-}
-
-.logo-icon {
-  flex: none;
-  filter: drop-shadow(0 8px 18px rgba(45, 122, 83, 0.24));
-}
-
-.logo-kicker {
-  color: var(--ui-primary);
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.logo-title {
-  margin: 2px 0 0;
-  font-size: 22px;
-  line-height: 1.2;
-  letter-spacing: 0;
-}
-
-.logo-subtitle {
-  margin: 5px 0 0;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.form-area {
-  display: flex;
-  flex-direction: column;
-  gap: 17px;
-  padding-top: 24px;
-}
-
-.form-group {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.form-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ui-ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.form-label > span {
-  color: var(--ui-primary);
-}
-
-.login-card :deep(.base-input) {
-  height: 42px;
-  border-color: var(--ui-border);
-  border-radius: 10px;
-  color: var(--ui-ink);
-  background: color-mix(in srgb, var(--ui-surface-strong) 70%, transparent);
-}
-
-.login-card :deep(.base-input:focus) {
-  border-color: rgba(67, 141, 99, 0.55);
-  box-shadow: 0 0 0 3px rgba(67, 141, 99, 0.1);
-}
-
-.form-hint {
-  margin: 0;
-  color: var(--ui-danger);
-  font-size: 11px;
-}
-
-.message {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 11px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.error-message {
-  border-color: rgba(201, 95, 102, 0.18);
-  color: var(--ui-danger);
-  background: var(--ui-danger-soft);
-}
-
-.success-message {
-  border-color: rgba(67, 141, 99, 0.18);
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-}
-
-.submit-btn {
-  margin-top: 2px;
-}
-
-.card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 22px;
-  padding-top: 17px;
-  border-top: 1px solid var(--ui-border);
-  color: var(--ui-subtle);
-  font-size: 10px;
-}
-
-.footer-info {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-
-.github-link {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 8px;
-  color: var(--ui-muted);
-  text-decoration: none;
-}
-
-.github-link:hover {
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-}
-
-@media (max-width: 480px) {
-  .login-container {
-    align-items: center;
-    padding: 16px 12px;
-  }
-
-  .login-container::before {
-    inset: 4%;
-    border-radius: 24px;
-  }
-
-  .login-card {
-    padding: 24px 20px;
-    border-radius: 16px;
-  }
-
-  .logo-icon {
-    width: 52px;
-    height: 52px;
-  }
-
-  .logo-title {
-    font-size: 19px;
-  }
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--theme-gradient);
+  box-shadow: var(--shadow-2);
 }
 </style>

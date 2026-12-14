@@ -1,99 +1,74 @@
 <script setup lang="ts">
-import type { OfflineConfig, PushChannelChange } from '@/stores/setting'
-import { NButton } from 'naive-ui/es/button'
-import { storeToRefs } from 'pinia'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import api, { getApiErrorMessage } from '@/api'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import api from '@/api'
+import AdminSystemPanel from '@/components/admin/AdminSystemPanel.vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
+import GiftCodeRedeemPanel from '@/components/GiftCodeRedeemPanel.vue'
 import AccountFeatureSettings from '@/components/settings/AccountFeatureSettings.vue'
-import AccountManagementPanel from '@/components/settings/AccountManagementPanel.vue'
-import FriendApplyTab from '@/components/settings/FriendApplyTab.vue'
-import GameResourceSyncPanel from '@/components/settings/GameResourceSyncPanel.vue'
-import GiftCodeRedeemCard from '@/components/settings/GiftCodeRedeemCard.vue'
-import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
-import QQBotPushSettings from '@/components/settings/QQBotPushSettings.vue'
-import SmtpSettings from '@/components/settings/SmtpSettings.vue'
-import VersionUpdatePanel from '@/components/settings/VersionUpdatePanel.vue'
+import AccountSettingsTab from '@/components/settings/AccountSettingsTab.vue'
+import OfflineReminderCard from '@/components/settings/OfflineReminderCard.vue'
+import WxKickoutReloginCard from '@/components/settings/WxKickoutReloginCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
-import BaseInput from '@/components/ui/BaseInput.vue'
-import BaseSelect from '@/components/ui/BaseSelect.vue'
-import BaseSwitch from '@/components/ui/BaseSwitch.vue'
-import { useAccountStore } from '@/stores/account'
-import { normalizeOfflineConfig, useSettingStore } from '@/stores/setting'
-import { useUserStore } from '@/stores/user'
-import { parseHourOfDay } from '@/utils/hour-of-day'
+import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
+import { useAccountSettings } from '@/composables/settings/useAccountSettings'
+import { useAutomationSettings } from '@/composables/settings/useAutomationSettings'
+import { useStrategySettings } from '@/composables/settings/useStrategySettings'
+import { useUserSettings } from '@/composables/settings/useUserSettings'
+import { useWxKickoutRelogin } from '@/composables/settings/useWxKickoutRelogin'
+import { useAdminSystemConfig } from '@/composables/useAdminSystemConfig'
+import { useSettingStore } from '@/stores/setting'
+import { saveBulkAccountSettings } from '@/utils/bulk-account-settings.mjs'
 
-const fertilizerLandTypeOptions = [
-  { label: '蓝晶土地', value: 'blue-crystal' },
-  { label: '紫金土地', value: 'purple-gold' },
-  { label: '金土地', value: 'gold' },
-  { label: '黑土地', value: 'black' },
-  { label: '红土地', value: 'red' },
-  { label: '普通土地', value: 'normal' },
-]
-
-const router = useRouter()
-const route = useRoute()
-const accountStore = useAccountStore()
-const userStore = useUserStore()
 const settingStore = useSettingStore()
+const route = useRoute()
 
-type SettingsTab = 'account' | 'friend-apply' | 'farm-config' | 'ranch-config' | 'activity-config' | 'notification' | 'system-settings' | 'system' | 'system-update'
-const settingsTabKeys: SettingsTab[] = ['account', 'friend-apply', 'farm-config', 'ranch-config', 'activity-config', 'notification', 'system-settings', 'system', 'system-update']
-// 旧标签仍可能出现在收藏夹或外部链接里，统一折到新分类上。
-const LEGACY_TAB_ALIAS: Record<string, SettingsTab> = {
-  'strategy': 'farm-config',
-  'automation': 'farm-config',
-  'default-plan': 'farm-config',
-  // 账号设置拆成三页后，旧地址与旧缓存都落到农场设置。
-  'account-config': 'farm-config',
-  'user': 'notification',
-  'capture': 'system',
+type SettingsTabKey = 'account' | 'account-config' | 'giftcode' | 'notification' | 'system'
+
+const SETTINGS_TAB_KEYS: SettingsTabKey[] = ['account', 'account-config', 'giftcode', 'notification', 'system']
+const LEGACY_SETTINGS_TABS: Record<string, SettingsTabKey> = {
+  strategy: 'account-config',
+  automation: 'account-config',
+  user: 'notification',
 }
-function normalizeTab(value: string): SettingsTab | null {
-  if (LEGACY_TAB_ALIAS[value])
-    return LEGACY_TAB_ALIAS[value]
-  return settingsTabKeys.includes(value as SettingsTab) ? value as SettingsTab : null
+
+function getInitialSettingsTab(): SettingsTabKey {
+  const requested = String(route.query.tab || '')
+  if (LEGACY_SETTINGS_TABS[requested])
+    return LEGACY_SETTINGS_TABS[requested]
+  if (SETTINGS_TAB_KEYS.includes(requested as SettingsTabKey))
+    return requested as SettingsTabKey
+  const saved = localStorage.getItem('settings-active-tab')
+  if (saved && LEGACY_SETTINGS_TABS[saved])
+    return LEGACY_SETTINGS_TABS[saved]
+  return SETTINGS_TAB_KEYS.includes(saved as SettingsTabKey)
+    ? saved as SettingsTabKey
+    : 'account'
 }
-const storedTab = localStorage.getItem('settings-active-tab') || ''
-const queryTab = String(route.query.tab || '')
-const initialTab = normalizeTab(queryTab) || normalizeTab(storedTab) || 'account'
-const activeTab = ref<SettingsTab>(initialTab)
-const tabsNav = ref<HTMLElement | null>(null)
+
+const activeTab = ref<SettingsTabKey>(getInitialSettingsTab())
 
 watch(activeTab, (newTab) => {
   localStorage.setItem('settings-active-tab', newTab)
-  if (String(route.query.tab || '') !== newTab) {
-    router.replace({
-      query: { ...route.query, tab: newTab },
-    })
-  }
-  void scrollActiveTabIntoView()
-})
-
-watch(() => route.query.tab, (value) => {
-  const nextTab = normalizeTab(String(value || ''))
-  if (nextTab && nextTab !== activeTab.value)
-    activeTab.value = nextTab
 })
 
 const tabs = [
   { key: 'account', label: '账号管理', icon: 'i-carbon-user-settings' },
-  { key: 'friend-apply', label: '好友申请', icon: 'i-carbon-user-favorite' },
-  { key: 'farm-config', label: '农场设置', icon: 'i-carbon-sprout' },
-  { key: 'ranch-config', label: '牧场设置', icon: 'i-fas-paw' },
-  { key: 'activity-config', label: '活动设置', icon: 'i-carbon-events' },
-  { key: 'notification', label: '通知设置', icon: 'i-carbon-notification' },
-  { key: 'system-settings', label: '全局设置', icon: 'i-carbon-settings' },
-  { key: 'system', label: '连接与设备', icon: 'i-carbon-settings-services' },
-  { key: 'system-update', label: '版本与更新', icon: 'i-carbon-cloud-download' },
+  { key: 'account-config', label: '账号设置', icon: 'i-carbon-settings-adjust' },
+  // 口令兑换不属于任何游戏场景，也不属于单个账号的存档配置：一次可以只兑一个账号，
+  // 也可以全选所有账号，所以从个人页挪到设置里单列一个分区。
+  { key: 'giftcode', label: '口令兑换', icon: 'i-carbon-gift' },
+  { key: 'notification', label: '离线设置', icon: 'i-carbon-notification' },
+  { key: 'system', label: '系统配置', icon: 'i-carbon-settings-services' },
 ] as const
 
-async function scrollActiveTabIntoView() {
-  await nextTick()
-  const button = tabsNav.value?.querySelector<HTMLElement>(`[data-settings-tab="${activeTab.value}"]`)
-  button?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
-}
+const tabOptions = tabs.map(tab => ({ value: tab.key, label: tab.label, icon: tab.icon }))
+const activeTabModel = computed({
+  get: () => activeTab.value,
+  set: (value: string | number) => {
+    activeTab.value = value as SettingsTabKey
+  },
+})
 
 const modalVisible = ref(false)
 const modalConfig = ref({
@@ -113,1246 +88,346 @@ function showAlert(message: string, type: 'primary' | 'danger' = 'primary') {
   modalVisible.value = true
 }
 
-// ==================== 账号管理 ====================
-const { accounts, currentAccountId } = storeToRefs(accountStore)
+const {
+  systemConfigSaving,
+  localSystemConfig,
+  defaultSystemConfig,
+  platformOptions,
+  osOptions,
+  loadSystemConfig,
+  handleResetSystemConfig,
+} = useAdminSystemConfig({ showAlert })
 
-const currentAccountName = computed(() => {
-  const acc = accounts.value.find((a: any) => a.id === currentAccountId.value)
-  return acc ? (acc.name || acc.nick || acc.id) : null
+const {
+  offlineSaving,
+  offlineTesting,
+  localOffline,
+  channelOptions,
+  currentChannelDocUrl,
+  openChannelDocs,
+  syncLocalOfflineSettings,
+  handleSaveOffline,
+  handleTestOffline,
+} = useUserSettings(showAlert)
+
+const {
+  accounts,
+  accountsLoading,
+  currentAccountId,
+  currentAccountName,
+  userIsAdmin,
+  showModal,
+  showDeleteConfirm,
+  deleteLoading,
+  editingAccount,
+  accountToDelete,
+  showClearStoppedConfirm,
+  clearStoppedLoading,
+  stoppedAccountsCount,
+  isAddAccountDisabled,
+  addAccountDisabledReason,
+  isAccountOpsDisabled,
+  fetchAccounts,
+  selectFirstAccountIfNeeded,
+  openAddModal,
+  openEditModal,
+  handleDelete,
+  confirmDelete,
+  toggleAccount,
+  handleSaved,
+  selectAccount,
+  openClearStoppedConfirm,
+  confirmClearStopped,
+} = useAccountSettings(showAlert)
+
+const {
+  wxKickoutReloginConfig,
+  wxKickoutReloginStatus,
+  wxKickoutReloginError,
+  wxKickoutReloginSaving,
+  loadWxKickoutRelogin,
+  saveWxKickoutRelogin,
+} = useWxKickoutRelogin({ currentAccountId, showAlert })
+
+const {
+  localAutomationSettings,
+  fertilizerLandTypeOptions,
+  fertilizerOptions,
+  syncLocalAutomationSettings,
+} = useAutomationSettings({
+  currentAccountId,
+  showAlert,
 })
+
+const {
+  settingsLoading,
+  localStrategySettings,
+  plantingStrategyOptions,
+  bagFallbackStrategyOptions,
+  strategyPreviewLabel,
+  loadStrategyData,
+  resetStrategyState,
+} = useStrategySettings({
+  currentAccountId,
+  getAutomationSettings: () => localAutomationSettings.value,
+  showAlert,
+})
+
+const accountSettingsSaving = ref(false)
+const bulkAccountSettingsSaving = ref(false)
+const systemSettingsSaving = ref(false)
+const anySystemSaving = computed(() => systemSettingsSaving.value || systemConfigSaving.value)
+
+function buildCurrentAccountConfig() {
+  return {
+    ...settingStore.settings,
+    ...localStrategySettings.value,
+    ...localAutomationSettings.value,
+  }
+}
+
+async function saveCurrentAccountSettings(_module?: string, quiet = false) {
+  if (!currentAccountId.value || accountSettingsSaving.value)
+    return
+  accountSettingsSaving.value = true
+  try {
+    const result = await settingStore.saveSettings(String(currentAccountId.value), buildCurrentAccountConfig())
+    if (!result.ok) {
+      // 202 未确认属于「已提交待生效」，用提示而非错误弹窗，避免误导用户以为保存失败。
+      if ((result as any).unconfirmed) {
+        showAlert(result.error || '配置已提交，等待后台确认后生效')
+        return
+      }
+      throw new Error(result.error || '保存失败')
+    }
+    if (!quiet)
+      showAlert('账号设置已保存')
+  }
+  catch (error: any) {
+    showAlert(error.response?.data?.error || error.message || '账号设置保存失败', 'danger')
+  }
+  finally {
+    accountSettingsSaving.value = false
+  }
+}
+
+/** 将当前账号设置依次保存到全部账号。 */
+async function saveSettingsToAllAccounts() {
+  if (bulkAccountSettingsSaving.value || accounts.value.length === 0)
+    return
+  bulkAccountSettingsSaving.value = true
+  let succeeded = 0
+  let pending = 0
+  let stopped = 0
+  const failed: string[] = []
+  const notices: string[] = []
+  // 读取本次表单编辑后的统一配置快照。
+  const baseConfig = buildCurrentAccountConfig()
+  try {
+    for (const account of accounts.value) {
+      const accountId = String(account.id)
+      const accountName = String(account.name || account.nick || account.id)
+      try {
+        // 独立保存并回读核对该账号配置。
+        const result = await saveBulkAccountSettings(api, accountId, baseConfig)
+        succeeded++
+        if (result.status === 'unconfirmed')
+          pending++
+        else if (result.status === 'stopped')
+          stopped++
+        if (result.warning)
+          notices.push(`${accountName}：${result.warning}`)
+      }
+      catch (error: any) {
+        failed.push(`${accountName}：${error.message || '处理失败'}`)
+      }
+    }
+    const summary = `批量保存完成：配置核验成功 ${succeeded}/${accounts.value.length} 个账号，其中运行中待确认 ${pending} 个、停止状态下次启动生效 ${stopped} 个；已保留各账号好友自动化及未包含在本次范围内的设置${notices.length ? `；提示：${notices.join('；')}` : ''}${failed.length ? `；失败：${failed.join('；')}` : ''}`
+    showAlert(summary, failed.length ? 'danger' : 'primary')
+  }
+  finally {
+    bulkAccountSettingsSaving.value = false
+  }
+}
 
 function openAccountSettings(account: any) {
-  if (account?.id)
-    accountStore.selectAccount(String(account.id))
-  activeTab.value = 'farm-config'
+  selectAccount(account)
+  activeTab.value = 'account-config'
 }
+
+async function saveSystemSettings() {
+  if (anySystemSaving.value)
+    return
+  systemSettingsSaving.value = true
+  try {
+    const { data } = await api.post('/api/settings/system-config', { ...localSystemConfig.value, confirmed: true })
+    if (!data?.ok)
+      throw new Error(data?.error || '系统配置保存失败')
+    await loadSystemConfig()
+    showAlert('系统配置已保存并生效')
+  }
+  catch (error: any) {
+    showAlert(error.response?.data?.error || error.message || '系统配置保存失败', 'danger')
+  }
+  finally {
+    systemSettingsSaving.value = false
+  }
+}
+
+watch(currentAccountId, async () => {
+  settingStore.clearSettingsState()
+  resetStrategyState()
+  if (currentAccountId.value) {
+    await loadStrategyData()
+    syncLocalAutomationSettings()
+    syncLocalOfflineSettings()
+  }
+})
 
 onMounted(async () => {
-  await accountStore.fetchAccounts()
-  if (!currentAccountId.value && accounts.value.length > 0 && accounts.value[0]) {
-    accountStore.selectAccount(String(accounts.value[0].id))
+  await loadSystemConfig()
+  await fetchAccounts()
+  selectFirstAccountIfNeeded()
+  await loadWxKickoutRelogin()
+  if (currentAccountId.value) {
+    await loadStrategyData()
+    syncLocalAutomationSettings()
+    syncLocalOfflineSettings()
   }
-  if (currentAccountId.value)
-    await loadStrategyData(currentAccountId.value)
-  await Promise.all([loadSystemConfig(), loadDevicePresets()])
-  await scrollActiveTabIntoView()
 })
-
-// ==================== 账号设置（策略 + 功能模块） ====================
-const { settings, loading: settingsLoading, loadedAccountId } = storeToRefs(settingStore)
-const automationSaving = ref(false)
-
-const localStrategySettings = ref({
-  plantingStrategy: 'max_exp',
-  preferredSeedId: 0,
-  bagSeedPriority: [] as number[],
-  bagSeedMultiLandReservationEnabled: false,
-  bagSeedLandTypes: {} as Record<string, string[]>,
-  bagSeedFallbackStrategy: 'level',
-  prioritize2x2Crops: true,
-  stealDelaySeconds: 0,
-  plantOrderRandom: false,
-  plantDelaySeconds: 0,
-  intervals: { farmMin: 20, farmMax: 25, friendMin: 30, friendMax: 35 },
-  friendQuietHours: { enabled: false, start: '23:00', end: '07:00', continueFarm: true, harvestOnly: true },
-})
-
-const plantingStrategyOptions = [
-  { label: '优先种植种子', value: 'preferred' },
-  { label: '最高等级作物', value: 'level' },
-  { label: '最大经验/时', value: 'max_exp' },
-  { label: '最大普通肥经验/时', value: 'max_fert_exp' },
-  { label: '最大净利润/时', value: 'max_profit' },
-  { label: '最大普通肥净利润/时', value: 'max_fert_profit' },
-  { label: '背包种子优先', value: 'bag_priority' },
-]
-
-const BAG_FALLBACK_STRATEGY_OPTIONS = [
-  { label: '最高等级作物', value: 'level' },
-  { label: '最大经验/时', value: 'max_exp' },
-  { label: '最大普通肥经验/时', value: 'max_fert_exp' },
-  { label: '最大净利润/时', value: 'max_profit' },
-  { label: '最大普通肥净利润/时', value: 'max_fert_profit' },
-  { label: '优先种植种子', value: 'preferred' },
-]
-
-function syncLocalStrategySettings() {
-  if (settings.value) {
-    localStrategySettings.value = JSON.parse(JSON.stringify({
-      plantingStrategy: settings.value.plantingStrategy,
-      preferredSeedId: settings.value.preferredSeedId,
-      bagSeedPriority: settings.value.bagSeedPriority ?? [],
-      bagSeedMultiLandReservationEnabled: !!settings.value.bagSeedMultiLandReservationEnabled,
-      bagSeedLandTypes: settings.value.bagSeedLandTypes ?? {},
-      bagSeedFallbackStrategy: settings.value.bagSeedFallbackStrategy ?? 'level',
-      prioritize2x2Crops: !!settings.value.prioritize2x2Crops,
-      stealDelaySeconds: settings.value.stealDelaySeconds ?? 0,
-      plantOrderRandom: !!settings.value.plantOrderRandom,
-      plantDelaySeconds: settings.value.plantDelaySeconds ?? 0,
-      intervals: settings.value.intervals,
-      friendQuietHours: {
-        enabled: false,
-        start: '23:00',
-        end: '07:00',
-        continueFarm: true,
-        harvestOnly: true,
-        ...(settings.value.friendQuietHours || {}),
-      },
-    }))
-  }
-}
-
-async function loadStrategyData(accountId = currentAccountId.value) {
-  if (!accountId)
-    return
-  const loaded = await settingStore.fetchSettings(accountId)
-  if (!loaded || accountId !== currentAccountId.value)
-    return
-  syncLocalStrategySettings()
-  syncLocalAutomationSettings()
-  syncLocalOfflineSettings()
-}
-
-watch(currentAccountId, (accountId) => {
-  automationSaving.value = false
-  if (accountId)
-    loadStrategyData(accountId)
-})
-
-// ==================== 自动控制 ====================
-const allFertilizerLandTypes = ['blue-crystal', 'purple-gold', 'gold', 'black', 'red', 'normal']
-const defaultFertilizerLandTypes = allFertilizerLandTypes.filter(type => type !== 'blue-crystal')
-
-function normalizeFertilizerLandTypes(input: unknown) {
-  const source = Array.isArray(input) ? input : defaultFertilizerLandTypes
-  const normalized: string[] = []
-  for (const item of source) {
-    const value = String(item || '').trim().toLowerCase()
-    if (!allFertilizerLandTypes.includes(value))
-      continue
-    if (normalized.includes(value))
-      continue
-    normalized.push(value)
-  }
-  return normalized
-}
-
-const localAutomationSettings = ref({
-  automation: {
-    farm: false,
-    farm_harvest_tiangong: true,
-    task: false,
-    sell: true,
-    friend: false,
-    friend_auto_accept: true,
-    farm_push: false,
-    farm_illustrated: true,
-    land_upgrade: true,
-    friend_steal: false,
-    friend_help: false,
-    friend_bad: true,
-    friend_help_exp_limit: false,
-    friend_help_protect_dog_ignore_exp_limit: true,
-    fertilizer_gift: false,
-    fertilizer_buy_organic: false,
-    fertilizer_buy_normal: false,
-    mystery_shop_auto_buy: false,
-    mystery_shop_allow_gold: true,
-    mystery_shop_allow_coupon: false,
-    mystery_shop_allow_gold_bean: false,
-    mystery_shop_allow_diamond: false,
-    mystery_shop_arrival_notify: false,
-    mystery_shop_purchase_notify: false,
-    fertilizer: 'normal',
-    skip_own_weed_bug: false,
-    skip_auto_social_cleanup: false,
-    fertilizer_multi_season: false,
-    fertilizer_land_types: [...defaultFertilizerLandTypes],
-    fertilizer_smart_seconds: 300,
-    show_manual_fertilizer: true,
-    pet_feed_dog_food: true,
-    pet_feed_dog_food_auto_buy: true,
-  },
-  fertilizerBuyOrganicCount: 10,
-  fertilizerBuyOrganicThresholdHours: 10,
-  fertilizerBuyNormalCount: 10,
-  fertilizerBuyNormalThresholdHours: 10,
-  fertilizerBuyCheckIntervalMinutes: 30,
-  emailClaimHour: 10 as number | string,
-  goldenBugKeepCount: 0,
-  goldenBugRoundLimit: 24,
-  autoAcceptFriendMinLevel: 0,
-  autoAcceptRequireOwnLevel: false,
-  autoAcceptHarvestStealEnabled: true,
-  autoAcceptHarvestStealHarvest: 8,
-  autoAcceptHarvestStealSteal: 1,
-})
-
-const fertilizerOptions = [
-  { label: '普通 + 有机', value: 'both' },
-  { label: '普通 + 快成熟有机', value: 'smart' },
-  { label: '仅普通化肥', value: 'normal' },
-  { label: '仅有机化肥', value: 'organic' },
-  { label: '不施肥', value: 'none' },
-]
-
-function syncLocalAutomationSettings() {
-  if (settings.value) {
-    if (!settings.value.automation) {
-      localAutomationSettings.value.automation = {
-        farm: false,
-        farm_harvest_tiangong: true,
-        task: false,
-        sell: false,
-        friend: false,
-        friend_auto_accept: true,
-        farm_push: false,
-        farm_illustrated: true,
-        land_upgrade: false,
-        friend_steal: false,
-        friend_help: false,
-        friend_bad: false,
-        friend_help_exp_limit: false,
-        friend_help_protect_dog_ignore_exp_limit: true,
-        fertilizer_gift: false,
-        fertilizer_buy_organic: false,
-        fertilizer_buy_normal: false,
-        mystery_shop_auto_buy: false,
-        mystery_shop_allow_gold: true,
-        mystery_shop_allow_coupon: false,
-        mystery_shop_allow_gold_bean: false,
-        mystery_shop_allow_diamond: false,
-        mystery_shop_arrival_notify: false,
-        mystery_shop_purchase_notify: false,
-        fertilizer: 'none',
-        skip_own_weed_bug: false,
-        skip_auto_social_cleanup: false,
-        fertilizer_multi_season: false,
-        fertilizer_land_types: [...allFertilizerLandTypes],
-        fertilizer_smart_seconds: 300,
-        show_manual_fertilizer: true,
-        pet_feed_dog_food: true,
-        pet_feed_dog_food_auto_buy: true,
-      }
-    }
-    else {
-      const defaults = {
-        farm: false,
-        farm_harvest_tiangong: true,
-        task: false,
-        sell: false,
-        friend: false,
-        friend_auto_accept: true,
-        farm_push: false,
-        farm_illustrated: true,
-        land_upgrade: false,
-        friend_steal: false,
-        friend_help: false,
-        friend_bad: false,
-        friend_help_exp_limit: false,
-        friend_help_protect_dog_ignore_exp_limit: true,
-        fertilizer_gift: false,
-        fertilizer_buy_organic: false,
-        fertilizer_buy_normal: false,
-        mystery_shop_auto_buy: false,
-        mystery_shop_allow_gold: true,
-        mystery_shop_allow_coupon: false,
-        mystery_shop_allow_gold_bean: false,
-        mystery_shop_allow_diamond: false,
-        mystery_shop_arrival_notify: false,
-        mystery_shop_purchase_notify: false,
-        fertilizer: 'none',
-        skip_own_weed_bug: false,
-        skip_auto_social_cleanup: false,
-        fertilizer_multi_season: false,
-        fertilizer_land_types: [...allFertilizerLandTypes],
-        fertilizer_smart_seconds: 300,
-        show_manual_fertilizer: true,
-        pet_feed_dog_food: true,
-        pet_feed_dog_food_auto_buy: true,
-      }
-      localAutomationSettings.value.automation = {
-        ...defaults,
-        ...settings.value.automation,
-      }
-    }
-    localAutomationSettings.value.automation.fertilizer_land_types = normalizeFertilizerLandTypes(localAutomationSettings.value.automation.fertilizer_land_types)
-    if (localAutomationSettings.value.automation.fertilizer_smart_seconds === undefined) {
-      localAutomationSettings.value.automation.fertilizer_smart_seconds = 300
-    }
-    if (localAutomationSettings.value.automation.show_manual_fertilizer === undefined) {
-      localAutomationSettings.value.automation.show_manual_fertilizer = true
-    }
-    localAutomationSettings.value.fertilizerBuyOrganicCount = settings.value.fertilizerBuyOrganicCount ?? 10
-    localAutomationSettings.value.fertilizerBuyOrganicThresholdHours = settings.value.fertilizerBuyOrganicThresholdHours ?? 10
-    localAutomationSettings.value.fertilizerBuyNormalCount = settings.value.fertilizerBuyNormalCount ?? 10
-    localAutomationSettings.value.fertilizerBuyNormalThresholdHours = settings.value.fertilizerBuyNormalThresholdHours ?? 10
-    localAutomationSettings.value.fertilizerBuyCheckIntervalMinutes = settings.value.fertilizerBuyCheckIntervalMinutes ?? 30
-    localAutomationSettings.value.emailClaimHour = settings.value.emailClaimHour ?? 10
-    localAutomationSettings.value.goldenBugKeepCount = settings.value.goldenBugKeepCount ?? 0
-    localAutomationSettings.value.goldenBugRoundLimit = settings.value.goldenBugRoundLimit ?? 24
-    localAutomationSettings.value.autoAcceptFriendMinLevel = settings.value.autoAcceptFriendMinLevel ?? 0
-    localAutomationSettings.value.autoAcceptRequireOwnLevel = settings.value.autoAcceptRequireOwnLevel ?? false
-    localAutomationSettings.value.autoAcceptHarvestStealEnabled = settings.value.autoAcceptHarvestStealEnabled ?? true
-    localAutomationSettings.value.autoAcceptHarvestStealHarvest = settings.value.autoAcceptHarvestStealHarvest ?? 8
-    localAutomationSettings.value.autoAcceptHarvestStealSteal = settings.value.autoAcceptHarvestStealSteal ?? 1
-  }
-}
-
-// ==================== 功能模块（旧版六模块） ====================
-// 功能模块里既改 automation，也改部分策略字段（策略、巡查间隔、静默时段），
-// 所以保存时把两份模型合并成一次请求，避免用户切换标签后改动丢失。
-async function handleFeatureModuleSave(_module?: string, quiet?: boolean): Promise<boolean> {
-  const accountId = currentAccountId.value
-  if (!accountId)
-    return false
-  // 邮箱时刻只收 0–23 的整点：输入框会保留非法草稿（清空后是空串），
-  // 后端 assertEmailClaimHour 对这份快照是硬校验，抛错会让整批设置一起不生效，
-  // 所以显式保存必须在本地拦住，别发出去。
-  const emailClaimHour = parseHourOfDay(localAutomationSettings.value.emailClaimHour)
-  if (emailClaimHour === null && !quiet) {
-    showAlert('「自动邮箱领取」时间需填写 0–23 的整数（时），改好后请再点一次保存。', 'danger')
-    return false
-  }
-  automationSaving.value = true
-  try {
-    const payload: any = {
-      ...JSON.parse(JSON.stringify(localStrategySettings.value)),
-      ...JSON.parse(JSON.stringify(localAutomationSettings.value)),
-    }
-    // 归一成数字再发；合法草稿可能是字符串 '10'。
-    payload.emailClaimHour = emailClaimHour
-    if (payload.automation?.fertilizer_land_types) {
-      payload.automation.fertilizer_land_types = normalizeFertilizerLandTypes(payload.automation.fertilizer_land_types)
-    }
-    if (payload.plantingStrategy === 'bag_priority') {
-      // 顺序由弹窗里的背包排序组件维护，这里只做去重与非法值收敛，不再重排。
-      payload.bagSeedPriority = [...new Set<number>((payload.bagSeedPriority || [])
-        .map(Number)
-        .filter((id: number) => Number.isFinite(id) && id > 0))]
-    }
-    // quiet（拨卡片开关）时非法草稿不应把整批开关堵死：这里置成 null，
-    // store 的兜底会就地剔除这一个字段，其余设置照常保存，成功后回填会顺手修正草稿。
-    const res = await settingStore.saveSettings(accountId, payload)
-    if (accountId !== currentAccountId.value)
-      return false
-    if (res.ok) {
-      syncLocalStrategySettings()
-      syncLocalAutomationSettings()
-      // 卡片开关的 emit('save', key, true) 是静默保存，不该每次拨动都弹模态框。
-      if (!quiet)
-        showAlert('功能模块设置已保存', 'primary')
-
-      if (payload.automation?.fertilizer_buy_organic || payload.automation?.fertilizer_buy_normal) {
-        try {
-          await api.post('/api/fertilizer/check-and-buy', {
-            buyOrganic: payload.automation.fertilizer_buy_organic,
-            buyNormal: payload.automation.fertilizer_buy_normal,
-            organicCount: payload.fertilizerBuyOrganicCount,
-            organicThresholdHours: payload.fertilizerBuyOrganicThresholdHours,
-            normalCount: payload.fertilizerBuyNormalCount,
-            normalThresholdHours: payload.fertilizerBuyNormalThresholdHours,
-          }, {
-            headers: { 'x-account-id': accountId },
-          })
-        }
-        catch (e) {
-          console.error('检测购买化肥失败', e)
-        }
-      }
-      return true
-    }
-    else {
-      const message = res.unconfirmed && res.saved
-        ? `设置已保存，但运行进程尚未确认应用：${res.error || '请稍后重试或重启账号'}`
-        : `保存失败: ${res.error}`
-      showAlert(message, res.unconfirmed && res.saved ? 'primary' : 'danger')
-      return false
-    }
-  }
-  finally {
-    if (accountId === currentAccountId.value)
-      automationSaving.value = false
-  }
-}
-
-// 「保存并关闭」要等结果：校验失败时留在弹窗里让用户就地改，别把编辑上下文销毁。
-function onFeatureModuleSave(module?: string, quiet?: boolean, done?: (ok: boolean) => void): void {
-  handleFeatureModuleSave(module, quiet)
-    .then(ok => done?.(ok))
-    .catch(() => done?.(false))
-}
-
-// ==================== 系统设置 ====================
-const passwordSaving = ref(false)
-const offlineSaving = ref(false)
-const offlineTesting = ref(false)
-
-const passwordForm = ref({
-  old: '',
-  new: '',
-  confirm: '',
-})
-
-// 通知设置：单渠道字段与多渠道 channels 共用同一份草稿，channels 由渠道管理组件维护。
-const localOffline = ref<OfflineConfig>(normalizeOfflineConfig())
-
-// 渠道清单与文档地址由渠道管理组件统一维护（stores/setting.ts 的 PUSH_CHANNEL_OPTIONS）。
-// 这里只保留钉钉校验要用的判断。
-const offlineChannel = computed(() => String(localOffline.value.channel || '').trim().toLowerCase())
-const isDingTalkChannel = computed(() => offlineChannel.value === 'dingtalk')
-
-function syncLocalOfflineSettings() {
-  if (settings.value?.offlineReminder) {
-    const saved = JSON.parse(JSON.stringify(settings.value.offlineReminder))
-    // 以本地默认值为底，免得上游新增字段（channels / notificationTypes）在草稿里缺失。
-    const next: OfflineConfig = {
-      ...normalizeOfflineConfig(),
-      ...saved,
-    }
-
-    if (String(next.channel || '').trim().toLowerCase() === 'dingtalk') {
-      const legacyToken = String(next.token || '').trim()
-      if (!String(next.endpoint || '').trim() && legacyToken) {
-        next.endpoint = /^https?:\/\//i.test(legacyToken)
-          ? legacyToken
-          : `https://oapi.dingtalk.com/robot/send?access_token=${encodeURIComponent(legacyToken)}`
-      }
-      next.token = ''
-    }
-
-    localOffline.value = next
-  }
-}
-
-function validateDingTalkWebhook(): string {
-  if (!isDingTalkChannel.value)
-    return ''
-
-  const endpoint = String(localOffline.value.endpoint || '').trim()
-  if (!endpoint)
-    return '请填写钉钉机器人设置页提供的完整 Webhook 地址'
-
-  try {
-    const url = new URL(endpoint)
-    const isOfficialWebhook = url.protocol === 'https:'
-      && url.hostname.toLowerCase() === 'oapi.dingtalk.com'
-      && url.pathname === '/robot/send'
-      && !!url.searchParams.get('access_token')
-    if (!isOfficialWebhook)
-      return '钉钉 Webhook 地址格式不正确，请从群机器人设置页重新复制'
-  }
-  catch {
-    return '钉钉 Webhook 地址格式不正确，请从群机器人设置页重新复制'
-  }
-
-  return ''
-}
-
-// 只监听下线提醒本身：保存功能模块设置会整体更新 settings，
-// 若对整个 store 做 deep watch，会把通知设置页还没保存的草稿冲掉。
-watch(() => settings.value?.offlineReminder, () => {
-  syncLocalOfflineSettings()
-}, { deep: true })
-
-async function handleChangePassword() {
-  if (!passwordForm.value.old || !passwordForm.value.new) {
-    showAlert('请填写完整', 'danger')
-    return
-  }
-  if (passwordForm.value.new !== passwordForm.value.confirm) {
-    showAlert('两次密码输入不一致', 'danger')
-    return
-  }
-  if (passwordForm.value.new.length < 6) {
-    showAlert('密码长度至少6位', 'danger')
-    return
-  }
-
-  passwordSaving.value = true
-  try {
-    const res = await userStore.changePassword(passwordForm.value.old, passwordForm.value.new)
-
-    if (res.ok) {
-      showAlert('密码修改成功，请重新登录', 'primary')
-      passwordForm.value = { old: '', new: '', confirm: '' }
-      setTimeout(() => {
-        userStore.logout()
-        window.location.href = '/login'
-      }, 1500)
-    }
-    else {
-      showAlert(`修改失败: ${res.error || '未知错误'}`, 'danger')
-    }
-  }
-  finally {
-    passwordSaving.value = false
-  }
-}
-
-async function handleSaveOffline() {
-  const validationError = validateDingTalkWebhook()
-  if (validationError) {
-    showAlert(validationError, 'danger')
-    return
-  }
-
-  offlineSaving.value = true
-  try {
-    const res = await settingStore.saveOfflineConfig(localOffline.value)
-
-    if (res.ok) {
-      showAlert('下线提醒设置已保存', 'primary')
-    }
-    else {
-      showAlert(`保存失败: ${res.error || '未知错误'}`, 'danger')
-    }
-  }
-  finally {
-    offlineSaving.value = false
-  }
-}
-
-/** 渠道管理组件单独保存一条渠道：只提交这条渠道的变更，其余渠道由后端合并。 */
-async function handleSaveChannel(change: PushChannelChange, onDone: (ok: boolean) => void) {
-  offlineSaving.value = true
-  try {
-    const result = await settingStore.saveOfflineConfig(change)
-    if (!result.ok)
-      showAlert(`保存推送渠道失败: ${result.error || '未知错误'}`, 'danger')
-    onDone(result.ok)
-  }
-  finally {
-    offlineSaving.value = false
-  }
-}
-
-async function handleTestOffline() {
-  const validationError = validateDingTalkWebhook()
-  if (validationError) {
-    showAlert(validationError, 'danger')
-    return
-  }
-
-  offlineTesting.value = true
-  try {
-    const { data } = await api.post('/api/settings/offline-reminder/test', localOffline.value)
-    if (data?.ok) {
-      showAlert('测试消息发送成功', 'primary')
-    }
-    else {
-      showAlert(`测试失败: ${getApiErrorMessage(data, '未知错误')}`, 'danger')
-    }
-  }
-  catch (e: any) {
-    const msg = getApiErrorMessage(e, '请求失败')
-    showAlert(`测试失败: ${msg}`, 'danger')
-  }
-  finally {
-    offlineTesting.value = false
-  }
-}
-
-const systemConfigSaving = ref(false)
-const systemConfigLoading = ref(false)
-const loginSettingsSaving = ref(false)
-
-const defaultDeviceInfo = {
-  os: 'Windows',
-  clientVersion: '',
-  sysSoftware: 'Windows 10',
-  network: 'wifi',
-  memory: '16384',
-  deviceId: 'DESKTOP-PC<WPC>',
-  userAgent: '',
-}
-
-const localSystemConfig = ref({
-  serverUrl: '',
-  clientVersion: '',
-  wxClientVersion: '',
-  platform: 'qq',
-  os: 'Windows',
-  timeZone: 'Asia/Shanghai',
-  autoStartAccounts: true,
-  deviceInfo: { ...defaultDeviceInfo },
-})
-const defaultSystemConfig = ref({
-  serverUrl: '',
-  clientVersion: '',
-  wxClientVersion: '',
-  platform: 'qq',
-  os: 'Windows',
-  timeZone: 'Asia/Shanghai',
-  autoStartAccounts: true,
-  deviceInfo: { ...defaultDeviceInfo },
-})
-const localLoginSettings = ref({
-  wechatQrLogin: true,
-  qqQrLogin: false,
-  napCatEndpoint: '',
-  napCatSignature: '',
-})
-const devicePresets = ref<any[]>([])
-const selectedPresetId = ref('')
-const timeZoneOptions = ref([
-  { label: '北京时间 / 上海（UTC+8）', value: 'Asia/Shanghai' },
-])
-const platformOptions = [
-  { label: 'QQ', value: 'qq' },
-  { label: '微信', value: 'wx' },
-]
-const osOptions = [
-  { label: 'Windows', value: 'Windows' },
-  { label: 'iOS', value: 'iOS' },
-  { label: 'Android', value: 'Android' },
-]
-
-function normalizeSystemConfig(source: any, fallback: any) {
-  return {
-    serverUrl: source?.serverUrl || '',
-    clientVersion: source?.clientVersion || '',
-    wxClientVersion: source?.wxClientVersion || fallback.wxClientVersion || '',
-    platform: source?.platform || 'qq',
-    os: source?.os || 'Windows',
-    timeZone: source?.timeZone || fallback.timeZone || 'Asia/Shanghai',
-    autoStartAccounts: source?.autoStartAccounts !== false,
-    deviceInfo: source?.deviceInfo ? { ...fallback.deviceInfo, ...source.deviceInfo } : { ...fallback.deviceInfo },
-  }
-}
-
-function normalizeLoginSettings(source: any) {
-  return {
-    wechatQrLogin: typeof source?.wechatQrLogin === 'boolean' ? source.wechatQrLogin : true,
-    qqQrLogin: typeof source?.qqQrLogin === 'boolean' ? source.qqQrLogin : false,
-    napCatEndpoint: typeof source?.napCatEndpoint === 'string' ? source.napCatEndpoint.trim() : '',
-    napCatSignature: typeof source?.napCatSignature === 'string' ? source.napCatSignature.trim() : '',
-  }
-}
-
-async function loadDevicePresets() {
-  try {
-    const { data } = await api.get('/api/settings/device-presets')
-    if (data?.ok && Array.isArray(data.data))
-      devicePresets.value = data.data
-  }
-  catch (e) {
-    console.error('加载设备预设失败:', e)
-  }
-}
-
-function applyDevicePreset(presetId: string) {
-  const preset = devicePresets.value.find(item => item.id === presetId)
-  if (!preset)
-    return
-  const deviceInfo = { ...defaultDeviceInfo, ...(preset.deviceInfo || {}) }
-  localSystemConfig.value = {
-    ...localSystemConfig.value,
-    os: deviceInfo.os || 'Windows',
-    clientVersion: deviceInfo.clientVersion || '',
-    deviceInfo,
-  }
-  selectedPresetId.value = presetId
-}
-
-async function loadSystemConfig() {
-  systemConfigLoading.value = true
-  try {
-    const { data } = await api.get('/api/settings/system-config')
-    if (data?.ok) {
-      if (Array.isArray(data.data.timeZones) && data.data.timeZones.length) {
-        timeZoneOptions.value = data.data.timeZones.map((option: any) => ({
-          label: String(option.label || option.value || ''),
-          value: String(option.value || 'Asia/Shanghai'),
-        }))
-      }
-      defaultSystemConfig.value = normalizeSystemConfig(data.data.default, defaultSystemConfig.value)
-      localSystemConfig.value = normalizeSystemConfig(data.data.saved || data.data.default, defaultSystemConfig.value)
-      localLoginSettings.value = normalizeLoginSettings(data.data.loginSettings)
-    }
-  }
-  catch (e) {
-    console.error('加载系统配置失败:', e)
-  }
-  finally {
-    systemConfigLoading.value = false
-  }
-}
-
-async function handleSaveLoginSettings() {
-  if (localLoginSettings.value.qqQrLogin
-    && (!localLoginSettings.value.napCatEndpoint.trim() || !localLoginSettings.value.napCatSignature.trim())) {
-    showAlert('开启 QQ 扫码登录前，请配置 NapCat 接口地址和接口签名', 'danger')
-    return
-  }
-  loginSettingsSaving.value = true
-  try {
-    const { data } = await api.post('/api/settings/login-config', localLoginSettings.value)
-    if (data?.ok) {
-      localLoginSettings.value = normalizeLoginSettings(data.data)
-    }
-    showAlert(data?.ok ? '登录设置已保存' : getApiErrorMessage(data, '保存失败'), data?.ok ? 'primary' : 'danger')
-  }
-  catch (e: any) {
-    showAlert(`保存失败: ${getApiErrorMessage(e, '未知错误')}`, 'danger')
-  }
-  finally {
-    loginSettingsSaving.value = false
-  }
-}
-
-async function handleSaveSystemConfig() {
-  systemConfigSaving.value = true
-  try {
-    localSystemConfig.value.clientVersion = localSystemConfig.value.deviceInfo.clientVersion
-    localSystemConfig.value.os = localSystemConfig.value.deviceInfo.os
-    const { data } = await api.post('/api/settings/system-config', localSystemConfig.value)
-    showAlert(data?.ok ? '系统配置已保存，连接参数在下次登录时生效' : getApiErrorMessage(data, '保存失败'), data?.ok ? 'primary' : 'danger')
-  }
-  catch (e: any) {
-    showAlert(`保存失败: ${getApiErrorMessage(e, '未知错误')}`, 'danger')
-  }
-  finally {
-    systemConfigSaving.value = false
-  }
-}
-
-async function handleResetSystemConfig() {
-  systemConfigSaving.value = true
-  try {
-    const { data } = await api.post('/api/settings/system-config/reset')
-    if (data?.ok) {
-      localSystemConfig.value = normalizeSystemConfig(data.data.saved, defaultSystemConfig.value)
-      selectedPresetId.value = ''
-      showAlert('系统配置已重置，连接参数在下次登录时生效', 'primary')
-    }
-    else {
-      showAlert(getApiErrorMessage(data, '重置失败'), 'danger')
-    }
-  }
-  catch (e: any) {
-    showAlert(`重置失败: ${getApiErrorMessage(e, '未知错误')}`, 'danger')
-  }
-  finally {
-    systemConfigSaving.value = false
-  }
-}
 </script>
 
 <template>
-  <div class="settings-page page-stack">
-    <div class="settings-workspace">
-      <aside class="settings-navigation">
-        <div class="settings-navigation-label">
-          账号与偏好
-        </div>
-        <nav ref="tabsNav" class="settings-categories" aria-label="设置分类">
-          <button
-            v-for="tab in tabs"
-            :key="tab.key"
-            :data-settings-tab="tab.key"
-            class="settings-category"
-            :aria-pressed="activeTab === tab.key"
-            @click="activeTab = tab.key"
-          >
-            <div class="settings-category-icon" :class="tab.icon" />
-            <span class="settings-category-label">{{ tab.label }}</span>
-          </button>
-        </nav>
-      </aside>
+  <div class="space-y-4">
+    <SegmentedTabs
+      v-model="activeTabModel"
+      :options="tabOptions"
+      aria-label="设置分区"
+    />
 
-      <div class="settings-body">
+    <div class="ui-card overflow-hidden">
+      <div class="p-4 sm:p-5">
         <!-- 账号管理 -->
-        <AccountManagementPanel v-if="activeTab === 'account'" @open-settings="openAccountSettings" />
+        <AccountSettingsTab
+          v-if="activeTab === 'account'"
+          :accounts="accounts"
+          :accounts-loading="accountsLoading"
+          :current-account-id="currentAccountId"
+          :user-is-admin="userIsAdmin"
+          :stopped-accounts-count="stoppedAccountsCount"
+          :is-add-account-disabled="isAddAccountDisabled"
+          :add-account-disabled-reason="addAccountDisabledReason"
+          :is-account-ops-disabled="isAccountOpsDisabled"
+          :show-modal="showModal"
+          :editing-account="editingAccount"
+          :show-delete-confirm="showDeleteConfirm"
+          :delete-loading="deleteLoading"
+          :account-to-delete="accountToDelete"
+          :show-clear-stopped-confirm="showClearStoppedConfirm"
+          :clear-stopped-loading="clearStoppedLoading"
+          @add="openAddModal"
+          @clear-stopped="openClearStoppedConfirm"
+          @select="selectAccount"
+          @toggle="toggleAccount"
+          @settings="openAccountSettings"
+          @edit="openEditModal"
+          @delete="handleDelete"
+          @saved="handleSaved"
+          @close-modal="showModal = false"
+          @close-delete-confirm="showDeleteConfirm = false"
+          @confirm-delete="confirmDelete"
+          @close-clear-stopped-confirm="showClearStoppedConfirm = false"
+          @confirm-clear-stopped="confirmClearStopped"
+        />
 
-        <!-- 好友申请：分享卡片号池 + 主动加好友（BUGDey v2.18.12） -->
-        <FriendApplyTab v-else-if="activeTab === 'friend-apply'" />
-
-        <!-- 农场设置：原「账号设置」的农场模块（种植/土地/好友/偷菜/商人/日常） -->
-        <div v-else-if="activeTab === 'farm-config'" class="space-y-4">
-          <div v-if="settingsLoading" class="py-4 text-center text-gray-500">
-            <span class="i-carbon-circle-dash mx-auto mb-2 inline-block animate-spin text-2xl" />
-            <p>加载中...</p>
-          </div>
-
-          <div v-else-if="!currentAccountId || loadedAccountId !== currentAccountId" class="py-8 text-center text-gray-500">
-            <div class="i-carbon-settings mx-auto mb-2 text-3xl text-gray-400" />
-            <p>{{ currentAccountId ? '农场设置加载失败，请切换账号或刷新页面重试' : '请先选择账号' }}</p>
-          </div>
-
-          <AccountFeatureSettings
-            v-else
-            v-model:strategy="localStrategySettings"
-            v-model:automation="localAutomationSettings"
-            group="farm"
-            :current-account-name="currentAccountName"
-            :current-account-id="currentAccountId"
-            :loading="settingsLoading"
-            :saving="automationSaving"
-            :planting-strategy-options="plantingStrategyOptions"
-            :bag-fallback-strategy-options="BAG_FALLBACK_STRATEGY_OPTIONS"
-            :fertilizer-land-type-options="fertilizerLandTypeOptions"
-            :fertilizer-options="fertilizerOptions"
-            @save="onFeatureModuleSave"
-          />
+        <AccountFeatureSettings
+          v-else-if="activeTab === 'account-config'"
+          v-model:strategy="localStrategySettings"
+          v-model:automation="localAutomationSettings"
+          :current-account-name="currentAccountName"
+          :current-account-id="currentAccountId"
+          :loading="settingsLoading"
+          :saving="accountSettingsSaving"
+          :planting-strategy-options="plantingStrategyOptions"
+          :bag-fallback-strategy-options="bagFallbackStrategyOptions"
+          :strategy-preview-label="strategyPreviewLabel"
+          :fertilizer-land-type-options="fertilizerLandTypeOptions"
+          :fertilizer-options="fertilizerOptions"
+          @save="saveCurrentAccountSettings"
+        />
+        <div v-if="activeTab === 'account-config'" class="mt-4 flex justify-end">
+          <BaseButton
+            variant="secondary"
+            size="sm"
+            :loading="bulkAccountSettingsSaving"
+            :disabled="accountSettingsSaving || accounts.length === 0"
+            @click="saveSettingsToAllAccounts"
+          >
+            一键保存到所有账号
+          </BaseButton>
         </div>
 
-        <!-- 牧场设置：原「账号设置」的牧场模块（养殖/饲料/好友/偷取/集市/日常） -->
-        <div v-else-if="activeTab === 'ranch-config'" class="space-y-4">
-          <div v-if="settingsLoading" class="py-4 text-center text-gray-500">
-            <span class="i-carbon-circle-dash mx-auto mb-2 inline-block animate-spin text-2xl" />
-            <p>加载中...</p>
-          </div>
+        <GiftCodeRedeemPanel v-else-if="activeTab === 'giftcode'" />
 
-          <div v-else-if="!currentAccountId || loadedAccountId !== currentAccountId" class="py-8 text-center text-gray-500">
-            <div class="i-carbon-settings mx-auto mb-2 text-3xl text-gray-400" />
-            <p>{{ currentAccountId ? '牧场设置加载失败，请切换账号或刷新页面重试' : '请先选择账号' }}</p>
-          </div>
-
-          <AccountFeatureSettings
-            v-else
-            v-model:strategy="localStrategySettings"
-            v-model:automation="localAutomationSettings"
-            group="ranch"
-            :current-account-name="currentAccountName"
-            :current-account-id="currentAccountId"
-            :loading="settingsLoading"
-            :saving="automationSaving"
-            :planting-strategy-options="plantingStrategyOptions"
-            :bag-fallback-strategy-options="BAG_FALLBACK_STRATEGY_OPTIONS"
-            :fertilizer-land-type-options="fertilizerLandTypeOptions"
-            :fertilizer-options="fertilizerOptions"
-            @save="onFeatureModuleSave"
-          />
-        </div>
-
-        <!-- 活动设置：原「账号设置」的活动模块（节令小札/牧歌初启/奶茶/快乐不独享） -->
-        <div v-else-if="activeTab === 'activity-config'" class="space-y-4">
-          <div v-if="settingsLoading" class="py-4 text-center text-gray-500">
-            <span class="i-carbon-circle-dash mx-auto mb-2 inline-block animate-spin text-2xl" />
-            <p>加载中...</p>
-          </div>
-
-          <div v-else-if="!currentAccountId || loadedAccountId !== currentAccountId" class="py-8 text-center text-gray-500">
-            <div class="i-carbon-settings mx-auto mb-2 text-3xl text-gray-400" />
-            <p>{{ currentAccountId ? '活动设置加载失败，请切换账号或刷新页面重试' : '请先选择账号' }}</p>
-          </div>
-
-          <AccountFeatureSettings
-            v-else
-            v-model:strategy="localStrategySettings"
-            v-model:automation="localAutomationSettings"
-            group="events"
-            :current-account-name="currentAccountName"
-            :current-account-id="currentAccountId"
-            :loading="settingsLoading"
-            :saving="automationSaving"
-            :planting-strategy-options="plantingStrategyOptions"
-            :bag-fallback-strategy-options="BAG_FALLBACK_STRATEGY_OPTIONS"
-            :fertilizer-land-type-options="fertilizerLandTypeOptions"
-            :fertilizer-options="fertilizerOptions"
-            @save="onFeatureModuleSave"
-          />
-        </div>
-
-        <!-- 通知设置 -->
         <div v-else-if="activeTab === 'notification'" class="space-y-4">
-          <h3 class="text-lg text-gray-900 font-bold dark:text-gray-100">
-            通知设置
-          </h3>
-          <p class="text-xs text-gray-500 -mt-2 dark:text-gray-400">
-            账号离线后的推送渠道与清理策略
-          </p>
-          <section class="farm-card rounded-lg p-4">
-            <div class="mb-4 flex items-start gap-3">
-              <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-600 dark:bg-green-900/25 dark:text-green-400">
-                <span class="i-carbon-notification text-xl" />
-              </div>
-              <div>
-                <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
-                  下线提醒
-                </h4>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                  配置账号离线后的通知与清理
-                </p>
-              </div>
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="t-section-title">
+                离线设置
+              </h3>
+              <p class="mt-1 text-[var(--text-meta)] text-[var(--text-3)]">
+                配置账号离线后的通知渠道、消息内容与自动连回策略。
+              </p>
             </div>
-
-            <!-- 多渠道推送：一个实例可同时启用多个渠道，逐条测试、逐条开关。 -->
-            <PushChannelsManager
-              :config="localOffline"
-              :saving="offlineSaving || settingStore.supportsPushChannels === null"
-              :supports-channels="settingStore.supportsPushChannels !== false"
-              @save-channel="handleSaveChannel"
-            />
-
-            <!-- 发件箱是全局的：所有「邮箱」推送渠道共用这一份 SMTP 配置。 -->
-            <SmtpSettings class="mt-4" />
-
-            <!-- QQ 机器人推送：与邮件/钉钉等渠道并列，独立开关、独立绑定。 -->
-            <QQBotPushSettings class="mt-4" />
-
-            <fieldset class="mt-4">
-              <legend class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
-                通知类型
-              </legend>
-              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div class="flex items-center justify-between gap-3">
-                  <span class="text-sm text-gray-600 dark:text-gray-400">账号离线</span>
-                  <BaseSwitch v-model="localOffline.notificationTypes!.offline" label="账号离线" />
-                </div>
-                <div class="flex items-center justify-between gap-3">
-                  <span class="text-sm text-gray-600 dark:text-gray-400">神秘商人到货</span>
-                  <BaseSwitch v-model="localOffline.notificationTypes!.mysteryArrival" label="神秘商人到货" />
-                </div>
-                <div class="flex items-center justify-between gap-3">
-                  <span class="text-sm text-gray-600 dark:text-gray-400">神秘商人自动购买</span>
-                  <BaseSwitch v-model="localOffline.notificationTypes!.mysteryPurchase" label="神秘商人自动购买" />
-                </div>
-                <div class="flex items-center justify-between gap-3">
-                  <span class="text-sm text-gray-600 dark:text-gray-400">稀有商店购买</span>
-                  <BaseSwitch v-model="localOffline.notificationTypes!.rareShopPurchase" label="稀有商店购买" />
-                </div>
-              </div>
-            </fieldset>
-
-            <div class="grid grid-cols-1 mt-3 gap-3 sm:grid-cols-2">
-              <BaseInput
-                v-model="localOffline.title"
-                label="标题"
-                type="text"
-                placeholder="提醒标题"
-              />
-              <BaseInput
-                v-model.number="localOffline.offlineDeleteSec"
-                label="离线删除账号 (秒)"
-                type="number"
-                min="0"
-                placeholder="0 表示不删除"
-              />
-              <BaseInput
-                v-model="localOffline.msg"
-                label="内容"
-                type="text"
-                placeholder="提醒内容"
-                class="sm:col-span-2"
-              />
-            </div>
-
-            <div class="mt-3 flex justify-end gap-2 border-t pt-3 dark:border-gray-700">
-              <BaseButton
-                variant="primary"
-                size="sm"
-                :loading="offlineTesting"
-                :disabled="offlineSaving"
-                @click="handleTestOffline"
-              >
-                测试通知
-              </BaseButton>
-              <BaseButton
-                variant="primary"
-                size="sm"
-                :loading="offlineSaving"
-                :disabled="offlineTesting"
-                @click="handleSaveOffline"
-              >
-                保存下线提醒设置
-              </BaseButton>
-            </div>
-          </section>
+            <BaseButton size="sm" :loading="offlineSaving" :disabled="offlineTesting" @click="handleSaveOffline">
+              保存离线设置
+            </BaseButton>
+          </div>
+          <OfflineReminderCard
+            v-model:config="localOffline"
+            :channel-options="channelOptions"
+            :current-channel-doc-url="currentChannelDocUrl"
+            :saving="offlineSaving"
+            :testing="offlineTesting"
+            :show-save="false"
+            @open-docs="openChannelDocs"
+            @test="handleTestOffline"
+          />
+          <WxKickoutReloginCard
+            v-model:config="wxKickoutReloginConfig"
+            :status="wxKickoutReloginStatus"
+            :error="wxKickoutReloginError"
+            :saving="wxKickoutReloginSaving"
+            @save="saveWxKickoutRelogin"
+          />
         </div>
 
-        <!-- 全局设置 -->
-        <div v-else-if="activeTab === 'system-settings'" class="space-y-4">
-          <h3 class="text-lg text-gray-900 font-bold dark:text-gray-100">
-            全局设置
-          </h3>
-          <p class="text-xs text-gray-500 -mt-2 dark:text-gray-400">
-            服务器连接、时区与客户端设备参数，保存后下次登录生效
-          </p>
-
-          <section class="farm-card rounded-lg p-4">
-            <div class="mb-4 flex items-start gap-3">
-              <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-900/25 dark:text-blue-400">
-                <span class="i-carbon-settings-adjust text-xl" />
-              </div>
-              <div>
-                <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
-                  运行环境
-                </h4>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                  服务器连接、时区与客户端设备参数
-                </p>
-              </div>
+        <div v-else-if="activeTab === 'system'" class="space-y-5">
+          <div class="sticky top-0 z-10 flex items-center justify-between border border-[var(--surface-border)] rounded-xl bg-[var(--surface-1)] p-4 shadow-[var(--shadow-1)]">
+            <div>
+              <h3 class="t-section-title">
+                系统配置
+              </h3>
+              <p class="mt-1 text-[var(--text-meta)] text-[var(--text-3)]">
+                统一管理全局连接参数。
+              </p>
             </div>
+            <BaseButton size="sm" :loading="anySystemSaving" @click="saveSystemSettings">
+              保存系统配置
+            </BaseButton>
+          </div>
 
-            <div v-if="systemConfigLoading" class="py-8 text-center text-gray-500">
-              <span class="i-svg-spinners-90-ring-with-bg inline-block text-2xl" />
-            </div>
-            <div v-else class="space-y-3">
-              <div v-if="devicePresets.length" class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/30">
-                <label class="mb-2 block text-sm text-gray-700 font-medium dark:text-gray-300">设备预设</label>
-                <div class="flex flex-wrap gap-2">
-                  <NButton
-                    v-for="preset in devicePresets"
-                    :key="preset.id"
-                    size="small"
-                    :type="selectedPresetId === preset.id ? 'primary' : 'default'"
-                    :secondary="selectedPresetId !== preset.id"
-                    :title="preset.description"
-                    @click="applyDevicePreset(preset.id)"
-                  >
-                    {{ preset.name }}
-                  </NButton>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <BaseInput
-                  v-model="localSystemConfig.serverUrl"
-                  label="服务器地址"
-                  type="text"
-                  placeholder="wss://..."
-                />
-                <div>
-                  <BaseSelect
-                    v-model="localSystemConfig.timeZone"
-                    label="系统时区"
-                    :options="timeZoneOptions"
-                  />
-                  <p class="mt-1 text-xs text-gray-500 leading-relaxed dark:text-gray-400">
-                    礼包、任务、安静时段和日志均以此时区为准。
-                  </p>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/30">
-                  <label class="mb-2 block text-sm text-gray-700 font-medium dark:text-gray-300">平台</label>
-                  <div class="flex flex-wrap gap-2">
-                    <NButton
-                      v-for="option in platformOptions"
-                      :key="option.value"
-                      size="small"
-                      :type="localSystemConfig.platform === option.value ? 'primary' : 'default'"
-                      :secondary="localSystemConfig.platform !== option.value"
-                      @click="localSystemConfig.platform = option.value"
-                    >
-                      {{ option.label }}
-                    </NButton>
-                  </div>
-                </div>
-                <div class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/30">
-                  <label class="mb-2 block text-sm text-gray-700 font-medium dark:text-gray-300">系统</label>
-                  <div class="flex flex-wrap gap-2">
-                    <NButton
-                      v-for="option in osOptions"
-                      :key="option.value"
-                      size="small"
-                      :type="localSystemConfig.deviceInfo.os === option.value ? 'primary' : 'default'"
-                      :secondary="localSystemConfig.deviceInfo.os !== option.value"
-                      @click="localSystemConfig.deviceInfo.os = option.value; localSystemConfig.os = option.value"
-                    >
-                      {{ option.label }}
-                    </NButton>
-                  </div>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <BaseInput
-                  v-model="localSystemConfig.deviceInfo.clientVersion"
-                  label="QQ 客户端版本"
-                  type="text"
-                  :placeholder="defaultSystemConfig.deviceInfo.clientVersion || '从服务器加载中...'"
-                />
-                <BaseInput
-                  v-model="localSystemConfig.wxClientVersion"
-                  label="微信客户端版本"
-                  type="text"
-                  :placeholder="defaultSystemConfig.wxClientVersion || '从服务器加载中...'"
-                />
-                <BaseInput
-                  v-model="localSystemConfig.deviceInfo.sysSoftware"
-                  label="系统版本"
-                  type="text"
-                  placeholder="Windows 10"
-                />
-                <BaseInput
-                  v-model="localSystemConfig.deviceInfo.deviceId"
-                  label="设备标识"
-                  type="text"
-                  placeholder="DESKTOP-PC<WPC>"
-                />
-                <BaseInput
-                  v-model="localSystemConfig.deviceInfo.memory"
-                  label="内存 (MB)"
-                  type="text"
-                  placeholder="16384"
-                />
-                <BaseInput
-                  v-model="localSystemConfig.deviceInfo.network"
-                  label="网络"
-                  type="text"
-                  placeholder="wifi"
-                />
-                <BaseInput
-                  v-model="localSystemConfig.deviceInfo.userAgent"
-                  label="User-Agent"
-                  type="text"
-                  placeholder="Mozilla/5.0 ..."
-                />
-              </div>
-
-              <div class="flex justify-end gap-2 border-t pt-3 dark:border-gray-700">
-                <BaseButton variant="primary" size="sm" :loading="systemConfigSaving" @click="handleResetSystemConfig">
-                  重置
-                </BaseButton>
-                <BaseButton variant="primary" size="sm" :loading="systemConfigSaving" @click="handleSaveSystemConfig">
-                  保存运行环境
-                </BaseButton>
-              </div>
-            </div>
-          </section>
-
-          <section class="farm-card rounded-lg p-4">
-            <div class="mb-4 flex items-start gap-3">
-              <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-900/25 dark:text-amber-400">
-                <span class="i-carbon-password text-xl" />
-              </div>
-              <div>
-                <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
-                  修改管理员密码
-                </h4>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                  更新后台管理登录凭据
-                </p>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <BaseInput
-                v-model="passwordForm.old"
-                label="当前密码"
-                type="password"
-                placeholder="当前管理员密码"
-              />
-              <BaseInput
-                v-model="passwordForm.new"
-                label="新密码"
-                type="password"
-                placeholder="至少 6 位"
-              />
-              <BaseInput
-                v-model="passwordForm.confirm"
-                label="确认新密码"
-                type="password"
-                placeholder="再次输入新密码"
-              />
-            </div>
-
-            <div class="mt-3 flex items-center justify-end border-t pt-3 dark:border-gray-700">
-              <BaseButton
-                variant="primary"
-                size="sm"
-                :loading="passwordSaving"
-                @click="handleChangePassword"
-              >
-                修改管理员密码
-              </BaseButton>
-            </div>
-          </section>
-
-          <!-- 口令码兑换：抓包定位到的独立服务 GiftCodeService.RedeemGiftCode，多账号串行兑换 -->
-          <GiftCodeRedeemCard />
-
-          <!-- 官方资源热同步：CDN 拉配置/图标写覆盖层并热重载。
-               面板自身没有标题栏（上游是套在 SettingsSection 里），本地 tab 版没有那个组件，
-               这里用本地 farm-card 风格补一层，保持与本分区其它卡片一致。 -->
-          <section class="farm-card rounded-lg p-4">
-            <div class="mb-4 flex items-start gap-3">
-              <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-400">
-                <span class="i-carbon-cloud-download text-xl" />
-              </div>
-              <div class="min-w-0">
-                <h3 class="text-base text-gray-900 font-semibold dark:text-gray-100">
-                  官方资源同步
-                </h3>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
-                  从官方 CDN 拉取新版配置表、物品与作物图标及变异贴图，写入独立覆盖层并热重载生效
-                </p>
-              </div>
-            </div>
-            <GameResourceSyncPanel />
-          </section>
+          <AdminSystemPanel
+            v-model:local-system-config="localSystemConfig"
+            :show-heading="false"
+            :show-save="false"
+            :default-system-config="defaultSystemConfig"
+            :platform-options="platformOptions"
+            :os-options="osOptions"
+            :system-config-saving="systemConfigSaving"
+            @reset-system="handleResetSystemConfig"
+          />
         </div>
-
-        <!-- 连接与设备 -->
-        <div v-else-if="activeTab === 'system'" class="space-y-4">
-          <h3 class="text-lg text-gray-900 font-bold dark:text-gray-100">
-            连接与设备
-          </h3>
-          <p class="text-xs text-gray-500 -mt-2 dark:text-gray-400">
-            添加账号时可用的扫码登录方式与 NapCat 接口参数
-          </p>
-
-          <section class="farm-card rounded-lg p-4">
-            <div class="mb-4 flex items-start gap-3">
-              <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-600 dark:bg-violet-900/25 dark:text-violet-400">
-                <span class="i-carbon-login text-xl" />
-              </div>
-              <div>
-                <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
-                  登录设置
-                </h4>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                  控制添加账号时可用的扫码登录方式
-                </p>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/30">
-                <BaseSwitch v-model="localLoginSettings.wechatQrLogin" label="微信扫码登录" />
-              </div>
-              <div class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/30">
-                <BaseSwitch v-model="localLoginSettings.qqQrLogin" label="QQ扫码登录" />
-              </div>
-            </div>
-
-            <div
-              v-if="localLoginSettings.qqQrLogin"
-              class="grid grid-cols-1 mt-4 gap-3 border border-gray-200 rounded-lg bg-gray-50/70 p-4 sm:grid-cols-2 dark:border-gray-700 dark:bg-gray-900/30"
-            >
-              <BaseInput
-                v-model="localLoginSettings.napCatEndpoint"
-                label="NapCat接口地址"
-                type="text"
-                placeholder="http://127.0.0.1:6099"
-              />
-              <BaseInput
-                v-model="localLoginSettings.napCatSignature"
-                label="NapCat接口签名"
-                type="password"
-                placeholder="请输入 NapCat 接口签名"
-              />
-            </div>
-
-            <div class="mt-3 flex justify-end border-t pt-3 dark:border-gray-700">
-              <BaseButton
-                variant="primary"
-                size="sm"
-                :loading="loginSettingsSaving"
-                @click="handleSaveLoginSettings"
-              >
-                保存登录设置
-              </BaseButton>
-            </div>
-          </section>
-        </div>
-
-        <!-- 版本与更新：在线更新 + 历史版本回滚 -->
-        <VersionUpdatePanel v-else-if="activeTab === 'system-update'" />
       </div>
     </div>
 
@@ -1364,141 +439,8 @@ async function handleResetSystemConfig() {
       :is-alert="modalConfig.isAlert"
       confirm-text="知道了"
       @confirm="modalVisible = false"
+      @close="modalVisible = false"
       @cancel="modalVisible = false"
     />
   </div>
 </template>
-
-<style scoped>
-.settings-workspace {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-}
-.settings-navigation {
-  position: sticky;
-  top: 12px;
-  padding: 12px 8px;
-  border: 1px solid var(--surface-border);
-  border-radius: 8px;
-  background: var(--surface-1);
-}
-.settings-navigation-label {
-  padding: 3px 12px 10px;
-  color: var(--muted-text);
-  font-size: 12px;
-  letter-spacing: 0;
-}
-.settings-categories {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.settings-category {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  padding: 10px 12px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  text-align: left;
-  color: var(--muted-text);
-  font-size: 13px;
-  transition:
-    background 150ms,
-    color 150ms,
-    border-color 150ms;
-}
-/* 图标盒定宽：paw 这类实心图标本来就比线性图标胖，不定宽会让每格文字起点错开。 */
-.settings-category-icon {
-  display: flex;
-  /* 用 flex-basis 定宽：uno 的 .i-carbon-* 自带 width:1em，会盖掉同特异性里的 width。 */
-  flex: 0 0 18px;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  font-size: 18px;
-}
-.settings-category-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.settings-category:hover {
-  background: var(--surface-2);
-  color: var(--theme-primary);
-}
-.settings-category[aria-pressed='true'] {
-  border-color: #e0e9d4;
-  background: #edf3e4;
-  color: var(--theme-primary);
-  font-weight: 650;
-}
-.settings-body {
-  min-width: 0;
-}
-.settings-body :deep(.rounded-lg.bg-white),
-.settings-body :deep(.rounded-xl.bg-white) {
-  border-color: var(--surface-border);
-  border-radius: 8px;
-  background: var(--surface-1);
-  box-shadow: var(--surface-shadow-soft);
-}
-@media (max-width: 1100px) {
-  .settings-workspace {
-    grid-template-columns: 160px minmax(0, 1fr);
-    gap: 16px;
-  }
-}
-@media (max-width: 767px) {
-  .settings-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
-  }
-  .settings-navigation {
-    position: static;
-    padding: 7px;
-  }
-  .settings-navigation-label {
-    display: none;
-  }
-  /*
-   * 手机端：固定三列网格，列宽一律均分。
-   * 之前是 flex-wrap + flex:1 0 auto，每格宽度由自身标签字数决定，
-   * 「版本与更新」比「好友申请」宽，换行后三列就对不上，图标也跟着漂。
-   * 交给 grid 之后单元格只跟列宽走，9 个入口正好三行三列。
-   */
-  .settings-categories {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 4px;
-  }
-  .settings-category {
-    flex: none;
-    justify-content: flex-start;
-    gap: 6px;
-    min-width: 0;
-    min-height: 40px;
-    padding: 8px;
-    white-space: nowrap;
-  }
-}
-
-/* 320px 窄屏：列宽只剩 92px，缩字号 + 收内边距 + 缩图标，把「连接与设备」留在单行。 */
-@media (max-width: 359px) {
-  .settings-category {
-    gap: 4px;
-    padding: 8px 4px;
-    font-size: 12px;
-  }
-  .settings-category-icon {
-    flex-basis: 16px;
-    width: 16px;
-    height: 16px;
-    font-size: 16px;
-  }
-}
-</style>

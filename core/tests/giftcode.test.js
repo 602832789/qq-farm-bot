@@ -1,7 +1,6 @@
-// 数据目录指向临时区：否则测试会通过真实 logger 往 core/data/logs 里追加日志。
-require('./helpers/isolate-data');
-
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 
 const { loadProto, types } = require('../dist/utils/proto');
@@ -197,4 +196,50 @@ test('proto 类型已注册：请求可解码回原文，Reply 可解 items', as
     assert.equal(decoded.code, 'FARM2026');
     // 空 Reply 也要能安全解码（成功时 body 可能为空）
     assert.doesNotThrow(() => types.GiftCodeRedeemReply.decode(Buffer.alloc(0)));
+});
+
+test('口令兑换链路从 worker API 到 admin 路由完整接线', () => {
+    const repoRoot = path.resolve(__dirname, '../..');
+    const touchedPaths = [
+        'core/src/proto/giftcode.proto',
+        'core/src/services/giftcode.ts',
+        'core/src/utils/proto.ts',
+        'core/src/core/worker-api.ts',
+        'core/src/runtime/data-provider.ts',
+        'core/src/controllers/admin/index.ts',
+        'core/src/controllers/admin/giftcode-routes.ts',
+        'web/src/components/GiftCodeRedeemPanel.vue',
+        'web/src/views/Personal.vue',
+        'docs/giftcode-20261201.md',
+        'docs/tsdk-runtime.md',
+        'docs/README.md',
+        'README.md',
+    ];
+    for (const relative of touchedPaths) {
+        assert.ok(fs.existsSync(path.resolve(repoRoot, relative)), `${relative} 必须存在`);
+    }
+    const src = relative => fs.readFileSync(path.resolve(__dirname, '..', relative), 'utf8');
+    const proto = src('src/proto/giftcode.proto');
+    assert.match(proto, /service GiftCodeService/);
+    assert.match(proto, /RedeemGiftCodeRequest/);
+
+    const protoLoader = src('src/utils/proto.ts');
+    assert.match(protoLoader, /getResourcePath\('proto', 'giftcode\.proto'\)/);
+    assert.match(protoLoader, /types\.GiftCodeRedeemRequest/);
+    assert.match(protoLoader, /types\.CoreItem/);
+
+    const workerApi = src('src/core/worker-api.ts');
+    assert.match(workerApi, /case 'redeemGiftCode'/);
+    assert.match(workerApi, /services\/giftcode'\)\.redeemGiftCode/);
+
+    const provider = src('src/runtime/data-provider.ts');
+    assert.match(provider, /redeemGiftCode: \(accountRef: string, code: unknown\)/);
+
+    const adminIndex = src('src/controllers/admin/index.ts');
+    assert.match(adminIndex, /mountGiftCodeRoutes\(app, ctx\)/);
+
+    const routes = src('src/controllers/admin/giftcode-routes.ts');
+    assert.match(routes, /app\.post\('\/api\/giftcode\/redeem'/);
+    assert.match(routes, /MAX_ACCOUNTS_PER_REQUEST = 20/);
+    assert.match(routes, /ACCOUNT_GAP_MS = 400/);
 });

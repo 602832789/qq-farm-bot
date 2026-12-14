@@ -4,6 +4,8 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const auto = require('../dist/services/travel-auto');
 const {
@@ -11,13 +13,16 @@ const {
     isTravelAutomationEnabled,
     rankTravelDogs,
     canTravel,
-    canTravelIgnoringGuard,
     canGuard,
+    pickTripDog,
+    guardDogIdOf,
     pickTravelFood,
     pickTravelToy,
     isTraveling,
     travelWhiteList,
 } = auto;
+// 静态契约：core/src/services/travel-auto.ts
+const TRAVEL_AUTO_SOURCE = path.resolve(__dirname, '../src/services/travel-auto.ts');
 
 function dog(id, extra = {}) {
     return {
@@ -152,9 +157,6 @@ test('按旅行加点降序排狗；休息倒计时、守护、旅行中、疲�
     assert.deepEqual(rankTravelDogs(dogs).map(row => row.id), ['90031', '90021', '90011', '90003', '90001']);
     assert.equal(canTravel(dogs[0]), true);
     assert.equal(canTravel(dogs[1]), false, '守护中');
-    // 守护中只是被农场占用，收回后就能出游 —— 选狗循环用的是这个判据
-    assert.equal(canTravelIgnoringGuard(dogs[1]), true, '守护狗收回后可出游');
-    assert.equal(canTravelIgnoringGuard(dogs[2]), false, '休息中即使收回也不能出游');
     assert.equal(canTravel(dogs[2]), false, '休息中');
     assert.equal(canTravel(dogs[4]), false, '旅行中');
     assert.equal(canTravel(dogs[5]), false, '未解锁');
@@ -162,9 +164,7 @@ test('按旅行加点降序排狗；休息倒计时、守护、旅行中、疲�
     assert.equal(canTravel(dog(90099, { restRemainingSec: 300 })), false);
     assert.equal(canGuard(dogs[0], '90031'), true);
     assert.equal(canGuard(dogs[0], '90001'), false, '不能让出游狗自己看护');
-    // 休息中的狗可以看家：2026-12-12 实网对休息 182 分钟的斑点狗发 DeployDog 服务端直接受理
-    assert.equal(canGuard(dogs[2], '90031'), true, '休息中也能看护');
-    assert.equal(canGuard(dogs[4], '90031'), false, '旅行中不能看护');
+    assert.equal(canGuard(dogs[2], '90031'), true, '休息中的狗实网也能点看护，不能当报废');
 
     assert.equal(isTraveling({ dogs: [dog(90031, { busy: true })], trip: {} }), true);
     assert.equal(isTraveling({ dogs: [dog(90031)], trip: { remainingSec: 1200 } }), true);
@@ -205,6 +205,43 @@ test('总开关与功能开关', () => {
     assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true }), true);
     // 旧的自动出游开关只是兼容字段，不再参与判断
     assert.equal(isTravelAutomationEnabled({ travel_auto_enabled: true, travel_auto_start_trip: false }), true);
+    // 活动开始前、结束后、边界时刻都不排程，即便历史配置里开关仍开着。
+    assert.equal(isTravelAutomationEnabled(DEFAULT_FLAGS, auto.TRAVEL_ACTIVITY_BEGIN_SEC - 1), false);
+    assert.equal(isTravelAutomationEnabled(DEFAULT_FLAGS, auto.TRAVEL_ACTIVITY_BEGIN_SEC), true);
+    assert.equal(isTravelAutomationEnabled(DEFAULT_FLAGS, auto.TRAVEL_ACTIVITY_END_SEC), true);
+    assert.equal(isTravelAutomationEnabled(DEFAULT_FLAGS, auto.TRAVEL_ACTIVITY_END_SEC + 1), false);
+});
+
+test('按加点降序选出游狗：守护中的标记召回，休息中的跳过继续往下找', () => {
+    const dogs = [
+        dog(90003, { speed: 200, speedBonus: 2, resting: true, restRemainingSec: 3600 }),
+        dog(90031, { speed: 500, speedBonus: 5, guarding: true }),
+        dog(90021, { speed: 300, speedBonus: 3 }),
+        dog(90011, { speed: 100, speedBonus: 1, busy: true, state: 2 }),
+    ];
+    // 关闭换岗：跳过守护与休息，选下一只空闲狗
+    assert.equal(pickTripDog(dogs).dog.id, '90021');
+    assert.equal(pickTripDog(dogs).needWithdraw, false);
+    // 开启换岗：降序遍历中先遇到守护中的高加点狗，召回后由它出游
+    const picked = pickTripDog(dogs, true);
+    assert.equal(picked.dog.id, '90031');
+    assert.equal(picked.needWithdraw, true, '循环到守护中的狗先召回');
+    // 高加点狗休息、其余狗都不可用时仍要能找到守护中的那条
+    assert.equal(pickTripDog([dogs[0], dogs[1]], true).dog.id, '90031');
+    assert.equal(pickTripDog([dogs[0], dogs[3]], true), null);
+    assert.equal(guardDogIdOf({ guardDogId: '90031', dogs }), '90031');
+    assert.equal(guardDogIdOf({ guardDogId: '', dogs }), '90031', 'guardDogId 缺失时按 guarding 兜底');
+    assert.equal(guardDogIdOf({ guardDogId: '', dogs: [dog(90021)] }), '');
+    // 守护中的狗 state 也是 0，不能被当成空闲狗再点一次看护
+    assert.equal(canGuard(dogs[1], '90021'), false, '守护中的狗不能再点看护');
+    assert.equal(canGuard(dogs[2], '90031'), true);
+});
+
+test('源码按降序选狗并在出发后补看护位（静态契约）', () => {
+    const source = fs.readFileSync(TRAVEL_AUTO_SOURCE, 'utf8');
+    assert.match(source, /export function pickTripDog/);
+    assert.match(source, /if \(guardPresent\(after\)\)/);
+    assert.doesNotMatch(source, /didWithdraw/);
 });
 
 // ===== 一轮自动化 =====
@@ -392,21 +429,46 @@ test('关闭总开关才不发写请求；旧自动出游开关不再生效', as
     assert.ok(h2.names().includes('place-item'), '总开关开启时仍应自动出游');
 });
 
-// ===== 选狗：守护中的狗循环到就收回，出发后补看护 =====
+test('活动结束后把旅行开关归一化为关闭，边界时刻保持原值', () => {
+    const { normalizeTravelSwitches, isTravelActivityActive, TRAVEL_ACTIVITY_BEGIN_SEC, TRAVEL_ACTIVITY_END_SEC } =
+        require('../dist/config/travel-activity-window');
+    const flags = {
+        travel_auto_enabled: true,
+        travel_auto_claim_letter: true,
+        travel_auto_start_trip: true,
+        travel_auto_buy_allow_gold: true,
+        travel_auto_buy_allow_diamond: false,
+        star_solar_claim: true,
+    };
+    normalizeTravelSwitches(flags, TRAVEL_ACTIVITY_END_SEC);
+    assert.equal(flags.travel_auto_enabled, true, '结束时刻仍有效');
+    normalizeTravelSwitches(flags, TRAVEL_ACTIVITY_END_SEC + 1);
+    for (const key of ['travel_auto_enabled', 'travel_auto_claim_letter', 'travel_auto_start_trip', 'travel_auto_buy_allow_gold'])
+        assert.equal(flags[key], false, `${key} 应被归一化关闭`);
+    assert.equal(flags.star_solar_claim, true, '其它活动开关不受影响');
+    assert.equal(isTravelActivityActive(TRAVEL_ACTIVITY_BEGIN_SEC - 1), false);
+    assert.equal(isTravelActivityActive(TRAVEL_ACTIVITY_BEGIN_SEC), true);
+    assert.equal(isTravelActivityActive(TRAVEL_ACTIVITY_END_SEC), true);
+    assert.equal(isTravelActivityActive(TRAVEL_ACTIVITY_END_SEC + 1), false);
+});
 
-test('两只狗：高加点在休息、低加点在守护 → 收回守护狗让它出游（旧逻辑永远 no-dog）', async () => {
-    // 2026-12-12 沐月-微信实测：比熊 休息剩余 477 分钟、牧羊犬 守护中，自动化天天 no-dog。
-    const state = baseState({
+// ===== 出游选狗与看护换岗 =====
+
+/** 两条狗：高加点的刚回来在休息，低加点的正在守护 —— 用户现场的场景。 */
+function restAndGuardState() {
+    return baseState({
         guardDogId: '90003',
         dogs: [
-            dog(90031, { speed: 500, speedBonus: 5, resting: true, restRemainingSec: 477 * 60 }),
+            dog(90031, { speed: 500, speedBonus: 5, resting: true, restRemainingSec: 3540 }),
             dog(90003, { speed: 200, speedBonus: 2, guarding: true }),
         ],
-        foods: [food(5, { owned: 1 })],
+        foods: [food(5, { level: 5, owned: 1 })],
         toys: [],
     });
-    const h = harness(state, {
-        passState: () => ({ claimable: [] }),
+}
+
+test('高加点狗休息、次高加点狗守护时仍会召回并出游，不让本轮空转', async () => {
+    const h = harness(restAndGuardState(), {
         'withdraw-guard': cur => ({
             ...cur,
             guardDogId: '',
@@ -416,186 +478,155 @@ test('两只狗：高加点在休息、低加点在守护 → 收回守护狗让
             ...cur,
             dogs: cur.dogs.map(row => row.id === '90003' ? { ...row, busy: true, state: 2 } : row),
         }),
+        passState: () => ({ claimable: [] }),
     });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
     assert.deepEqual(h.names(), ['withdraw-guard', 'place-item', 'deploy-guard']);
-    assert.equal(result.trip, 1);
     assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90003');
-    assert.ok(h.logs.some(row => /已收回守护中的/.test(row.message)));
-    // 剩下那只虽然在休息，但休息中的狗可以看家（实网已验证），所以守护位不空着
+    assert.equal(result.trip, 1);
+    assert.equal(result.guard, 1, '休息中的另一只实网也能点看护，不白丢守护位');
     assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
-    assert.equal(result.guard, 1);
 });
 
-test('守护狗加点高于后面的空闲狗：先收回守护狗出游，再让空闲狗看护', async () => {
+test('降序先遇到守护中的狗就召回出游，出发后让剩下的空闲狗看护', async () => {
     const state = baseState({
-        guardDogId: '90021',
+        guardDogId: '90031',
         dogs: [
-            dog(90031, { speed: 500, speedBonus: 5, resting: true, restRemainingSec: 3600 }),
-            dog(90021, { speed: 300, speedBonus: 3, guarding: true }),
+            dog(90031, { speed: 500, speedBonus: 5, guarding: true }),
             dog(90003, { speed: 200, speedBonus: 2 }),
+            dog(90011, { speed: 100, speedBonus: 1 }),
         ],
-        foods: [food(5, { owned: 1 })],
+        foods: [food(5, { level: 5, owned: 1 })],
         toys: [],
     });
     const h = harness(state, {
-        passState: () => ({ claimable: [] }),
         'withdraw-guard': cur => ({
             ...cur,
             guardDogId: '',
-            dogs: cur.dogs.map(row => row.id === '90021' ? { ...row, guarding: false } : row),
+            dogs: cur.dogs.map(row => row.id === '90031' ? { ...row, guarding: false } : row),
         }),
-        'place-item': cur => ({
-            ...cur,
-            dogs: cur.dogs.map(row => row.id === '90021' ? { ...row, busy: true, state: 2 } : row),
-        }),
-    });
-    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.deepEqual(h.names(), ['withdraw-guard', 'place-item', 'deploy-guard']);
-    assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90021', '按加点优先，不是跳过守护狗用低加点');
-    // 看护按加点降序挑：休息中的高加点狗也能看家，优先用它而不是低加点的空闲狗
-    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
-    assert.equal(result.guard, 1);
-});
-
-test('出发时农场本来没有守护犬：出游成功后自动让剩下的狗看护', async () => {
-    const state = baseState({ guardDogId: '', foods: [food(5, { owned: 1 })], toys: [] });
-    const h = harness(state, {
-        passState: () => ({ claimable: [] }),
         'place-item': cur => ({
             ...cur,
             dogs: cur.dogs.map(row => row.id === '90031' ? { ...row, busy: true, state: 2 } : row),
         }),
+        passState: () => ({ claimable: [] }),
+    });
+    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
+    assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90031', '召回的高加点狗出游');
+    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90003', '剩余狗里按加点降序选看护');
+    assert.equal(result.guard, 1);
+});
+
+test('本轮没有召回过守护狗，但守护位空着时出发后也要补看护', async () => {
+    const state = baseState({
+        guardDogId: '',
+        foods: [food(5, { level: 5, owned: 1 })],
+        toys: [],
+    });
+    const h = harness(state, {
+        'place-item': cur => ({
+            ...cur,
+            dogs: cur.dogs.map(row => row.id === '90031' ? { ...row, busy: true, state: 2 } : row),
+        }),
+        passState: () => ({ claimable: [] }),
     });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
     assert.deepEqual(h.names(), ['place-item', 'deploy-guard']);
+    assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90031');
     assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90003');
     assert.equal(result.guard, 1);
 });
 
-test('换岗开关关闭：不收回守护狗、不自动补看护，用空闲的高加点狗出游', async () => {
+test('出发后已有守护狗时不重复发 DeployDog', async () => {
     const state = baseState({
         guardDogId: '90003',
-        dogs: [
-            dog(90031, { speed: 500, speedBonus: 5 }),
-            dog(90003, { speed: 200, speedBonus: 2, guarding: true }),
-        ],
-        foods: [food(5, { owned: 1 })],
+        dogs: [dog(90003, { speed: 200, speedBonus: 2, guarding: true }), dog(90031, { speed: 500, speedBonus: 5 })],
+        foods: [food(5, { level: 5, owned: 1 })],
         toys: [],
     });
     const h = harness(state, {
-        passState: () => ({ claimable: [] }),
         'place-item': cur => ({
             ...cur,
             dogs: cur.dogs.map(row => row.id === '90031' ? { ...row, busy: true, state: 2 } : row),
         }),
+        passState: () => ({ claimable: [] }),
     });
-    await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_guard_swap: false }, h.deps);
-    assert.ok(!h.names().includes('withdraw-guard'));
+    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
+    assert.equal(result.trip, 1);
+    assert.equal(result.guard, 0);
+    assert.ok(!h.names().includes('withdraw-guard'), '空闲高加点狗可直接出游，不用召回守护狗');
     assert.ok(!h.names().includes('deploy-guard'));
-    assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90031');
+    assert.ok(h.logs.some(row => /已有宠物犬在看护/.test(row.message)));
 });
 
-test('no-dog 日志列出每只狗的真实原因（休息 / 守护），不再只说休息', async () => {
+test('关闭看护换岗：守护中的狗不召回，跳过说明给出开启提示', async () => {
+    const h = harness(restAndGuardState(), { passState: () => ({ claimable: [] }) });
+    await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_guard_swap: false }, h.deps);
+    assert.deepEqual(h.names(), []);
+    assert.ok(h.logs.some(row => /看护换岗/.test(row.message)));
+});
+
+test('收回后仍不能出游且没有别的狗能出门时，把守护位还给原狗', async () => {
     const state = baseState({
         guardDogId: '90003',
         dogs: [
-            dog(90031, { speedBonus: 5, resting: true, restRemainingSec: 477 * 60 }),
-            dog(90003, { speedBonus: 2, guarding: true }),
+            dog(90031, { speed: 500, speedBonus: 5, resting: true, restRemainingSec: 3540 }),
+            dog(90003, { speed: 200, speedBonus: 2, guarding: true }),
         ],
-        toys: [],
-    });
-    const h = harness(state, { passState: () => ({ claimable: [] }) });
-    await runTravelAutomation({ ...DEFAULT_FLAGS, travel_auto_guard_swap: false }, h.deps);
-    const log = h.logs.find(row => /没有可出游的宠物犬/.test(row.message));
-    assert.ok(log, '应当留下 no-dog 日志');
-    assert.match(log.message, /狗90031 休息剩余 477 分钟/);
-    assert.match(log.message, /狗90003 守护中/);
-});
-
-test('收回后的狗休息没结束：按新快照跳过它，改用下一只出游', async () => {
-    // 实网现象：休息中的狗也能看护，所以「休息 + 守护」会同时出现；
-    // 收回只解除守护，休息倒计时没走完的狗收回后依旧是休息中。
-    const state = baseState({
-        guardDogId: '90031',
-        dogs: [
-            dog(90031, { speedBonus: 5, guarding: true }),
-            dog(90003, { speedBonus: 2 }),
-        ],
+        foods: [food(5, { level: 5, owned: 1 })],
         toys: [],
     });
     const h = harness(state, {
-        passState: () => ({ claimable: [] }),
+        // 实网：WithdrawDog 只解除守护占用，收回后这只狗补上了休息倒计时
         'withdraw-guard': cur => ({
             ...cur,
             guardDogId: '',
-            dogs: cur.dogs.map(row => String(row.id) === '90031'
-                ? { ...row, guarding: false, resting: true, restRemainingSec: 3600 }
+            dogs: cur.dogs.map(row => row.id === '90003'
+                ? { ...row, guarding: false, resting: true, restRemainingSec: 1800 }
                 : row),
         }),
-    });
-    await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.deepEqual(h.names(), ['withdraw-guard', 'place-item', 'deploy-guard'],
-        '收回后它休息中不能出游，应换低加点的那只，再让它回去看护');
-    assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90003');
-    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
-    assert.ok(h.logs.some(row => /收回后仍不能出游（狗90031 休息剩余 60 分钟）/.test(row.message)));
-});
-
-test('收回后所有狗都不可出游：不出发，并把看守位恢复', async () => {
-    const state = baseState({
-        guardDogId: '90031',
-        dogs: [
-            dog(90031, { speedBonus: 5, guarding: true }),
-            dog(90003, { speedBonus: 2, resting: true, restRemainingSec: 7200 }),
-        ],
-        toys: [],
-    });
-    const h = harness(state, {
         passState: () => ({ claimable: [] }),
-        'withdraw-guard': cur => ({
-            ...cur,
-            guardDogId: '',
-            dogs: cur.dogs.map(row => String(row.id) === '90031'
-                ? { ...row, guarding: false, resting: true, restRemainingSec: 3600 }
-                : row),
-        }),
     });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.equal(result.trip, 0);
-    assert.deepEqual(h.names(), ['withdraw-guard', 'deploy-guard'], '收回后没狗可出游，要把守护位还回去');
-    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031');
-    assert.ok(h.logs.some(row => /已让「狗90031」恢复看护/.test(row.message)));
-    const log = h.logs.find(row => /没有可出游的宠物犬/.test(row.message));
-    assert.ok(log, '应当留下 no-dog 日志');
-    assert.match(log.message, /狗90031 休息剩余 60 分钟/);
-    assert.match(log.message, /狗90003 休息剩余 120 分钟/);
-});
-
-test('收回后另一只狗已变成旅行中：不拿收回前的旧快照出发', async () => {
-    // refresh 回来的新快照里 90003 已在路上；旧实现继续 for 旧数组，会拿它再发一次出发
-    const state = baseState({
-        guardDogId: '90031',
-        dogs: [
-            dog(90031, { speedBonus: 5, guarding: true }),
-            dog(90003, { speedBonus: 2 }),
-        ],
-        toys: [],
-    });
-    const h = harness(state, {
-        passState: () => ({ claimable: [] }),
-        'withdraw-guard': cur => ({
-            ...cur,
-            guardDogId: '',
-            dogs: cur.dogs.map(row => String(row.id) === '90031'
-                ? { ...row, guarding: false, resting: true, restRemainingSec: 3600 }
-                : { ...row, busy: true, state: 2 }),
-        }),
-    });
-    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.equal(result.trip, 0);
-    assert.ok(!h.names().includes('place-item'), '不能拿过期快照里的空闲狗去出发');
     assert.deepEqual(h.names(), ['withdraw-guard', 'deploy-guard']);
+    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90003', '守护位还给原狗');
+    assert.equal(result.trip, 0);
+    assert.ok(h.logs.some(row => /恢复看护/.test(row.message)));
+    assert.ok(h.logs.some(row => /休息剩余 30 分钟/.test(row.message)), '跳过原因要写清真实原因');
+});
+
+test('出发回包带 autoSettled 时补一条自动领结算日志', async () => {
+    const h = harness(baseState({ foods: [food(5, { level: 5, owned: 1 })], toys: [] }), {
+        passState: () => ({ claimable: [] }),
+    });
+    h.deps.placeTravelItem = async (input) => {
+        h.calls.push({ name: 'place-item', value: input });
+        return { autoSettled: true };
+    };
+    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
+    assert.equal(result.trip, 1);
+    assert.ok(h.logs.some(row => /已自动领取并重新出发/.test(row.message)));
+});
+
+test('收回回包已确认但守护位快照滞后时，仍按回包出游', async () => {
+    const state = restAndGuardState();
+    const h = harness(state, {
+        // 故意不更新 cur：模拟 GetDogInfo 仍带回刚收回的那只狗
+        'place-item': cur => ({
+            ...cur,
+            guardDogId: '',
+            dogs: cur.dogs.map(row => row.id === '90003' ? { ...row, guarding: false, busy: true, state: 2 } : row),
+        }),
+        passState: () => ({ claimable: [] }),
+    });
+    h.deps.withdrawTravelDog = async () => {
+        h.calls.push({ name: 'withdraw-guard', value: {} });
+        return { ok: true, dogId: '90003', guardDogId: '' };
+    };
+    const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
+    assert.equal(result.trip, 1);
+    assert.equal(h.calls.find(call => call.name === 'place-item').value.dogId, '90003');
+    assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90031', '休息中的另一只仍可看护');
 });
 
 // ===== 初始道具（见面礼）=====

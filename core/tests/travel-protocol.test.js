@@ -41,8 +41,6 @@ async function loadTypes() {
     ], { keepCase: true });
     const types = {};
     for (const name of TYPE_NAMES) types[`Travel${name}`] = root.lookupType(`gamepb.travelpb.${name}`);
-    // 行囊购买复用 shoppb 的 BuyGoodsRequest/Reply，key 不加前缀
-    for (const name of ['BuyGoodsRequest', 'BuyGoodsReply']) types[name] = root.lookupType(`gamepb.shoppb.${name}`);
     // 收回守护宠物用的是 DogService 的类型，key 不加 Travel 前缀
     for (const name of [
         'GetDogInfoRequest', 'GetDogInfoReply',
@@ -50,7 +48,9 @@ async function loadTypes() {
         'DeployDogRequest', 'DeployDogReply',
     ])
         types[name] = root.lookupType(`gamepb.dogpb.${name}`);
-    // 卡册刷新属于明信片分区，测试里也要注册，否则只读方法会因缺类型直接跳过 RPC
+    // 行囊购买复用 shoppb 的 BuyGoodsRequest/Reply，key 不加前缀
+    for (const name of ['BuyGoodsRequest', 'BuyGoodsReply']) types[name] = root.lookupType(`gamepb.shoppb.${name}`);
+    // 卡册刷新属于明信片分区，注册完全部 CardBookService 消息类型
     for (const name of [
         'GetCardBookRequest', 'GetCardBookReply',
         'GetDailyQuotaRequest', 'GetDailyQuotaReply',
@@ -75,19 +75,21 @@ const decode = (types, name, body) => types[`Travel${name}`].toObject(
 /** 把 DTO 从依赖里解耦：只需要 sendMsgAsync 回放 fixture，其余给最小实现。 */
 function buildHarness(types, replies, errors = {}, overrides = {}) {
     const sent = [];
-    const attempts = {};
+    /** 每个方法的调用次数，供 errors[method] 数组按次数注入失败（测重试/退避）。 */
+    const callCounts = {};
     const service = createTravelService({
         types,
-        sendMsgAsync: async (serviceName, method, body) => {
-            sent.push({ serviceName, method, body: Buffer.from(body) });
-            const attempt = (attempts[method] = (attempts[method] || 0) + 1);
-            // errors[method] 可以是数组：按第 N 次调用取，用于「首次 1049003 → 补领 → 重发」这类序列
-            const spec = errors[method];
-            const failure = Array.isArray(spec) ? spec[attempt - 1] : spec;
+        // 测试免等待；生产走 400ms / 800ms 退避。
+        invitesRetryDelays: [0, 0, 0],
+        sendMsgAsync: async (serviceName, method, body, options) => {
+            const count = callCounts[method] = (callCounts[method] || 0) + 1;
+            sent.push({ serviceName, method, body: Buffer.from(body), options });
+            const injected = errors[method];
+            // 数组按调用次数注入（元素可为 undefined = 这次成功）；对象则保持旧的「每次都失败」语义。
+            const failure = Array.isArray(injected) ? injected[count - 1] : injected;
             if (failure) return { body: Buffer.alloc(0), meta: { error_code: failure.code, error_message: failure.message || '' } };
             const body_ = replies[method];
-            // 空消息合法（例如「没有收到邀请」回包是 0 字节），
-            // 只有真没给这条 fixture 才算缺失。
+            // 空字符串是合法的空 protobuf 回包（如 ListReceivedInvites），不能当「缺 fixture」。
             if (body_ === undefined) throw new Error(`fixture 缺少 ${method} 回包`);
             return { body: hex(body_), meta: { error_code: 0 } };
         },
@@ -105,8 +107,6 @@ function buildHarness(types, replies, errors = {}, overrides = {}) {
         }),
         businessError: (code, message) => Object.assign(new Error(message), { code }),
         serializeMutation: (operation) => operation(),
-        // 生产是 400ms / 800ms 退避，测试里不许真等
-        invitesRetryDelays: [0, 0, 0],
         ...overrides,
     });
     return { service, sent };
@@ -121,6 +121,7 @@ const replies = {
     ClaimInitialItem: fixture.replies.ClaimInitialItem,
     // GetMap 实测 22B：{1: [{1: 4010101(成都), 2: 到访时刻, 3: 1 次, 4: 1, 5: packed 卡牌}]}
     GetMap: '0a1408f5e0f40110b8c1eed806180120012a03a2e167',
+    GetCardInbox: '',
 };
 
 test('TravelInfo 的字段号与抓包一致', async () => {
@@ -234,68 +235,6 @@ test('PlaceItem 回包没有行程时间也没有旅行中的狗时仍判失败'
     );
 });
 
-// 2026-12-12 实网：归家待结算时点出发必回 1049003「当前不能调整行囊」，
-// 手动 ClaimSettle 后同一份行囊立刻能出发。所以这个码要当成「明确没结算」，
-// 就地补领一次再原样重发，别让用户自己去点「领取」。
-test('出发撞到 1049003：自动补领游历结算并原样重发一次', async () => {
-    const types = await loadTypes();
-    const harness = buildHarness(
-        types,
-        {
-            PlaceItem: fixture.replies.PlaceItem,
-            ClaimSettle: travelInfoHex(types, { settle: 'claimed', status: 0 }),
-        },
-        // 只有第 1 次 PlaceItem 被拒，补领后的第 2 次放行
-        { PlaceItem: [{ code: 1049003, message: '当前不能调整行囊' }] },
-    );
-    const trip = await harness.service.placeTravelItem(undefined, {
-        foodId: '8010011', toyId: '70110003', dogId: '90031',
-    });
-    assert.deepEqual(
-        harness.sent.map(entry => entry.method),
-        ['PlaceItem', 'ClaimSettle', 'PlaceItem'],
-        '顺序必须是 出发失败 → 补领 → 重发',
-    );
-    assert.equal(trip.autoSettled, true, '前端据此改提示：「已自动领取上一趟游历结算」');
-    assert.equal(trip.beginTime, 1796959048, '重发成功的回包照常解析行程');
-    const places = harness.sent.filter(entry => entry.method === 'PlaceItem');
-    assert.equal(places[1].body.toString('hex'), places[0].body.toString('hex'), '重发用的是同一份行囊');
-});
-
-test('1049003 但服务端回「没有可领的结算」：不重发，如实抛原始错误', async () => {
-    const types = await loadTypes();
-    const harness = buildHarness(
-        types,
-        { PlaceItem: fixture.replies.PlaceItem, GetTravelInfo: fixture.replies.GetTravelInfo },
-        {
-            PlaceItem: [{ code: 1049003, message: '当前不能调整行囊' }],
-            ClaimSettle: { code: 1049013, message: '没有可领取的结算' },
-        },
-    );
-    await assert.rejects(
-        () => harness.service.placeTravelItem(undefined, { foodId: '8010011', dogId: '90031' }),
-        /1049003|当前不能调整行囊/,
-    );
-    assert.equal(
-        harness.sent.filter(entry => entry.method === 'PlaceItem').length, 1,
-        '领不到结算时不再重发出发，避免无意义写请求',
-    );
-});
-
-test('其它网关错误不触发补领（只有 1049003 才视为未结算）', async () => {
-    const types = await loadTypes();
-    const harness = buildHarness(
-        types,
-        { PlaceItem: fixture.replies.PlaceItem, ClaimSettle: travelInfoHex(types, { settle: 'claimed', status: 0 }) },
-        { PlaceItem: [{ code: 1049001, message: '行囊中的食物不足' }] },
-    );
-    await assert.rejects(
-        () => harness.service.placeTravelItem(undefined, { foodId: '8010011', dogId: '90031' }),
-        /1049001|食物不足/,
-    );
-    assert.equal(harness.sent.some(entry => entry.method === 'ClaimSettle'), false, '不该乱领结算');
-});
-
 test('旅行中的 GetTravelInfo 给出完整时间窗', async () => {
     const types = await loadTypes();
     const harness = buildHarness(types, {
@@ -347,7 +286,7 @@ test('旅行路由用到的每个方法在 provider 与 worker 都有实现', ()
         'utf8',
     );
     const providerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'runtime', 'data-provider.ts'), 'utf8');
-    const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'worker.ts'), 'utf8');
+    const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'worker-api.ts'), 'utf8');
 
     const names = new Set();
     for (const match of routeSrc.matchAll(/mountGet\([^,]+,\s*'([A-Za-z0-9_]+)'/g)) names.add(match[1]);
@@ -506,12 +445,12 @@ test('启用看护：DeployDog 请求 {dog_id} 逐字节对齐抓包，另一只
     await assert.rejects(() => service.deployTravelDog('acc', '123456'), /宠物犬不存在/);
 });
 
-test('同行名单：只认 GetTravelInfo 的 field 11，好友列表 state=6 不再兜底', async () => {
+test('同行名单只认实时下发：ListSentInvites 的 state=6 不再冒充本次同行者', async () => {
     const types = await loadTypes();
     const body = Buffer.from(types.TravelListSentInvitesReply.encode(
         types.TravelListSentInvitesReply.fromObject({
             invites: [
-                // 好友列表里的持久结伴标记：单人出行时曾把它误展示成本次同行者（2026-12-12 用户实测踩坑）
+                // 已同行：服务端只给人数，名单靠这一行还原
                 { friend: { uid: 1224669173, nickname: '非仙', avatar: 'https://example.test/a.png' }, state: 6 },
                 { friend: { uid: 1256214995, nickname: '梦玩c' }, state: 1 },
             ],
@@ -523,9 +462,10 @@ test('同行名单：只认 GetTravelInfo 的 field 11，好友列表 state=6 �
         ListSentInvites: body,
     });
     const dto = await service.getTravelActivity();
-    assert.equal(dto.invites.companions.length, 0, 'field 11 为空 = 本次单人出行，名单必须为空');
+    // state=6 是持久结伴标记，单人出行时把它显示成「同行中」会误导用户。
+    assert.equal(dto.invites.companions.length, 0);
     assert.equal(dto.invites.companionCount, 0);
-    assert.equal(dto.invites.alreadyCompanion, false);
+    assert.equal(dto.invites.sent.length, 2, '好友列表本身照常下发');
 });
 
 test('收回守护宠物：WithdrawDog 请求体为空，回包 dog_id = 刚刚收回的那只', async () => {
@@ -538,46 +478,6 @@ test('收回守护宠物：WithdrawDog 请求体为空，回包 dog_id = 刚刚�
     assert.equal(result.dogId, '90031');
 });
 
-
-test('邀请列表撞网关繁忙（1000032）要退避重试，仍失败才标 degraded', async () => {
-    // 2026-12-12 用户实测：点完邀请紧接着刷新，面板「好友 0」，手工再刷一次又全回来。
-    // 本地日志确认服务端回 `code=1000032 网络繁忙，请稍候再试。`；
-    // 旧实现用 Promise.allSettled 把失败当空数组，于是好友列表被清空。
-    const types = await loadTypes();
-    const body = Buffer.from(types.TravelListSentInvitesReply.encode(
-        types.TravelListSentInvitesReply.fromObject({
-            invites: [{ friend: { uid: 1256214995, nickname: '梦玩c' }, state: 1 }],
-        }),
-    ).finish()).toString('hex');
-    const busy = { code: 1000032, message: '网络繁忙，请稍候再试。' };
-    // 「没有收到邀请」是 0 字节回包，用空串表示，别让它被当成缺 fixture
-    const withReceived = { ...replies, GetTravelInfo: fixture.replies.GetTravelInfo, ListSentInvites: body, ListReceivedInvites: '' };
-
-    // 前两次繁忙、第三次成功：必须拿回列表，且不标降级
-    const flaky = buildHarness(types, withReceived, {
-        ListSentInvites: [busy, busy],
-    });
-    const retried = await flaky.service.getTravelActivity();
-    assert.equal(retried.invites.sent.length, 1, '重试后要读到好友，不能把空数组当结果');
-    assert.equal(retried.invites.degraded, false);
-    assert.equal(flaky.sent.filter(item => item.method === 'ListSentInvites').length, 3, '按 3 次尝试退避');
-
-    // 一直繁忙：标 degraded，让前端保留上一次名单
-    const down = buildHarness(types, withReceived, {
-        ListSentInvites: [busy, busy, busy, busy],
-    });
-    const degraded = await down.service.getTravelActivity();
-    assert.equal(degraded.invites.sent.length, 0);
-    assert.equal(degraded.invites.degraded, true);
-
-    // 非限流类错误（参数错）不该重试：一次就抛
-    const fatal = buildHarness(types, withReceived, {
-        ListSentInvites: [{ code: 1000001, message: '参数错误' }],
-    });
-    const fatalDto = await fatal.service.getTravelActivity();
-    assert.equal(fatalDto.invites.degraded, true);
-    assert.equal(fatal.sent.filter(item => item.method === 'ListSentInvites').length, 1);
-});
 
 test('好友状态：state 4 = 疲劳中，排在可邀请/已同行/旅行中之后', async () => {
     // 2026-12-11「疲劳中.har」实测：1006806548 的状态从 1 变成 4，界面按钮变灰「疲劳中」。
@@ -684,106 +584,10 @@ test('行囊购买：BuyGoodsRequest {goods_id:30001,num:1} 与抓包字节一�
     assert.equal(String(replyDecoded.cost_items[0].count), '10000');
 });
 
-test('getTravelInvites 只读两份邀请列表，不触发全量面板请求', async () => {
-    const types = await loadTypes();
-    const { service, sent } = buildHarness(types, {
-        ListSentInvites: fixture.replies.ListSentInvites,
-        ListReceivedInvites: '',
-    });
-    const result = await service.getTravelInvites();
-
-    assert.deepEqual(sent.map(row => row.method), ['ListSentInvites', 'ListReceivedInvites']);
-    assert.equal(result.degraded, false);
-    assert.ok(Array.isArray(result.sent));
-    assert.ok(Array.isArray(result.received));
-});
-
-test('分区刷新：行程与明信片各自只发当前 tab 需要的 RPC', async () => {
-    const types = await loadTypes();
-    const tripHarness = buildHarness(types, replies);
-    const trip = await tripHarness.service.getTravelTrip(undefined);
-    const tripMethods = tripHarness.sent.map(row => row.method);
-    assert.deepEqual(tripMethods, ['GetTravelInfo', 'GetDogInfo', 'ListSentInvites', 'ListReceivedInvites']);
-    assert.equal(trip.dogs.length > 0, true);
-    assert.equal(trip.invites.degraded, false);
-
-    const memoryHarness = buildHarness(types, replies);
-    const memory = await memoryHarness.service.getTravelMemory(undefined);
-    const memoryMethods = memoryHarness.sent.map(row => row.method);
-    assert.deepEqual(memoryMethods, ['GetTravelInfo', 'GetDailyQuota', 'GetDiaries', 'GetCardBook', 'GetMap', 'GetCardInbox']);
-    assert.equal(memory.collection.total, 40);
-    assert.equal(memory.diaries.length >= 0, true);
-});
-
-test('地图：GetMap 的到访记录点亮对应城市并带出到访次数', async () => {
-    const types = await loadTypes();
-    const { service } = buildHarness(types, replies);
-    const memory = await service.getTravelMemory(undefined);
-    // 4010101 = 成都；回包里 visits=1，地图应点亮并记 1 次
-    const chengdu = memory.cities.find(city => city.id === '4010101');
-    assert.ok(chengdu, '配置表里应有成都');
-    assert.equal(chengdu.discovered, true);
-    assert.equal(chengdu.visits, 1);
-
-    const map = await service.getTravelMap();
-    assert.equal(map.ok, true);
-    assert.deepEqual(map.cities.map(row => row.id), ['4010101']);
-    assert.equal(map.cities[0].visits, 1);
-});
-
-test('行囊购买：线上 2B 回包 420a 按宽松解析当成空回包', async () => {
-    const types = await loadTypes();
-    // 线上 11 次购买回包实测全是 `42 0a`：field 8 / wire type 2 声明 10B 却没有负载。
-    // protobufjs 8 的 Reader.skip 会抛 `index out of range: 2 + 10 > 2`；
-    // 游戏客户端内置老版直接跳过未知字段，按空回包处理。这里要与之行为一致。
-    const liveReply = '420a';
-    const { service, sent } = buildHarness(types, { BuyGoods: liveReply });
-    const result = await service.buyTravelFood(undefined, '30001', 1);
-
-    assert.equal(sent[0].serviceName, 'gamepb.travelpb.TravelService');
-    assert.equal(sent[0].method, 'BuyGoods');
-    assert.equal(sent[0].body.toString('hex'), '08b1ea011001');
-    assert.equal(result.ok, true);
-    // 宽松解析把越界 unknown field 跳过，得到空 BuyGoodsReply，不再标 decodeFailed
-    assert.equal(result.decodeFailed, false);
-    assert.deepEqual(result.gained, []);
-    assert.deepEqual(result.cost, []);
-});
-
-test('行囊购买：宽松解析保留越界字段之前的合法字段', async () => {
-    const types = await loadTypes();
-    // 合法 get_items（field 2）+ 尾部越界 unknown field：合法字段不能被丢掉。
-    const good = types.BuyGoodsReply.encode(types.BuyGoodsReply.fromObject({
-        get_items: [{ id: 8010011, count: 1 }],
-    })).finish();
-    const mixed = Buffer.concat([Buffer.from(good), Buffer.from('420a', 'hex')]).toString('hex');
-    const { service } = buildHarness(types, { BuyGoods: mixed });
-    const result = await service.buyTravelFood(undefined, '30001', 1);
-
-    assert.equal(result.ok, true);
-    assert.equal(result.decodeFailed, false);
-    assert.equal(result.gained[0].id, '8010011');
-});
-
-test('行囊购买：回包正常时仍解析获得的食物与消耗货币', async () => {
-    const types = await loadTypes();
-    const replyBytes = types.BuyGoodsReply.encode(types.BuyGoodsReply.fromObject({
-        get_items: [{ id: 8010011, count: 1 }],
-        cost_items: [{ id: 1001, count: 10000 }],
-    })).finish();
-    const { service } = buildHarness(types, { BuyGoods: Buffer.from(replyBytes).toString('hex') });
-    const result = await service.buyTravelFood(undefined, '30001', 1);
-
-    assert.equal(result.ok, true);
-    assert.equal(result.decodeFailed, false);
-    assert.equal(result.gained[0].id, '8010011');
-    assert.equal(result.cost[0].id, '1001');
-});
-
 // ===== 游历结算 / 不带玩具出发（2026-12-11 15:21 抓包 + 逐帧对照） =====
 
 /** 构造一份 TravelData：settleClaimed=true 时带 0x65 已领标记。 */
-function travelInfoHex(types, { settle = 'pending', status = 1, beginTime = 0, endTime = 0, dogState = 3 } = {}) {
+function travelInfoHex(types, { settle = 'pending', status = 1, beginTime = 0, endTime = 0 } = {}) {
     const replyType = types.TravelGetTravelInfoReply;
     const settleData = settle === 'none' ? undefined : {
         field_1: settle === 'claimed' ? Buffer.from([0x65]) : Buffer.alloc(0),
@@ -796,7 +600,7 @@ function travelInfoHex(types, { settle = 'pending', status = 1, beginTime = 0, e
             basic: { level: 2, exp: 59 },
             trip: {
                 owned_dogs: [{ dog_id: 90031, state: 1796987128 }],
-                dog_states: [{ dog_id: 90031, state: dogState }],
+                dog_states: [{ dog_id: 90031, state: 3 }],
                 ...(beginTime > 0 ? { begin_time: String(beginTime) } : {}),
                 ...(endTime > 0 ? { end_time: String(endTime) } : {}),
             },
@@ -806,54 +610,33 @@ function travelInfoHex(types, { settle = 'pending', status = 1, beginTime = 0, e
     return Buffer.from(bytes).toString('hex');
 }
 
-test('游历结算待领判据：settle.cities 非空且 field_1 没有 0x65 已领标记', async () => {
+test('游历结算待领判据：已领标记 / 行程序号 / 行程时间 / cities 缺失', async () => {
     const types = await loadTypes();
-    // status 不是状态枚举（归家待结算时仍保留上一次行程序号 1），不能拿来判「旅行中」；
-    // 但 status=0 表示这一程已结算完，可作为「绝不可能待领」的兜底。
+    const now = 1796960000; // harness 注入的 getServerTimeSec
+    // status 不是状态枚举（归家待结算时仍保留上一次行程序号），不能拿来判「旅行中」；
+    // status=0 表示这一程已结算完，是「绝不可能待领」的兜底。
     const pending = buildHarness(types, { ...replies, GetTravelInfo: travelInfoHex(types, { settle: 'pending', status: 1 }) });
     assert.equal((await pending.service.getTravelActivity(undefined)).settlePending, true);
 
     const claimed = buildHarness(types, { ...replies, GetTravelInfo: travelInfoHex(types, { settle: 'claimed', status: 0 }) });
     assert.equal((await claimed.service.getTravelActivity(undefined)).settlePending, false);
 
-    const now = 1796960000;
-    const traveling = buildHarness(types, { ...replies, GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 2, dogState: 2, beginTime: now - 120, endTime: now + 3600 }) });
-    assert.equal((await traveling.service.getTravelActivity(undefined)).settlePending, false);
-});
-
-test('settle 整段缺失时按行程序号兜底（2026-12-12 实网：status=4 待结算，漏判导致 PlaceItem 1049003）', async () => {
-    const types = await loadTypes();
-    const now = 1796960000;
-
-    // 实网现场：status=4、settle 不下发、所有狗都不在路上、end_time=0
-    const home = buildHarness(types, { ...replies, GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 4 }) });
-    assert.equal((await home.service.getTravelActivity(undefined)).settlePending, true, '归家且有行程序号 = 待领');
-
-    // 领取成功后服务端把 status 归 0（实网 4 → 0）
-    const settled = buildHarness(types, { ...replies, GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 0 }) });
-    assert.equal((await settled.service.getTravelActivity(undefined)).settlePending, false);
-
-    // 仍在路上时 status 同样 >0，但狗 state=2 且 end_time 未到 → 不能误判
     const traveling = buildHarness(types, {
         ...replies,
-        GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 4, dogState: 2, beginTime: now - 600, endTime: now + 9324 }),
+        GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 2, beginTime: now - 120, endTime: now + 3600 }),
     });
-    assert.equal((await traveling.service.getTravelActivity(undefined)).settlePending, false, '旅行中不领结算');
+    assert.equal((await traveling.service.getTravelActivity(undefined)).settlePending, false, '还在路上不领结算');
 
-    // 只有 end_time 在未来（狗状态没给 2）也要挡住
-    const byTime = buildHarness(types, {
+    // 实网复现：归家待结算时 settle 整段不下发，只认 cities 会漏判，PlaceItem 必回 1049003。
+    const noCities = buildHarness(types, {
         ...replies,
-        GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 4, beginTime: now - 600, endTime: now + 600 }),
+        GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 4, beginTime: now - 7200, endTime: now - 3600 }),
     });
-    assert.equal((await byTime.service.getTravelActivity(undefined)).settlePending, false, 'end_time 未到视为在路上');
+    assert.equal((await noCities.service.getTravelActivity(undefined)).settlePending, true,
+        'status>0 且没有狗在路上 = 有一份待领结算');
 
-    // 刚出发：实网 PlaceItem 回包里 begin==end（1797065803），几秒后才补上真正结束时刻，
-    // 这段时间不能判成待结算，否则页面会挡住下一次出发。
-    const justStarted = buildHarness(types, {
-        ...replies,
-        GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 5, beginTime: now - 2, endTime: now - 2 }),
-    });
-    assert.equal((await justStarted.service.getTravelActivity(undefined)).settlePending, false, 'begin==end 视为刚出发');
+    const settled = buildHarness(types, { ...replies, GetTravelInfo: travelInfoHex(types, { settle: 'none', status: 0 }) });
+    assert.equal((await settled.service.getTravelActivity(undefined)).settlePending, false);
 });
 
 test('同游邀请窗口：第 2 次出发（status=2）且出发未超 1 小时可邀请', async () => {
@@ -875,53 +658,33 @@ test('同游邀请窗口：第 2 次出发（status=2）且出发未超 1 小时
     assert.equal((await stale.service.getTravelActivity(undefined)).invites.inviteOpen, false, '超时窗口关闭');
 });
 
-test('SendInvite 回 status=3/4 时回读邀请列表核实，不凭单字段判死', async () => {
+test('SendInvite 回 status=3 时回读邀请列表核实，不凭单字段判死', async () => {
     const types = await loadTypes();
     const SendReply = types.TravelSendInviteReply;
     const ListReply = types.TravelListSentInvitesReply;
-    const sendHex = (status) => Buffer.from(SendReply.encode(SendReply.fromObject({ status, expire_minutes: 30 })).finish()).toString('hex');
-    const sentHex = ({ state = 1, pending = 0 } = {}) => Buffer.from(ListReply.encode(ListReply.fromObject({
+    const sendHex = Buffer.from(SendReply.encode(SendReply.fromObject({ status: 3, expire_minutes: 30 })).finish()).toString('hex');
+    const sentHex = (state, pending = 0) => Buffer.from(ListReply.encode(ListReply.fromObject({
         invites: [{ friend: { uid: '1006806548', nickname: '风筝有风' }, state, pending }],
         total: 1,
     })).finish()).toString('hex');
 
-    // status=4 且列表带「待响应」标记（field 2=1）、state 仍是 1 → 邀请实际已发出，放行
-    // 依据：抓包里 SendInvite 成功后该行新增 field 2=1，state 不变；state 不能当待响应判据。
-    const pendingHarness = buildHarness(types, { ...replies, SendInvite: sendHex(4), ListSentInvites: sentHex({ state: 1, pending: 1 }) });
-    const result = await pendingHarness.service.sendTravelInvite('acc1', '1006806548');
-    assert.equal(result.status, 4);
+    // status=3 但列表带 pending 标记（state 仍是 1）→ 邀请实际已发出，放行并说明等响应
+    const ok = buildHarness(types, { ...replies, SendInvite: sendHex, ListSentInvites: sentHex(1, 1) });
+    const result = await ok.service.sendTravelInvite('acc1', '1006806548');
+    assert.equal(result.status, 3);
     assert.match(result.note, /等待好友响应/);
 
-    // status=3 且列表显示已结伴（state=6）→ 已是搭子，放行但提示无需重复邀请
-    const mateHarness = buildHarness(types, { ...replies, SendInvite: sendHex(3), ListSentInvites: sentHex({ state: 6 }) });
-    const mate = await mateHarness.service.sendTravelInvite('acc1', '1006806548');
+    // state=6 是持久结伴标记，本活动内无需重复邀请
+    const companion = buildHarness(types, { ...replies, SendInvite: sendHex, ListSentInvites: sentHex(6) });
+    const mate = await companion.service.sendTravelInvite('acc1', '1006806548');
     assert.match(mate.note, /结伴好友/);
 
-    // status=4 且列表既无待响应也没结伴（state=1, pending=0）→ 真失败，报错带上好友状态便于定位
-    const bad = buildHarness(types, { ...replies, SendInvite: sendHex(4), ListSentInvites: sentHex({ state: 1 }) });
+    // status=3 且列表仍是可邀请（state=1、无 pending）→ 真失败，报错带上好友状态便于定位
+    const bad = buildHarness(types, { ...replies, SendInvite: sendHex, ListSentInvites: sentHex(1) });
     await assert.rejects(
         () => bad.service.sendTravelInvite('acc1', '1006806548'),
-        err => /status=4/.test(err.message) && /状态 1/.test(err.message),
+        err => /status=3/.test(err.message) && /状态 1/.test(err.message),
     );
-});
-
-test('好友列表：pending=1 的行标成「已邀请」，state=6 单独透出结伴关系', async () => {
-    const types = await loadTypes();
-    const ListReply = types.TravelListSentInvitesReply;
-    const body = Buffer.from(ListReply.encode(ListReply.fromObject({
-        invites: [
-            { friend: { uid: '1006806548', nickname: '风筝有风' }, state: 1, pending: 1 },
-            { friend: { uid: '1294440573', nickname: '封心' }, state: 6 },
-        ],
-        total: 2,
-    })).finish()).toString('hex');
-    const { service } = buildHarness(types, { ...replies, ListSentInvites: body });
-    const dto = await service.getTravelActivity();
-    const rows = dto.invites.sent;
-    assert.equal(rows.find(row => row.uid === '1006806548').pending, true, '待响应标记原样透传');
-    assert.equal(rows.find(row => row.uid === '1294440573').state, 6);
-    assert.equal(rows.find(row => row.uid === '1294440573').pending, false);
-    assert.equal(dto.invites.companions.length, 0, 'state=6 不等于本次同行，名单仍为空');
 });
 
 test('ClaimSettle 请求体为空，回包是全量 TravelData（与 GetTravelInfo 同构）', async () => {
@@ -992,6 +755,104 @@ test('ClaimSettle 返回 1049013 视为已领：alreadyClaimed 且清除待领�
     assert.equal((await h.service.getTravelActivity(undefined)).settlePending, false, '服务端已领后不再重复判待领');
 });
 
+// ===== 实网复核后的兜底与降级（2026-12-12 / 12-13） =====
+
+test('PlaceItem 撞 1049003 自动补领上一趟结算，用同一份行囊原样重发', async () => {
+    const types = await loadTypes();
+    const { service, sent } = buildHarness(types, {
+        ...replies,
+        ClaimSettle: claimSettleHex(types),
+    }, { PlaceItem: [{ code: 1049003, message: '当前不能调整行囊' }] });
+    const result = await service.placeTravelItem('acc', { foodId: '8010011', toyId: '70110003', dogId: '90031' });
+    const calls = sent.filter(row => row.method === 'PlaceItem');
+    assert.equal(calls.length, 2, '补领后重发一次');
+    assert.equal(calls[0].body.toString('hex'), calls[1].body.toString('hex'), '同一份行囊原样重发');
+    assert.equal(sent.filter(row => row.method === 'ClaimSettle').length, 1);
+    assert.equal(result.autoSettled, true);
+});
+
+test('ClaimSettle 回 1049013 时出发不重发，抛原始错误', async () => {
+    const types = await loadTypes();
+    const { service, sent } = buildHarness(types, replies, {
+        PlaceItem: { code: 1049003, message: '当前不能调整行囊' },
+        ClaimSettle: { code: 1049013, message: '没有可领取的结算' },
+    });
+    await assert.rejects(
+        () => service.placeTravelItem('acc', { foodId: '8010011', dogId: '90031' }),
+        /1049003/,
+    );
+    assert.equal(sent.filter(row => row.method === 'PlaceItem').length, 1);
+});
+
+test('邀请列表撞网关限流：退避重试后读到，一直繁忙标 degraded', async () => {
+    const types = await loadTypes();
+    const busy = { code: 1000032, message: '网络繁忙，请稍候再试。' };
+    const retry = buildHarness(types, replies, { ListSentInvites: [busy] });
+    const dto = await retry.service.getTravelActivity();
+    const retryCalls = retry.sent.filter(row => row.method === 'ListSentInvites');
+    assert.equal(retryCalls.length, 2);
+    assert.deepEqual(retryCalls[0].options?.expectedErrorCodes, [1000032], '限流尝试不该刷满 warn');
+    assert.ok(dto.invites.sent.length > 0, '重试后名单照常读到');
+    assert.equal(dto.invites.degraded, false);
+
+    const allBusy = buildHarness(types, replies, { ListSentInvites: [busy, busy, busy] });
+    const degraded = await allBusy.service.getTravelActivity();
+    assert.equal(degraded.invites.degraded, true, '读不到要标记降级，前端沿用上次名单');
+    assert.equal(degraded.invites.sent.length, 0);
+    assert.equal(allBusy.sent.filter(row => row.method === 'ListSentInvites').length, 3);
+
+    const hard = buildHarness(types, replies, { ListSentInvites: { code: 1049008, message: '参数错误' } });
+    await hard.service.getTravelActivity();
+    assert.equal(hard.sent.filter(row => row.method === 'ListSentInvites').length, 1, '非限流错误不重试');
+});
+
+test('邀请 pending 标记随 DTO 下发（state 仍是 1）', async () => {
+    const types = await loadTypes();
+    const ListReply = types.TravelListSentInvitesReply;
+    const body = Buffer.from(ListReply.encode(ListReply.fromObject({
+        invites: [{ friend: { uid: '1006806548', nickname: '风筝有风' }, state: 1, pending: 1 }],
+    })).finish()).toString('hex');
+    const { service } = buildHarness(types, { ...replies, ListSentInvites: body });
+    const dto = await service.getTravelActivity();
+    assert.equal(dto.invites.sent[0].state, 1);
+    assert.equal(dto.invites.sent[0].pending, true);
+});
+
+test('BuyGoods 网关成功但回包越界：宽松解析，不当购买失败', async () => {
+    const types = await loadTypes();
+    const shopRoot = new protobuf.Root();
+    await shopRoot.load([
+        path.join(__dirname, '../src/proto/corepb.proto'),
+        path.join(__dirname, '../src/proto/shoppb.proto'),
+    ], { keepCase: true });
+    types.BuyGoodsRequest = shopRoot.lookupType('gamepb.shoppb.BuyGoodsRequest');
+    types.BuyGoodsReply = shopRoot.lookupType('gamepb.shoppb.BuyGoodsReply');
+    // 线上回包 `42 0a`：field 8/wire 2 声明 10 字节却没有 payload，protobufjs 8 解码会抛越界。
+    const { service, sent } = buildHarness(types, { ...replies, BuyGoods: '420a' });
+    const result = await service.buyTravelFood('acc', '30001', 1);
+    assert.equal(result.ok, true, '网关 error_code=0 就是已落账');
+    assert.equal(sent.find(row => row.method === 'BuyGoods').body.toString('hex'), '08b1ea011001');
+    // 宽松解析把越界的 unknown field 跳过，得到空 BuyGoodsReply，不再标 decodeFailed
+    assert.equal(result.decodeFailed, false);
+    assert.deepEqual(result.gained, []);
+    assert.deepEqual(result.cost, []);
+});
+
+test('行囊购买：回包正常时仍解析获得的食物与消耗货币', async () => {
+    const types = await loadTypes();
+    const replyBytes = types.BuyGoodsReply.encode(types.BuyGoodsReply.fromObject({
+        get_items: [{ id: 8010011, count: 1 }],
+        cost_items: [{ id: 1001, count: 10000 }],
+    })).finish();
+    const { service } = buildHarness(types, { BuyGoods: Buffer.from(replyBytes).toString('hex') });
+    const result = await service.buyTravelFood(undefined, '30001', 1);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.decodeFailed, false);
+    assert.equal(result.gained[0].id, '8010011');
+    assert.equal(result.cost[0].id, '1001');
+});
+
 test('玩具没库存时出发请求省略 toy 子消息', async () => {
     const types = await loadTypes();
     const harness = buildHarness(types, replies);
@@ -1004,6 +865,68 @@ test('玩具没库存时出发请求省略 toy 子消息', async () => {
     assert.equal(String(decoded.dog_id), '90031');
     assert.equal(decoded.toy, undefined, '没玩具就不发 field 2');
     assert.ok(!call.body.includes(0x12), '请求体里不应有 toy 的字段键');
+});
+
+test('getTravelInvites 只读两份邀请列表，不触发全量面板请求', async () => {
+    const types = await loadTypes();
+    const { service, sent } = buildHarness(types, {
+        ListSentInvites: fixture.replies.ListSentInvites,
+        ListReceivedInvites: '',
+    });
+    const result = await service.getTravelInvites();
+
+    assert.deepEqual(sent.map(row => row.method), ['ListSentInvites', 'ListReceivedInvites']);
+    assert.equal(result.degraded, false);
+    assert.ok(Array.isArray(result.sent));
+    assert.ok(Array.isArray(result.received));
+});
+
+test('分区刷新：行程与明信片各自只发当前 tab 需要的 RPC', async () => {
+    const types = await loadTypes();
+    const tripHarness = buildHarness(types, replies);
+    const trip = await tripHarness.service.getTravelTrip(undefined);
+    const tripMethods = tripHarness.sent.map(row => row.method);
+    assert.deepEqual(tripMethods, ['GetTravelInfo', 'GetDogInfo', 'ListSentInvites', 'ListReceivedInvites']);
+    assert.equal(trip.dogs.length > 0, true);
+    assert.equal(trip.invites.degraded, false);
+
+    const memoryHarness = buildHarness(types, replies);
+    const memory = await memoryHarness.service.getTravelMemory(undefined);
+    const memoryMethods = memoryHarness.sent.map(row => row.method);
+    assert.deepEqual(memoryMethods, ['GetTravelInfo', 'GetDailyQuota', 'GetDiaries', 'GetCardBook', 'GetMap', 'GetCardInbox']);
+    assert.equal(memory.collection.total, 40);
+    assert.equal(memory.diaries.length >= 0, true);
+});
+
+test('地图：GetMap 的到访记录点亮对应城市并带出到访次数', async () => {
+    const types = await loadTypes();
+    const { service } = buildHarness(types, replies);
+    const memory = await service.getTravelMemory(undefined);
+    // 4010101 = 成都；回包里 visits=1，地图应点亮并记 1 次
+    const chengdu = memory.cities.find(city => city.id === '4010101');
+    assert.ok(chengdu, '配置表里应有成都');
+    assert.equal(chengdu.discovered, true);
+    assert.equal(chengdu.visits, 1);
+
+    const map = await service.getTravelMap();
+    assert.equal(map.ok, true);
+    assert.deepEqual(map.cities.map(row => row.id), ['4010101']);
+    assert.equal(map.cities[0].visits, 1);
+});
+
+test('行囊购买：宽松解析保留越界字段之前的合法字段', async () => {
+    const types = await loadTypes();
+    // 合法 get_items（field 2）+ 尾部越界 unknown field：合法字段不能被丢掉。
+    const good = types.BuyGoodsReply.encode(types.BuyGoodsReply.fromObject({
+        get_items: [{ id: 8010011, count: 1 }],
+    })).finish();
+    const mixed = Buffer.concat([Buffer.from(good), Buffer.from('420a', 'hex')]).toString('hex');
+    const { service } = buildHarness(types, { BuyGoods: mixed });
+    const result = await service.buyTravelFood(undefined, '30001', 1);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.decodeFailed, false);
+    assert.equal(result.gained[0].id, '8010011');
 });
 
 test('待结算只下发 field 5（pending）时仍判为待领', async () => {

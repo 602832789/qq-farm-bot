@@ -5,36 +5,26 @@ export {};
 
 const protobuf = require('protobufjs');
 const { performance } = require('node:perf_hooks');
-const { getPlantNameBySeedId, formatGrowTime, getPlantGrowTime, getAllSeeds, getPlantBySeedId } = require('../../config/gameConfig');
-const { getPreferredSeed, getAutomation, getPlantingStrategy, getBagSeedPriority, getBagSeedMultiLandReservationEnabled, getBagSeedLandTypes, getBagSeedFallbackStrategy, getPrioritize2x2Crops, getPlantDelaySeconds } = require('../../models/store');
-const { PlantPhase } = require('../../config/config');
-const { readIdOr } = require('../../utils/input-guards');
+const { getPlantingStrategyLabel, sortBagSeedsForPlanting, resolveSeedLandTypes } = require('./planting-strategy');
+const { getPlantNameBySeedId, formatGrowTime, getPlantGrowTime, getAllSeeds, getPlantBySeedId, getItemById } = require('../../config/gameConfig');
+const { getPreferredSeed, getAutomation, getPlantingStrategy, getPrioritize2x2Crops, getPrioritizeGrowthTasks, getBagSeedPriority, getBagSeedMultiLandReservationEnabled, getBagSeedLandTypes, getBagSeedFallbackStrategy, getPlantDelaySeconds } = require('../../models/store');
 const { getUserState, getWsErrorState, sendMsgAsync } = require('../../utils/network');
 const { toNum, getServerTimeSec, log, logWarn, sleep } = require('../../utils/utils');
 const { types } = require('../../utils/proto');
 const { getPlantRankings } = require('../analytics');
 const { recordOperation } = require('../stats');
 const { getBagSeeds } = require('../warehouse');
+const farmLedger = require('../operation-ledger');
 const { getCareerInfoOrNull } = require('../career');
 const { getAllLands, buyGoods, removePlant, fertilizeOne } = require('./api');
-const ownMaturity = require('./own-maturity');
+// 临熟催熟逻辑抽到 ripening.ts，这里只负责按策略调度。
+const { isRipeningOnlyMode, runRipeningFertilizer } = require('./ripening');
 const {
     selectFutureLayoutReservation,
     getRegisteredLayout,
     registerLayout,
     clearRegisteredLayout,
-    resetRegisteredLayouts,
-    layoutKey,
 } = require('./layout-reservation');
-const {
-    occupantsOf,
-    createReservationWindow,
-    createFailureCooldown,
-    buildPlantingRoundSignature,
-    createPlantingRoundGate,
-    getLayoutClearMetrics,
-    isQualifiedForWaiting,
-} = require('./reservation-window');
 const {
     ALL_FERTILIZER_LAND_TYPES,
     buildLandDetail,
@@ -44,9 +34,6 @@ const {
     summarizeLandDetails,
     getOrganicFertilizerTargetsFromLands,
     filterLandIdsForNormalFertilizer,
-    getFastMatureLands,
-    getCurrentPhase,
-    pickRipen2x2Lands,
     normalizeFertilizerLandTypes,
     formatFertilizerLandTypes,
     filterLandIdsByTypes,
@@ -80,20 +67,6 @@ function isSlicedPlanting(pacing: PlantingPacing): boolean {
     return !!pacing.defer && (pacing.delaySeconds ?? getPlantDelaySeconds()) > 0;
 }
 
-/**
- * 铲除后合并可用空地：开场已确认的空地是已知事实，服务端确认结果只能补充新释放的
- * 地块，不能反向删减（快照滞后时曾把开场空地整体抹掉，导致整轮一块都不种）。
- * 按地块 id 去重并过滤非法值；防重复下单由 plantSeeds 的服务端占地确认负责。
- */
-function mergeConfirmedEmptyLands(knownEmpty: number[], confirmedEmpty: unknown): number[] {
-    // toNum 只把 Long 转成 number，字符串编号会原样留下；再过一道 Number 归一化，
-    // 否则 '2' 和 2 会被 Set 当成两块地，可能造成重复下单。
-    return [...new Set<number>([
-        ...(Array.isArray(knownEmpty) ? knownEmpty : []),
-        ...(Array.isArray(confirmedEmpty) ? confirmedEmpty : []),
-    ].map((id: any) => Number(toNum(id))).filter((id: number) => Number.isFinite(id) && id > 0))];
-}
-
 interface PlantSeedsResult {
     planted: number;
     plantedLandIds: number[];
@@ -102,79 +75,8 @@ interface PlantSeedsResult {
     uncertain: boolean;
 }
 
-const { createPlantingLogThrottle, suppressedSuffix } = require('./planting-log-throttle');
-
 const NORMAL_FERTILIZER_ID: number = 1011;
 const ORGANIC_FERTILIZER_ID: number = 1012;
-
-interface PlantingDiagnostic {
-    key: string;
-    signature: string;
-    message: string;
-    meta: any;
-}
-
-/**
- * 一轮「背包优先种植」的诊断日志先全部缓存，收尾时合并成一条再决定要不要写面板。
- * 旧实现是三类日志各自节流、各自在 5 分钟窗口到期时重新播报，于是每个窗口开头
- * 又会同时冒出三条「同样状态重复 N 次，已合并」，看起来就像合并根本没生效。
- */
-const plantingRoundThrottle = createPlantingLogThrottle();
-let plantingRound: PlantingDiagnostic[] | null = null;
-
-/**
- * 2×2 预留状态：每个账号在独立 worker 进程里跑，模块级实例天然按账号隔离。
- * - 60 秒资格窗口 + 首次预留 60 秒硬期限（服务器时钟，轮询不续期）
- * - 资格变化/到期释放并记住占用者身份，防同一停滞组合反复圈地
- * - 整轮土地状态签名不变时跳过整个种植分支（不读背包、不发商店/种植请求）
- */
-const reservationWindow = createReservationWindow();
-const reservationCooldown = createFailureCooldown();
-const plantingRoundGate = createPlantingRoundGate();
-
-/** 供回归测试/账号停机时复位全部跨轮状态（含已注册的 2×2 布局）。 */
-function resetPlantingRoundState(): void {
-    reservationWindow.clear();
-    reservationCooldown.clear();
-    plantingRoundGate.clear();
-    plantingRoundThrottle.reset();
-    // registeredLayouts 同为模块级跨轮状态，漏掉它会让新会话沿用上一个账号的布局选择。
-    resetRegisteredLayouts();
-}
-
-function logPlantingThrottled(key: string, signature: string, message: string, meta: any): void {
-    // 在一轮巡查内：只入队，不单独输出。
-    if (plantingRound) {
-        plantingRound.push({ key, signature, message, meta });
-        return;
-    }
-    // 兜底：脱离巡查上下文调用时仍按单条节流处理。
-    const decision = plantingRoundThrottle.check(key, signature);
-    if (!decision.emit) return;
-    log('种植', `${message}${suppressedSuffix(decision.suppressed)}`, meta);
-}
-
-/** 整轮状态签名：任何一条诊断变了都算这一轮有变化。 */
-function flushPlantingRound(): void {
-    const round = plantingRound;
-    plantingRound = null;
-    if (!round || round.length === 0) return;
-    const signature = round.map(item => `${item.key}=${item.signature}`).join('\u0001');
-    const decision = plantingRoundThrottle.checkStateChange('bag_planting_round', signature);
-    // 状态没变化：整轮都不写前端日志面板，也不按时间窗口周期性重复播报。
-    if (!decision.emit) return;
-    // 一轮里可能因多个种子凑不齐布局而产生很多条，正文只带前几条，完整明细放 meta。
-    const shown = round.slice(0, 5).map(item => item.message);
-    const rest = round.length - shown.length;
-    const message = `${shown.join('；')}${rest > 0 ? `；…等共 ${round.length} 条诊断` : ''}`;
-    log('种植', `${message}${suppressedSuffix(decision.suppressed)}`, {
-        module: 'farm',
-        event: '种植种子',
-        result: 'bag_planting_round',
-        strategy: 'bag_priority',
-        diagnostics: round.map(item => ({ ...item.meta, key: item.key })),
-    });
-}
 
 function confirmsPlantedFootprint(
     expectedLandIds: Set<number>,
@@ -196,7 +98,7 @@ function getPlantSizeBySeedId(seedId: number | string): number {
 }
 
 /**
- * 种植 - 游戏中拖动种植间隔很短，这里用50ms。
+ * 相邻种植请求按账号设置间隔；0 秒保留原有 50ms 最小请求间隔。
  * 多格作物必须传入预先选好的布局；回复占地不完整时会补拉全量土地确认。
  */
 async function plantSeeds(seedId: number | string, landIds: number[], options: {
@@ -219,7 +121,6 @@ async function plantSeeds(seedId: number | string, landIds: number[], options: {
             .filter((layout: PlantingLayout) => layout.anchorLandId > 0 && layout.landIds.length > 0)
         : normalizedLandIds.map((id: number) => ({ anchorLandId: id, landIds: [id] }));
     const requestedLayouts = layouts.slice(0, maxPlantCount);
-    // 分次种植时每轮只发一个请求，剩下的交给下一轮，避免长间隔把整轮卡死。
     const selectedLayouts = isSlicedPlanting(pacing) ? requestedLayouts.slice(0, 1) : requestedLayouts;
     const plantedLandIds: number[] = [];
     const occupiedLandIds = new Set<number>();
@@ -229,13 +130,6 @@ async function plantSeeds(seedId: number | string, landIds: number[], options: {
     for (let index = 0; index < selectedLayouts.length; index++) {
         const layout = selectedLayouts[index];
         const landId = layout.anchorLandId;
-        // 逐块种植期间如果有作物到点，立刻让出本轮去抢收：这个循环在几十块地的
-        // 账号上可以跑十几秒，成熟作物干等这些请求就是白送。
-        if (ownMaturity.shouldYieldForHarvest('maturity_during_plant')) {
-            pacing.deferred = true;
-            break;
-        }
-        // 到配置间隔才发下一个请求；分次模式下没到点就整轮让出，留给接下来的定时续跑。
         if (pacing.lastPlantAt !== null) {
             const remainingMs = getRemainingPlantDelayMs(pacing);
             if (remainingMs > 0 && isSlicedPlanting(pacing)) {
@@ -296,17 +190,25 @@ async function plantSeeds(seedId: number | string, landIds: number[], options: {
             for (const expectedId of layout.landIds) reservedLandIds.add(expectedId);
         } catch (e: any) {
             uncertain = true;
-            logWarn('种植', `土地#${landId} 失败: ${e.message}`, {
-                module: 'farm', event: '种植种子', result: 'rpc_uncertain', seedId: toNum(seedId), landId
+            const id = toNum(seedId);
+            logWarn('种植', `土地#${landId} 播种${getPlantNameBySeedId(id)}(${id})失败，${e.message}`, {
+                module: 'farm', event: '种植种子', result: 'rpc_uncertain', seedId: id, landId
             });
             if (options.propagateErrors) throw e;
             break;
         }
         if (!rpcSucceeded) break;
     }
-    // 还有布局没种完，说明是被间隔让出的，交给下一轮继续。
     if (!uncertain && plantedLandIds.length > 0 && selectedLayouts.length < requestedLayouts.length) {
         pacing.deferred = true;
+    }
+    if (!uncertain && plantedLandIds.length > 0) {
+        farmLedger.recordPlant({
+            seedId: toNum(seedId),
+            seedName: getPlantNameBySeedId(toNum(seedId)),
+            landCount: new Set(plantedLandIds).size,
+            landIds: [...new Set(plantedLandIds)],
+        });
     }
     return {
         planted: plantedLandIds.length,
@@ -330,122 +232,9 @@ function encodePlantRequest(seedId: number | string, landIds: number[]): Uint8Ar
     return writer.finish();
 }
 
-const PLANTING_STRATEGY_LABELS: Record<string, string> = {
-    preferred: '优先种植种子',
-    level: '最高等级作物',
-    max_exp: '最大经验时',
-    max_fert_exp: '最大普通肥经验/时',
-    max_profit: '最大净利润/时',
-    max_fert_profit: '最大普通肥净利润/时',
-    bag_priority: '背包种子优先',
-};
-
-function getPlantingStrategyLabel(strategy: string): string {
-    return PLANTING_STRATEGY_LABELS[strategy] || strategy;
-}
-
-function sortBagSeedsForPlanting(bagSeeds: any[], priorityList: any[] | undefined | null): any[] {
-    const indexMap = new Map<number, number>();
-    const priority: any[] = Array.isArray(priorityList) ? priorityList : [];
-    priority.forEach((seedId: any, index: number) => {
-        const id = Number(seedId);
-        if (id > 0) indexMap.set(id, index);
-    });
-
-    return [...(Array.isArray(bagSeeds) ? bagSeeds : [])].sort((a: any, b: any) => {
-        const aIndex = indexMap.has(a.seedId) ? indexMap.get(a.seedId)! : Number.MAX_SAFE_INTEGER;
-        const bIndex = indexMap.has(b.seedId) ? indexMap.get(b.seedId)! : Number.MAX_SAFE_INTEGER;
-        if (aIndex !== bIndex) return aIndex - bIndex;
-
-        const aLevel = Number(a.requiredLevel || 0);
-        const bLevel = Number(b.requiredLevel || 0);
-        if (aLevel !== bLevel) return bLevel - aLevel;
-
-        return Number(a.seedId || 0) - Number(b.seedId || 0);
-    });
-}
-
-/**
- * 「优先种植 2×2 作物」：开启后多格作物拥有最高种植优先级。
- * 多格作物整体排在最前，显式指定优先级的种子（优先种子 / 背包优先顺序）次之，单格作物最后。
- */
-function preferMultiSizeSeeds<T extends { seedId?: any }>(seeds: T[], pinnedSeedIds: Array<number | string> = []): T[] {
-    const list = Array.isArray(seeds) ? seeds : [];
-    if (list.length < 2) return [...list];
-    const pinned = new Set<number>(pinnedSeedIds.map(id => toNum(id)).filter(id => id > 0));
-    const head: T[] = [];
-    const multi: T[] = [];
-    const single: T[] = [];
-    for (const seed of list) {
-        const seedId = toNum(seed && seed.seedId);
-        if (pinned.has(seedId)) head.push(seed);
-        else if (getPlantSizeBySeedId(seedId) > 1) multi.push(seed);
-        else single.push(seed);
-    }
-    if (multi.length === 0) return [...head, ...single];
-    return [...multi, ...head, ...single];
-}
-
-/**
- * 该种子允许种植的土地类型；null 表示不限制。
- * 缺配置、空数组、勾满全部类型三者等价于不限制。
- */
-function resolveSeedLandTypes(bagSeedLandTypes: any, seedId: any): string[] | null {
-    const raw = bagSeedLandTypes && bagSeedLandTypes[String(toNum(seedId))];
-    if (!Array.isArray(raw)) return null;
-    const types: string[] = normalizeFertilizerLandTypes(raw);
-    if (types.length === 0 || types.length === ALL_FERTILIZER_LAND_TYPES.length) return null;
-    return types;
-}
-
-/**
- * 一轮巡查的入口：开启诊断日志合并缓冲，finally 保证提前返回或抛错都能收尾。
- * 嵌套调用时沿用外层缓冲，避免把一轮拆成多条。
- */
 async function plantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<number, string>, options: {
     propagateErrors?: boolean;
     allUnlockedLandIds?: number[];
-    lands?: any[];
-    /** 手动触发的一键种植不走整轮闸门，用户重复点击必须真的重试。 */
-    force?: boolean;
-    pacing?: PlantingPacing;
-} = {}): Promise<{
-    remainingLandIds: number[];
-    fallbackAllowed: boolean;
-    plantedLandIds: number[];
-    totalPlanted: number;
-    occupiedCount: number;
-    deferredLandIds: number[];
-}> {
-    // 整轮状态闸门：土地状态完全没变时（典型场景：2×2 只空出一部分、剩余植株还在长），
-    // 直接复用上一轮的「无动作」结论，连背包/商店/种植请求都不发。
-    const gateEnabled = !options.force && Array.isArray(options.lands) && options.lands.length > 0;
-    const roundSignature = gateEnabled
-        ? buildPlantingRoundSignature(landsToPlant, options.allUnlockedLandIds, options.lands)
-        : '';
-    const cached = gateEnabled ? plantingRoundGate.cached(roundSignature) : null;
-    // 有等待组已经越过硬期限时必须放行，让本轮 evaluate 立刻释放空地，不能拖到 30 秒重查。
-    if (cached && !reservationWindow.hasExpiredWindow(getServerTimeSec())) return { ...cached };
-
-    const nested = plantingRound !== null;
-    if (!nested) plantingRound = [];
-    try {
-        const result = await runPlantFromBagSeeds(landsToPlant, landTypeById, options);
-        // 只缓存「本轮没有任何实际种植」的结论；有种植则立即失效，下一轮照常重算。
-        // 必须透传真实结果：闸门内部按 plantedLandIds 判断是否作废缓存，
-        // 手写空数组会让这条保护永远进不去，把「刚种过」也缓存满 30 秒。
-        if (gateEnabled) plantingRoundGate.commit(roundSignature, result);
-        return result;
-    } finally {
-        if (!nested) flushPlantingRound();
-    }
-}
-
-async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<number, string>, options: {
-    propagateErrors?: boolean;
-    allUnlockedLandIds?: number[];
-    lands?: any[];
-    force?: boolean;
     pacing?: PlantingPacing;
 } = {}): Promise<{
     remainingLandIds: number[];
@@ -477,7 +266,7 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
     const allBagSeeds = (Array.isArray(bagSeeds) ? bagSeeds : []);
     
     const stateLevel = toNum(state && state.level);
-    const filteredForLevelAndCount = allBagSeeds.map((seed: any) => ({
+    const normalizedSeeds = allBagSeeds.map((seed: any) => ({
         seedId: seed.seedId,
         name: seed.name,
         count: toNum(seed && seed.count),
@@ -485,19 +274,15 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
         plantSize: Math.max(1, toNum(seed && seed.plantSize) || getPlantSizeBySeedId(seed && seed.seedId)),
         // 拿不到土地类型时按不限制处理，避免整轮种不下去。
         landTypes: landTypeAvailable ? resolveSeedLandTypes(bagSeedLandTypes, seed && seed.seedId) : null,
-        stateLevel,
     }));
-    // log('种植', `背包种子原始: ${filteredForLevelAndCount.map((s: any) => `${s.name}(${s.seedId})x${s.count},lv${s.requiredLevel},size${s.plantSize}`).join('; ')}`, {
+    // log('种植', `背包种子原始: ${normalizedSeeds.map((s: any) => `${s.name}(${s.seedId})x${s.count},lv${s.requiredLevel},size${s.plantSize}`).join('; ')}`, {
     //     module: 'farm', event: '种植种子', result: 'bag_raw', priority: priorityList, stateLevel,
     // });
 
-    // 背包里已有的种子不再用玩家等级过滤：等级限制主要限制购买，拥有后应允许尝试种植。
-    // 不可种的种子服务端会拒绝，这里记录后继续下一优先种子。
+    // 背包已有种子按优先级选取，种植资格由服务端校验。
     const skippedSeeds: any[] = [];
-    const levelLockedSeeds: any[] = [];
-    const prioritize2x2Crops = getPrioritize2x2Crops();
-    const sortedBagSeeds = sortBagSeedsForPlanting(
-        filteredForLevelAndCount.filter((seed: any) => {
+    const usableSeeds = sortBagSeedsForPlanting(
+        normalizedSeeds.filter((seed: any) => {
             if (seed.count <= 0) {
                 skippedSeeds.push({ seedId: seed.seedId, name: seed.name, reason: 'count_zero', count: seed.count });
                 return false;
@@ -506,21 +291,11 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
                 skippedSeeds.push({ seedId: seed.seedId, name: seed.name, reason: 'invalid_size', plantSize: seed.plantSize });
                 return false;
             }
-            if (seed.requiredLevel > seed.stateLevel) {
-                levelLockedSeeds.push({ seedId: seed.seedId, name: seed.name, requiredLevel: seed.requiredLevel, stateLevel: seed.stateLevel });
-            }
             return true;
         }),
         priorityList,
     );
-    const usableSeeds = prioritize2x2Crops ? preferMultiSizeSeeds(sortedBagSeeds, priorityList) : sortedBagSeeds;
 
-    const levelLockedSeedIds = new Set<number>(levelLockedSeeds.map((s: any) => toNum(s && s.seedId)));
-    if (levelLockedSeeds.length > 0) {
-        // log('种植', `背包种子等级锁定但仍尝试: ${levelLockedSeeds.map((s: any) => `${s.name}(${s.seedId}) 需等级${s.requiredLevel}>当前${s.stateLevel}`).join('; ')}`, {
-        //     module: 'farm', event: '种植种子', result: 'bag_seed_level_lock_try', strategy: 'bag_priority', levelLocked: levelLockedSeeds,
-        // });
-    }
     if (skippedSeeds.length > 0) {
         log('种植', `背包种子不可种植: ${skippedSeeds.map((s: any) => `${s.name}(${s.seedId}) ${s.reason}`).join('; ')}`, {
             module: 'farm', event: '种植种子', result: 'bag_seed_skip', strategy: 'bag_priority', skipped: skippedSeeds,
@@ -534,7 +309,7 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
             const scope = seed.landTypes ? `[仅${formatFertilizerLandTypes(seed.landTypes).join('/')}]` : '';
             return `${index + 1}.${seed.name}(${seed.seedId})x${toNum(seed && seed.count)}${scope}`;
         }).join(' -> ');
-        logPlantingThrottled('bag_priority_order', orderedSeeds, `背包种子执行顺序: ${orderedSeeds}`, {
+        log('种植', `背包种子执行顺序: ${orderedSeeds}`, {
             module: 'farm', event: '种植种子', result: 'bag_priority_order', strategy: 'bag_priority',
             priority: priorityList, seedIds: plantingOrder.map((seed: any) => seed.seedId),
         });
@@ -557,9 +332,6 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
     // 每个种子每轮最多预留一组布局；各种子预留的整组目标布局互不重叠。
     const reservedSeedIds = new Set<number>();
     const claimedLayoutLandIds = new Set<number>();
-    // 老版本规则：等待清空的 2×2 预留区最多一组（已完全空闲的组不占预算），
-    // 避免「优先种植 2×2」把所有空地都囤起来、单格作物完全没地种。
-    let waiting2x2ReservationUsed = false;
 
     for (const seed of plantingOrder) {
         if (remainingLandIds.length === 0 || !fallbackAllowed || pacing.deferred) break;
@@ -572,9 +344,7 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
         const allLayouts: PlantingLayout[] = buildPlantingLayouts(allowedLandIds, plantSize);
         const layouts: PlantingLayout[] = selectNonOverlappingLayouts(allLayouts, toNum(seed.count));
         const scopeLog = seed.landTypes ? ` 限${formatFertilizerLandTypes(seed.landTypes).join('/')}=${allowedLandIds.length}` : '';
-        const layoutMessage = `背包种子 ${seed.name}(${seed.seedId}) size=${plantSize} count=${seed.count} 剩余=${remainingLandIds.length}${scopeLog} allLayouts=${allLayouts.length} selected=${layouts.length}`;
-        const layoutSignature = [plantSize, seed.count, remainingLandIds.length, allowedLandIds.length, allLayouts.length, layouts.length].join('|');
-        logPlantingThrottled(`layout_check:${seed.seedId}`, layoutSignature, layoutMessage, {
+        log('种植', `背包种子 ${seed.name}(${seed.seedId}) size=${plantSize} count=${seed.count} 剩余=${remainingLandIds.length}${scopeLog} allLayouts=${allLayouts.length} selected=${layouts.length}`, {
             module: 'farm', event: '种植种子', result: 'layout_check', strategy: 'bag_priority',
             seedId: seed.seedId, plantSize, count: seed.count, emptyCount: remainingLandIds.length,
             landTypes: seed.landTypes || null, allowedCount: allowedLandIds.length,
@@ -587,100 +357,37 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
             const allEligibleLandIds = seed.landTypes
                 ? filterLandIdsByTypes(allUnlockedLandIds, landTypeById, seed.landTypes)
                 : allUnlockedLandIds;
-            // 「优先种植 2×2」开启时，多格作物凑不齐布局也要预留目标布局中已空出的地，
-            // 等占着位置的单格作物成熟收获后整组清空再种 2×2（老版本 2×2 预留逻辑移植）。
-            const allow2x2WaitReservation = prioritize2x2Crops
-                && plantSize > 1
-                && !explicitPrioritySeedIds.has(toNum(seed.seedId))
-                && !waiting2x2ReservationUsed;
-            const canReserve = (multiLandReservationEnabled || allow2x2WaitReservation)
+            const reservation = multiLandReservationEnabled
                 && !reservedSeedIds.has(toNum(seed.seedId))
                 && plantSize > 1
-                && (explicitPrioritySeedIds.has(toNum(seed.seedId)) || allow2x2WaitReservation);
-
-            // 老版本时间闸门：只用服务端最新土地快照判定「多久能清空」。
-            const nowSec = getServerTimeSec();
-            const snapshotLands: any[] = Array.isArray(options.lands) ? options.lands : [];
-            const landMap = buildLandMap(snapshotLands);
-            const qualifyEmptyIds = new Set<number>(remainingLandIds.map((id: any) => toNum(id)));
-            reservationCooldown.prune();
-
-            const reservation = canReserve
+                && explicitPrioritySeedIds.has(toNum(seed.seedId))
                 ? selectFutureLayoutReservation(allowedLandIds, allEligibleLandIds, plantSize, {
                     registered: getRegisteredLayout(seed.seedId),
                     excludeLandIds: claimedLayoutLandIds,
-                    timeWindow: {
-                        lands: snapshotLands,
-                        emptyLandIds: [...qualifyEmptyIds],
-                        nowSec,
-                        cooldownKeys: reservationCooldown.blockedKeys(),
-                    },
                 })
                 : null;
-
-            // 60 秒硬期限 + 释放标记：不合格/到期/已释放的组合一律不再圈住空地，
-            // 空地留在 remainingLandIds，交给后续种子或第二优先策略立即种植。
-            const occupants = reservation
-                ? occupantsOf(reservation.layout.landIds, landMap, qualifyEmptyIds)
-                : new Map<number, string>();
-            const decision = reservation
-                ? reservationWindow.evaluate(String(reservation.key), occupants, nowSec)
-                : null;
-            if (!decision || !decision.allowed) {
-                if (reservation) {
-                    reservationWindow.release(String(reservation.key), occupants);
-                } else if (canReserve) {
-                    // 清理「确实已经不合格」的等待组。注意不能因为当前这个种子凑不齐布局，
-                    // 就把所有活跃等待组一律释放：activeKeys() 是整个 worker 的全局账本，
-                    // 里面还有别的种子仍在 60 秒有效窗口内的等待组。误释放会把它们打成
-                    // released 态，而 occupants 不变时 evaluate 会一直返回 released，
-                    // 该组到换季前再也无法重新圈地，2×2 目标布局被彻底放弃。
-                    // 逐组用真实占用者重算：整组已空出（可以立刻种）或已超出等待窗口，才释放。
-                    for (const key of reservationWindow.activeKeys()) {
-                        const ids = key.split(',').map(Number);
-                        const groupOccupants = occupantsOf(ids, landMap, qualifyEmptyIds);
-                        const metrics = getLayoutClearMetrics(ids, landMap, qualifyEmptyIds, nowSec);
-                        if (groupOccupants.size === 0 || !isQualifiedForWaiting(metrics, nowSec)) {
-                            reservationWindow.release(key, groupOccupants);
-                        }
-                    }
-                }
-                clearRegisteredLayout(seed.seedId);
-                const skipReason = !reservation
-                    ? `${reason}（等待组不在 60 秒窗口内或已被 2×2 占用）`
-                    : decision!.reason === 'expired'
-                        ? `${reason}（60 秒等待期限已到，释放空地）`
-                        : `${reason}（该组合已释放，暂不重复圈地）`;
-                logPlantingThrottled(`skip_no_layout:${seed.seedId}`, [
-                    reason, remainingLandIds.length, allowedLandIds.length,
-                    reservation ? reservation.key : '', decision ? decision.reason : 'unqualified',
-                ].join('|'), `背包种子 ${seed.name} ${skipReason}，已跳过`, {
+            if (!reservation) clearRegisteredLayout(seed.seedId);
+            if (reservation) {
+                registerLayout(seed.seedId, reservation.layout);
+                reservation.layout.landIds.forEach((id: number) => claimedLayoutLandIds.add(toNum(id)));
+                reservedSeedIds.add(toNum(seed.seedId));
+                reservation.reservedLandIds.forEach((id: number) => deferredLandIds.add(id));
+                const reserved = new Set(reservation.reservedLandIds);
+                remainingLandIds = remainingLandIds.filter(id => !reserved.has(id));
+                log('种植', `背包种子 ${seed.name} ${reason}，已预留空地 ${reservation.reservedLandIds.join(',')}，等待布局 ${reservation.layout.landIds.join(',')}`, {
+                    module: 'farm', event: '种植种子', result: 'reserve_future_layout', strategy: 'bag_priority',
+                    seedId: seed.seedId, plantSize, emptyCount: remainingLandIds.length + reservation.reservedLandIds.length,
+                    landTypes: seed.landTypes || null, allowedCount: allowedLandIds.length,
+                    reservedLandIds: reservation.reservedLandIds,
+                    targetLandIds: reservation.layout.landIds,
+                });
+            } else {
+                log('种植', `背包种子 ${seed.name} ${reason}，已跳过`, {
                     module: 'farm', event: '种植种子', result: 'skip_no_layout', strategy: 'bag_priority',
                     seedId: seed.seedId, plantSize, emptyCount: remainingLandIds.length,
                     landTypes: seed.landTypes || null, allowedCount: allowedLandIds.length,
-                    windowReason: decision ? decision.reason : 'unqualified',
                 });
-                continue;
             }
-
-            registerLayout(seed.seedId, reservation!.layout);
-            reservation!.layout.landIds.forEach((id: number) => claimedLayoutLandIds.add(toNum(id)));
-            reservedSeedIds.add(toNum(seed.seedId));
-            if (allow2x2WaitReservation) waiting2x2ReservationUsed = true;
-            reservation!.reservedLandIds.forEach((id: number) => deferredLandIds.add(id));
-            const reserved = new Set(reservation!.reservedLandIds);
-            remainingLandIds = remainingLandIds.filter(id => !reserved.has(id));
-            const waitSeconds = Math.max(0, Math.round(decision.deadlineSec - nowSec));
-            const reserveMessage = `背包种子 ${seed.name} ${reason}，已预留空地 ${reservation!.reservedLandIds.join(',')}，等待布局 ${reservation!.layout.landIds.join(',')}（剩余期限 ${waitSeconds} 秒）`;
-            const reserveSignature = [reason, reservation!.reservedLandIds.join(','), reservation!.layout.landIds.join(','), remainingLandIds.length].join('|');
-            logPlantingThrottled(`reserve_future_layout:${seed.seedId}`, reserveSignature, reserveMessage, {
-                module: 'farm', event: '种植种子', result: 'reserve_future_layout', strategy: 'bag_priority',
-                seedId: seed.seedId, plantSize, emptyCount: remainingLandIds.length + reservation!.reservedLandIds.length,
-                landTypes: seed.landTypes || null, allowedCount: allowedLandIds.length,
-                reservedLandIds: reservation!.reservedLandIds,
-                targetLandIds: reservation!.layout.landIds,
-                clearAt: reservation!.clearAt, deadlineSec: decision.deadlineSec,
-            });
             continue;
         }
 
@@ -698,33 +405,19 @@ async function runPlantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<numb
         consumed.forEach(id => occupiedIds.add(id));
         remainingLandIds = remainingLandIds.filter(id => !consumed.has(id));
 
-        // 老版本失败冷却：同一布局连续种植失败时，30 秒内不再把它选为等待预留目标。
-        if (result.planted <= 0) {
-            layouts.forEach((layout: PlantingLayout) => reservationCooldown.mark(layoutKey(layout)));
-        }
-
         if (result.planted > 0) {
             totalPlanted += result.planted;
             plantedLandIds.push(...result.plantedLandIds);
             usedSeedLogs.push(`${seed.name}x${result.planted}`);
-            // 分次模式下种到一个就让出，剩下的等下一轮，保证间隔真的生效。
             if (!result.uncertain && remainingLandIds.length > 0 && isSlicedPlanting(pacing)) pacing.deferred = true;
         }
         
-        if (result.uncertain) {
-            // 等级锁定的种子尝试失败后，不应阻止第二优先策略补种其他空地。
-            if (levelLockedSeedIds.has(seed.seedId)) {
-                log('种植', `背包种子 ${seed.name} 为等级锁定种子，尝试失败但不阻止第二优先策略`, {
-                    module: 'farm', event: '种植种子', result: 'bag_level_lock_fail_continue', seedId: seed.seedId,
-                    requested: layouts.length, planted: result.planted,
-                });
-            } else {
-                fallbackAllowed = false;
-                logWarn('种植', `背包种子 ${seed.name} 的种植或占地状态不确定，为避免误购商店种子，本轮不执行第二优先策略`, {
-                    module: 'farm', event: '种植种子', result: 'bag_plant_uncertain', seedId: seed.seedId,
-                    requested: layouts.length, planted: result.planted
-                });
-            }
+        if (result.uncertain && seed.requiredLevel <= stateLevel) {
+            fallbackAllowed = false;
+            logWarn('种植', `背包种子 ${seed.name} 的种植或占地状态不确定，为避免误购商店种子，本轮不执行第二优先策略`, {
+                module: 'farm', event: '种植种子', result: 'bag_plant_uncertain', seedId: seed.seedId,
+                requested: layouts.length, planted: result.planted
+            });
         }
     }
 
@@ -817,32 +510,26 @@ async function findBestSeed(overrideStrategy?: string): Promise<any[]> {
                     rankingBySeedId.set(seedId, index);
                 }
             });
-            const ranked = available.sort((a: any, b: any) => {
+            return available.sort((a: any, b: any) => {
                 const aRank = rankingBySeedId.get(a.seedId) ?? Number.MAX_SAFE_INTEGER;
                 const bRank = rankingBySeedId.get(b.seedId) ?? Number.MAX_SAFE_INTEGER;
                 return (aRank - bRank) || byLevelAndId(a, b);
             });
-            return getPrioritize2x2Crops() ? preferMultiSizeSeeds(ranked) : ranked;
         } catch (e: any) {
             logWarn('商店', `策略 ${strategy} 计算失败: ${e.message}，回退最高等级`);
         }
     }
 
     available.sort(byLevelAndId);
-    const pinnedSeedIds: number[] = [];
     if (strategy === 'preferred') {
         const preferred = getPreferredSeed();
         if (preferred > 0) {
             const index = available.findIndex((candidate: any) => candidate.seedId === preferred);
-            if (index >= 0) {
-                available.unshift(...available.splice(index, 1));
-                pinnedSeedIds.push(preferred);
-            }
+            if (index >= 0) available.unshift(...available.splice(index, 1));
             else logWarn('商店', `优先种子 ${preferred} 当前不可购买，回退自动选择`);
         }
     }
-    if (!getPrioritize2x2Crops()) return available;
-    return preferMultiSizeSeeds(available, pinnedSeedIds);
+    return available;
 }
 
 async function purchaseSeed(goodsIdInput: unknown, countInput: unknown): Promise<any> {
@@ -869,9 +556,20 @@ async function purchaseSeed(goodsIdInput: unknown, countInput: unknown): Promise
     const price = toNum(goods.price);
     if (price <= 0 || toNum(state.gold) < price * count) throw new Error('金币不足或商品价格无效');
     const reply = await buyGoods(goodsId, count, price);
+    let paidGold = 0;
     for (const item of reply.cost_items || []) {
-        if (toNum(item.id) === 1001) state.gold = Math.max(0, toNum(state.gold) - toNum(item.count));
+        if (toNum(item.id) === 1001) {
+            paidGold += toNum(item.count);
+            state.gold = Math.max(0, toNum(state.gold) - toNum(item.count));
+        }
     }
+    farmLedger.recordBuySeed({
+        seedId: toNum(goods.item_id),
+        seedName: getPlantNameBySeedId(toNum(goods.item_id)),
+        count,
+        totalCost: paidGold,
+        unitPrice: price,
+    });
     return reply;
 }
 
@@ -1009,13 +707,10 @@ async function resolveLandTypeMapForBagSeeds(knownLands: any[]): Promise<Map<num
 async function autoPlantEmptyLands(deadLandIds: number[], emptyLandIds: number[], options: {
     propagateErrors?: boolean;
     knownLands?: any[];
-    /** 手动操作跳过整轮状态闸门。 */
-    force?: boolean;
     pacing?: PlantingPacing;
 } = {}): Promise<any> {
     const pacing: PlantingPacing = options.pacing || { lastPlantAt: null };
     pacing.deferred = false;
-    // 上一块刚种下、间隔还没到就直接让出，避免白读背包和商店。
     if ((deadLandIds.length > 0 || emptyLandIds.length > 0) && isSlicedPlanting(pacing) && getRemainingPlantDelayMs(pacing) > 0) {
         pacing.deferred = true;
         return { plantedLands: [] };
@@ -1034,20 +729,8 @@ async function autoPlantEmptyLands(deadLandIds: number[], emptyLandIds: number[]
             });
             try {
                 const latest = await getAllLands();
-                const confirmedLands = Array.isArray(latest && latest.lands) ? latest.lands : [];
-                if (confirmedLands.length === 0) {
-                    // 「成功但空快照」和抛异常一样不可信：此时若把 landsToPlant 覆盖成空，
-                    // 开场已确认的真实空地会被静默抹掉，整轮一块都不种。
-                    logWarn('铲除', '铲除后土地快照为空，保留开场已确认的空地', {
-                        module: 'farm', event: '铲除植物', result: 'empty_snapshot'
-                    });
-                } else {
-                    latestLands = confirmedLands;
-                    // 只能补充新释放的空地，不能反向删减已知空地：铲除只会让地变空，
-                    // 不会让空地变满；服务端快照滞后时并集才是安全口径。按地块 id 去重，
-                    // 下游 plantSeeds 另有服务端占地确认，不会重复下单。
-                    landsToPlant = mergeConfirmedEmptyLands(landsToPlant, analyzeLands(confirmedLands).empty);
-                }
+                latestLands = Array.isArray(latest && latest.lands) ? latest.lands : [];
+                landsToPlant = analyzeLands(latestLands).empty;
             } catch (e: any) {
                 logWarn('铲除', `铲除后确认土地失败，保留原有空地且不使用枯死地块: ${e.message}`, {
                     module: 'farm', event: '铲除植物', result: 'confirm_error'
@@ -1064,8 +747,120 @@ async function autoPlantEmptyLands(deadLandIds: number[], emptyLandIds: number[]
 
     if (landsToPlant.length === 0) return { plantedLands: [] };
 
-
     const accountStrategy = String(getPlantingStrategy() || '').trim();
+
+    // 2×2 作物优先（prioritize2x2Crops 独立开关）：
+    // 背包里的多格种子优先入土占满完整布局，剩余空地再走后续策略。
+    // 与旧版一致只处理完整可种的布局；等待清空的区域本轮留给普通策略。
+    if (landsToPlant.length > 0 && getPrioritize2x2Crops()) {
+        try {
+            const { compareBagSeedGameOrder } = require('../../utils/bag-seed-order');
+            const bagSeeds = await getBagSeeds();
+            const size2Seeds = (bagSeeds || [])
+                .filter((seed: any) => seed && toNum(seed.seedId) > 0 && toNum(seed.count) > 0
+                    && Math.max(1, toNum(seed.plantSize) || getPlantSizeBySeedId(seed.seedId)) === 2
+                    && state.level >= Math.max(0, toNum((getItemById(seed.seedId) as any)?.level)))
+                .sort(compareBagSeedGameOrder);
+            const twoByTwoPlanted: number[] = [];
+            for (const seed of size2Seeds) {
+                if (landsToPlant.length === 0 || pacing.deferred) break;
+                const layouts = selectNonOverlappingLayouts(buildPlantingLayouts(landsToPlant, 2), toNum(seed.count));
+                if (layouts.length === 0) continue;
+                const result = await plantSeeds(seed.seedId, layouts.map((layout: PlantingLayout) => layout.anchorLandId), {
+                    layouts, pacing, propagateErrors: options.propagateErrors,
+                });
+                const occupied = [...new Set([...(result.occupiedLandIds || []), ...(result.plantedLandIds || [])])];
+                if (occupied.length > 0) {
+                    log('种植', `已优先种植 2×2 作物 ${seed.name}(${seed.seedId})，占地 ${occupied.join(',')}`, {
+                        module: 'farm', event: '种植2x2作物', result: 'ok',
+                        seedId: seed.seedId, landIds: occupied,
+                    });
+                    twoByTwoPlanted.push(...occupied);
+                    landsToPlant = landsToPlant.filter((id: number) => !occupied.includes(id));
+                }
+                // 种植结果不完整/不确定时中断本轮 2×2 优先，避免布局交错。
+                if (toNum(result.planted) < layouts.length) break;
+            }
+            if (twoByTwoPlanted.length > 0) {
+                await runFertilizerByConfig(twoByTwoPlanted, options);
+            }
+        } catch (e: any) {
+            logWarn('种植', `2×2 优先种植中断，继续普通种植: ${e.message}`, {
+                module: 'farm', event: '种植2x2作物', result: 'error',
+            });
+            if (options.propagateErrors) throw e;
+        }
+    }
+
+    // 任务作物优先（task_priority 策略或 prioritizeGrowthTasks 独立开关）：
+    // 成长任务需要种植的种子优先入土，剩余空地再走后续策略。
+    // task_priority 本身不决定补种，商店补种时回退到第二优先策略。
+    const growthTaskPriorityEnabled = accountStrategy === 'task_priority' || getPrioritizeGrowthTasks();
+    const taskPlantedLands: number[] = [];
+    if (landsToPlant.length > 0 && growthTaskPriorityEnabled) {
+        try {
+            const { getTaskInfo, normalizeTaskInfo } = require('../task');
+            const { plantGrowthTasks } = require('./growth-planting');
+            const taskResult = await plantGrowthTasks(landsToPlant, {
+                getTasks: async () => {
+                    const reply: any = await getTaskInfo();
+                    if (!reply || !reply.task_info) throw new Error('任务响应缺少任务信息');
+                    return normalizeTaskInfo(reply.task_info).growthTasks;
+                },
+                getBagSeeds,
+                getPlant: (seedId: number) => getPlantBySeedId(seedId) || null,
+                // 与背包种子列表同一套等级校验：ItemInfo 的种子等级优先于 Plant 的 land_level_need。
+                isLocked: (seedId: number) => {
+                    const seedItem: any = getItemById(seedId);
+                    const requiredLevel = seedItem ? Math.max(0, toNum(seedItem.level)) : Math.max(0, toNum(getPlantBySeedId(seedId)?.land_level_need));
+                    return state.level < requiredLevel;
+                },
+                plantSeeds: (seedId: number, taskLandIds: number[], taskOptions: any) =>
+                    plantSeeds(seedId, taskLandIds, { ...(taskOptions || {}), pacing, propagateErrors: options.propagateErrors }),
+                buySeed: async (seedId: number, count: number, previousOwned: number) => {
+                    const { getShopInfo } = require('./api');
+                    const shopReply: any = await getShopInfo(2);
+                    const goods = (shopReply.goods_list || []).find((item: any) => toNum(item.item_id) === seedId && item.unlocked);
+                    if (!goods || (goods.conds || []).some((cond: any) => toNum(cond.type) !== 1 || toNum(cond.param) > state.level)) return 0;
+                    if (toNum(goods.item_count) !== 1) return 0;
+                    const price = toNum(goods.price);
+                    if (price <= 0) return 0;
+                    const limit = toNum(goods.limit_count);
+                    const shopAvailable = limit > 0 ? Math.max(0, limit - toNum(goods.bought_num)) : count;
+                    const buyCount = Math.min(count, shopAvailable, Math.max(0, Math.floor(toNum(state.gold) / price)));
+                    if (!buyCount) return 0;
+                    await buyGoods(toNum(goods.id), buyCount, price);
+                    state.gold = Math.max(0, toNum(state.gold) - buyCount * price);
+                    // 以背包实际入库数量为准，不假设购买必然全部到账。
+                    const bag = await getBagSeeds();
+                    const owned = toNum((bag || []).find((seed: any) => toNum(seed && seed.seedId) === seedId)?.count);
+                    return Math.min(buyCount, Math.max(0, owned - previousOwned));
+                },
+                warn: (message: string) => logWarn('成长种植', message),
+            });
+            taskPlantedLands.push(...(taskResult.plantedLandIds || []));
+            landsToPlant = taskResult.remainingLandIds;
+            if (taskPlantedLands.length > 0) {
+                log('种植', `已优先种植 ${taskPlantedLands.length} 块任务作物`, {
+                    module: 'farm', event: '种植种子', result: 'growth_task_ok', count: taskPlantedLands.length,
+                });
+                await runFertilizerByConfig(taskPlantedLands, options);
+            }
+            if (taskResult.interrupted || landsToPlant.length === 0) {
+                // 部分成功/结果不确定时本轮到此为止，剩余空地下轮重试，避免误购。
+                return { plantedLands: [...new Set(taskPlantedLands)] };
+            }
+        } catch (e: any) {
+            logWarn('成长种植', `任务种植中断，下轮重试: ${e.message}`, {
+                module: 'farm', event: '种植种子', result: 'growth_task_error',
+            });
+            if (options.propagateErrors) throw e;
+            if (taskPlantedLands.length > 0) {
+                await runFertilizerByConfig(taskPlantedLands, options);
+                return { plantedLands: [...new Set(taskPlantedLands)] };
+            }
+        }
+    }
 
     // 背包种子优先策略
     if (accountStrategy === 'bag_priority') {
@@ -1079,8 +874,6 @@ async function autoPlantEmptyLands(deadLandIds: number[], emptyLandIds: number[]
             bagResult = await plantFromBagSeeds(landsToPlant, landTypeById, {
                 propagateErrors: options.propagateErrors,
                 allUnlockedLandIds,
-                lands: latestLands,
-                force: options.force,
                 pacing,
             });
         } catch (e: any) {
@@ -1114,15 +907,22 @@ async function autoPlantEmptyLands(deadLandIds: number[], emptyLandIds: number[]
             await runFertilizerByConfig(plantedLands, options);
         }
         return {
-            plantedLands: [...new Set(plantedLands)],
+            plantedLands: [...new Set([...taskPlantedLands, ...plantedLands])],
             deferredLandIds: bagResult.deferredLandIds || [],
         };
     }
 
-    // 其他策略：从商店购买种植
-    const shopResult = await plantFromShop(landsToPlant, state, undefined, { ...options, pacing });
+    // 其他策略：从商店购买种植；task_priority 的补种按第二优先策略排序
+    const shopFallbackStrategy = accountStrategy === 'task_priority' ? (getBagSeedFallbackStrategy() || 'level') : undefined;
+    const shopResult = await plantFromShop(landsToPlant, state, shopFallbackStrategy, { ...options, pacing });
     if (shopResult.plantedLands && shopResult.plantedLands.length > 0) {
         await runFertilizerByConfig(shopResult.plantedLands, options);
+    }
+    if (taskPlantedLands.length > 0) {
+        return {
+            ...shopResult,
+            plantedLands: [...new Set([...taskPlantedLands, ...(shopResult.plantedLands || [])])],
+        };
     }
     return shopResult;
 }
@@ -1189,7 +989,6 @@ async function plantFromShop(landsToPlant: number[], state: any, overrideStrateg
             continue;
         }
 
-        // 分次模式下先只种一个，剩下的连同刚买的余量留给下一轮。
         if (isSlicedPlanting(pacing)) layouts = layouts.slice(0, 1);
 
         const unitItemCount = Math.max(1, toNum(candidate.unitItemCount) || 1);
@@ -1240,6 +1039,13 @@ async function plantFromShop(landsToPlant: number[], state: any, overrideStrateg
             if (buyReply.cost_items) {
                 for (const item of buyReply.cost_items) state.gold -= toNum(item.count);
             }
+            farmLedger.recordBuySeed({
+                seedId: actualSeedId,
+                seedName: getPlantNameBySeedId(actualSeedId),
+                count: receivedSeedCount,
+                totalCost: candidate.price * purchaseUnits,
+                unitPrice: candidate.price,
+            });
             log('购买', `已购买${getPlantNameBySeedId(actualSeedId)}种子 x${purchaseUnits * unitItemCount}, 花费 ${candidate.price * purchaseUnits} 金币`, {
                 module: 'warehouse', event: '购买种子', result: 'ok', seedId: actualSeedId,
                 count: purchaseUnits * unitItemCount, purchaseUnits, cost: candidate.price * purchaseUnits
@@ -1277,7 +1083,6 @@ async function plantFromShop(landsToPlant: number[], state: any, overrideStrateg
                 module: 'farm', event: '种植种子', result: 'plant_uncertain', seedId: actualSeedId
             });
         } else if (pacing.defer) {
-            // 买到的种子没用完，记下余量，下一轮先花背包里的，避免重复购买。
             if (receivedSeedCount > result.planted) pacing.shopSeed = { seedId: actualSeedId, strategy: strategyKey, remaining: receivedSeedCount - result.planted };
             if (isSlicedPlanting(pacing) && result.planted > 0 && remainingLandIds.length > 0) pacing.deferred = true;
         }
@@ -1286,343 +1091,35 @@ async function plantFromShop(landsToPlant: number[], state: any, overrideStrateg
     return { plantedLands: [...new Set(plantedLands)], remainingLandIds, uncertain };
 }
 
+const fertilizerService = new (require('./fertilizer').FertilizerService)({
+    getAutomation,
+    getAllLands,
+    fertilize: (...args: any[]) => require('./api').fertilize(...args),
+    fertilizeOrganicLoop: (...args: any[]) => require('./api').fertilizeOrganicLoop(...args),
+    fertilizeOne: (...args: any[]) => require('./api').fertilizeOne(...args),
+    isRipeningOnlyMode,
+    runRipeningFertilizer,
+    landAnalysis: require('./land-analysis'),
+    toNum,
+    getServerTimeSec,
+    log,
+    logWarn,
+    recordOperation,
+});
+
 async function runFertilizerByConfig(plantedLands: any[] = [], options: { skipNormal?: boolean; reason?: string; propagateErrors?: boolean } = {}): Promise<{ normal: number; organic: number }> {
-    const { fertilize, fertilizeOrganicLoop } = require('./api');
-    const automation = getAutomation() || {};
-    const fertilizerConfig = automation.fertilizer || 'none';
-    // 老版 2x2 催熟：开启后与施肥策略独立 —— 即使策略为「不施肥」，也会对生长中的
-    // 2×2 作物先施一次普通肥、再连续施有机肥直至成熟。
-    const ripenSize2 = automation.fertilizer_2x2_ripen === true;
-    const reason = String(options.reason || '').trim().toLowerCase() === 'multi_season' ? 'multi_season' : 'normal';
-    const reasonLabel = reason === 'multi_season' ? '多季补肥' : '常规施肥';
-    const eventName = reason === 'multi_season' ? '多季节施肥' : '常规施肥';
-    const selectedLandTypes = normalizeFertilizerLandTypes(automation.fertilizer_land_types);
-    const selectedLandTypeNames = formatFertilizerLandTypes(selectedLandTypes);
-    const planted: number[] = [...new Set((Array.isArray(plantedLands) ? plantedLands : []).map((v: any) => toNum(v)).filter(Boolean))];
-
-    if (selectedLandTypes.length === 0) {
-        log('施肥', `${reasonLabel}：未勾选施肥范围，跳过本轮施肥`, {
-            module: 'farm',
-            event: eventName,
-            result: 'skip',
-            reason,
-            scope: 'none',
-        });
-        return { normal: 0, organic: 0 };
-    }
-
-    const { skipNormal = false } = options;
-
-    if (fertilizerConfig === 'none' && !ripenSize2) {
-        log('施肥', `${reasonLabel}：当前施肥策略为不施肥，跳过`, {
-            module: 'farm',
-            event: eventName,
-            result: 'skip',
-            reason,
-            type: 'none',
-        });
-        return { normal: 0, organic: 0 };
-    }
-
-    if (!ripenSize2 && planted.length === 0 && fertilizerConfig !== 'organic' && fertilizerConfig !== 'both' && fertilizerConfig !== 'smart') {
-        log('施肥', `${reasonLabel}：没有可施肥地块，跳过`, {
-            module: 'farm',
-            event: eventName,
-            result: 'skip',
-            reason,
-            count: 0,
-        });
-        return { normal: 0, organic: 0 };
-    }
-    // 每次施肥都重新读地：施肥前后地块状态会变，复用巡田快照会把「刚施过」
-    // 当成「还没施」，多季补肥与 smart 判断都会跟着错。
-    let latestLands: any[] = [];
-    const landTypeById = new Map<number, string>();
-    try {
-        const latest = await getAllLands();
-        latestLands = Array.isArray(latest && latest.lands) ? latest.lands : [];
-    } catch (e: any) {
-        logWarn('施肥', `${reasonLabel}：获取土地信息失败，按已知地块继续 ${e.message}`, {
-            module: 'farm',
-            event: eventName,
-            result: 'error',
-            reason,
-        });
-        if (options.propagateErrors) throw e;
-    }
-    for (const land of latestLands) {
-        if (!land) continue;
-        const landId = toNum(land.id);
-        if (!landId) continue;
-        landTypeById.set(landId, getLandTypeByLevel(land.level));
-    }
-    // 这是本轮中途拿到的新整片快照：顺手把成熟点记下来。施肥之后往往是「作物已经熟了、
-    // 但本轮开场快照里还没熟」的情况，这里不记录就得等到下一轮才醒。
-    if (latestLands.length > 0) ownMaturity.observeOwnFarmMaturity(latestLands, 'round');
-
-    const isAllLandTypesSelected: boolean = selectedLandTypes.length === ALL_FERTILIZER_LAND_TYPES.length;
-    if (landTypeById.size === 0 && !isAllLandTypesSelected) {
-        logWarn('施肥', `${reasonLabel}：无法确认土地类型，已跳过本轮施肥`, {
-            module: 'farm',
-            event: eventName,
-            result: 'skip',
-            reason,
-            landTypes: selectedLandTypes,
-        });
-        return { normal: 0, organic: 0 };
-    }
-
-    let normalTargets: number[] = planted;
-    if (landTypeById.size > 0) {
-        normalTargets = filterLandIdsByTypes(planted, landTypeById, selectedLandTypes);
-    }
-
-    // ── 2x2 催熟（老版 farm-fertilizer 移植）──
-    // 识别 2×2 作物主地块（排除从属地块），从常规施肥目标中剔除后单独催熟，
-    // 避免普通肥只落在合种作物的其中一个地块上。
-    let size2NormalCount: number = 0;
-    let size2OrganicCount: number = 0;
-    let size2Targets: number[] = [];
-    let excludedIds = new Set<number>();
-    if (ripenSize2) {
-        const { size2LandIds, excludedIds: ripenExcluded } = pickRipen2x2Lands(latestLands);
-        excludedIds = ripenExcluded;
-        normalTargets = normalTargets.filter((id: number) => !excludedIds.has(id));
-
-        const explicitSet = new Set(planted);
-        const landsMap = buildLandMap(latestLands);
-        size2Targets = filterLandIdsByTypes(size2LandIds
-            .filter((landId: number) => {
-                if (explicitSet.size > 0 && !explicitSet.has(landId)) return false;
-                const land = landsMap.get(landId);
-                const plant = land && land.plant;
-                const phase = plant && getCurrentPhase(plant.phases, false, '', toNum(plant.id));
-                return phase && phase.phase >= PlantPhase.SEED && phase.phase < PlantPhase.MATURE;
-            }), landTypeById, selectedLandTypes);
-
-        if (size2Targets.length > 0) {
-            try {
-                const normalCandidates = size2Targets.filter((id: number) => {
-                    const land = landsMap.get(id);
-                    const plant = land && land.plant;
-                    if (!plant) return true;
-                    return !Object.prototype.hasOwnProperty.call(plant, 'left_inorc_fert_times') || toNum(plant.left_inorc_fert_times) > 0;
-                });
-                size2NormalCount = normalCandidates.length > 0
-                    ? await fertilize(normalCandidates, NORMAL_FERTILIZER_ID, options.propagateErrors)
-                    : 0;
-                // 逐块循环，避免某块地成熟或失败后打断其余 2x2 作物的催熟。
-                for (const landId of size2Targets) {
-                    if (ownMaturity.shouldYieldForHarvest('maturity_during_fertilize')) break;
-                    size2OrganicCount += await fertilizeOrganicLoop([landId], { ripenSize2: true });
-                }
-                const count = size2NormalCount + size2OrganicCount;
-                if (count > 0) {
-                    recordOperation('fertilize', count);
-                    log('施肥', `2x2催熟：普通肥 ${size2NormalCount} 次，有机肥 ${size2OrganicCount} 次`, {
-                        module: 'farm', event: '2x2催熟', result: 'ok', reason, count, landIds: size2Targets, landTypes: selectedLandTypes,
-                    });
-                }
-            } catch (e: any) {
-                logWarn('施肥', `2x2催熟失败: ${e && e.message ? e.message : e}`, {
-                    module: 'farm', event: '2x2催熟', result: 'error', landIds: size2Targets,
-                });
-                if (options.propagateErrors) throw e;
-            }
-        }
-    }
-    if (latestLands.length > 0 && normalTargets.length > 0) {
-        const filtered = filterLandIdsForNormalFertilizer(normalTargets, latestLands);
-        if (filtered.length !== normalTargets.length) {
-            log('施肥', `${reasonLabel}：按普通肥剩余次数筛掉 ${normalTargets.length - filtered.length} 块（还可施 ${filtered.length} 块）`, {
-                module: 'farm',
-                event: eventName,
-                result: 'skip',
-                reason,
-                type: 'normal',
-                count: filtered.length,
-                skipped: normalTargets.length - filtered.length,
-            });
-        }
-        normalTargets = filtered;
-    }
-
-    let fertilizedNormal: number = 0;
-    let fertilizedOrganic: number = 0;
-
-    if (!skipNormal && (fertilizerConfig === 'normal' || fertilizerConfig === 'both' || fertilizerConfig === 'smart')) {
-        if (normalTargets.length === 0) {
-            log('施肥', `${reasonLabel}：普通化肥目标为空（传入 ${planted.length} 块，范围: ${selectedLandTypeNames.join('、')}），跳过普通施肥`, {
-                module: 'farm',
-                event: eventName,
-                result: 'skip',
-                reason,
-                type: 'normal',
-                count: 0,
-                landTypes: selectedLandTypes,
-            });
-        } else {
-        fertilizedNormal = await fertilize(normalTargets, NORMAL_FERTILIZER_ID, options.propagateErrors);
-        if (fertilizedNormal > 0) {
-            log('施肥', `${reasonLabel}：已为${fertilizedNormal}/${normalTargets.length} 块地施普通化肥（范围: ${selectedLandTypeNames.join('、')}）`, {
-            module: 'farm',
-            event: eventName,
-            result: 'ok',
-            reason,
-            type: 'normal',
-            count: fertilizedNormal,
-            landTypes: selectedLandTypes,
-        });
-            recordOperation('fertilize', fertilizedNormal);
-            } else {
-                log('施肥', `${reasonLabel}：普通化肥施肥 0/${normalTargets.length} 块（可能化肥不足或地块不可施）`, {
-                    module: 'farm',
-                    event: eventName,
-                    result: 'skip',
-                    reason,
-                    type: 'normal',
-                    count: 0,
-                    landTypes: selectedLandTypes,
-                });
-            }
-        }
-    }
-
-    if (fertilizerConfig === 'organic' || fertilizerConfig === 'both') {
-        let organicTargets: number[] = planted;
-
-        if (latestLands.length > 0) {
-            organicTargets = getOrganicFertilizerTargetsFromLands(latestLands);
-        }
-        if (reason === 'multi_season' && planted.length > 0) {
-            const plantedSet = new Set(planted);
-            organicTargets = organicTargets.filter(id => plantedSet.has(id));
-        }
-        // 2×2 作物已由催熟流程单独处理，这里不再重复施有机肥。
-        organicTargets = organicTargets.filter(id => !excludedIds.has(id));
-        if (landTypeById.size > 0) {
-            organicTargets = filterLandIdsByTypes(organicTargets, landTypeById, selectedLandTypes);
-            }
-
-        fertilizedOrganic = await fertilizeOrganicLoop(organicTargets, options.propagateErrors);
-        if (fertilizedOrganic > 0) {
-            log('施肥', `${reasonLabel}：有机化肥循环施肥完成，共施 ${fertilizedOrganic} 次（范围: ${selectedLandTypeNames.join('、')}）`, {
-                module: 'farm',
-                event: eventName,
-                result: 'ok',
-                reason,
-                type: 'organic',
-                count: fertilizedOrganic,
-                landTypes: selectedLandTypes,
-            });
-            recordOperation('fertilize', fertilizedOrganic);
-        }
-    }
-    else if (fertilizerConfig === 'smart') {
-        let organicTargets: number[] = [];
-        // 快成熟判定使用配置的固定秒数（默认 300，巡查周期变长时仍能保证催熟命中、缩短成熟后等待收获的被偷窗口），每轮按同一临界点判断。
-        const smartSeconds = toNum(automation.fertilizer_smart_seconds) || 300;
-        try {
-            // smart 要先补普通肥，再按最新状态挑快成熟的地块，必须重新读一次。
-            const latest = await getAllLands();
-            organicTargets = getFastMatureLands(latest && latest.lands, smartSeconds);
-        } catch (e: any) {
-            logWarn('施肥', `获取全农场地块失败 ${e.message}`);
-            if (options.propagateErrors) throw e;
-        }
-
-        // 2×2 主地块已由上面的催熟流程单独施过有机肥，这里排除，避免重复施肥与重复计数。
-        if (excludedIds.size > 0) {
-            organicTargets = organicTargets.filter((id: number) => !excludedIds.has(id));
-        }
-        if (organicTargets.length > 0) {
-            fertilizedOrganic = await fertilizeOrganicLoop(organicTargets, options.propagateErrors);
-            if (fertilizedOrganic > 0) {
-                log('施肥', `有机化肥循环施肥完成，共施${fertilizedOrganic} 次`, {
-                    module: 'farm',
-                    event: '施肥',
-                    result: 'ok',
-                    type: 'organic',
-                    count: fertilizedOrganic,
-                });
-                recordOperation('fertilize', fertilizedOrganic);
-            }
-        }
-    }
-
-    // 2×2 催熟结果必须一并带出：scheduler 依赖返回值决定是否立刻收获刚催熟的地块。
-    // normalTargets（1367 行）与 organicTargets（1478 行）都已排除 excludedIds（2×2 主地块），
-    // 因此 fertilizedNormal/Organic 与 size2 计数互斥，相加不会重复计数。
-    return {
-        normal: fertilizedNormal + size2NormalCount,
-        organic: fertilizedOrganic + size2OrganicCount,
-    };
+    return fertilizerService.runByConfig(plantedLands, options);
 }
 
 async function fertilizeOwnLand(landIdInput: unknown, fertilizerTypeInput: unknown): Promise<any> {
-    // `toNum` 只做 Long→number 的转换：`Infinity || 0` 仍是 Infinity，`<= 0` 也拦不住，
-    // 于是越界编号会一路编进 int64 字段并静默失效。
-    const landId = readIdOr(landIdInput, 'landId', 0);
-    if (!landId) {
-        throw new Error('地块编号无效');
-    }
-
-    const fertilizerType = String(fertilizerTypeInput || '').trim().toLowerCase();
-    if (fertilizerType !== 'normal' && fertilizerType !== 'organic') {
-        throw new Error('化肥类型必须是 normal 或 organic');
-    }
-
-    const fertilizerId = fertilizerType === 'organic' ? ORGANIC_FERTILIZER_ID : NORMAL_FERTILIZER_ID;
-    const typeName = fertilizerType === 'organic' ? '有机化肥' : '普通化肥';
-    let reply: any;
-    try {
-        reply = await fertilizeOne(landId, fertilizerId);
-    }
-    catch (error: any) {
-        if (error?.name === 'GatewayError'
-            || typeof error?.errorMessage === 'string'
-            || typeof error?.error_message === 'string'
-            || /^(?:[\w-]+\.)+[\w-]+(?:\s+(?:\S.*?)??)?\bcode=\d+(?:\s|$)/.test(String(error?.message || '').trim())) {
-            throw error;
-        }
-        const message = String(error?.message || '').trim() || `${typeName}使用失败`;
-        throw new Error(message);
-    }
-    const replyLands = Array.isArray(reply && reply.land) ? reply.land : [];
-    const updatedRaw = replyLands.find((land: any) => toNum(land?.id) === landId) || replyLands[0] || null;
-    const nowSec = getServerTimeSec();
-    const landsMap = updatedRaw ? buildLandMap([updatedRaw]) : new Map();
-    const updatedLand = updatedRaw
-        ? buildLandDetail(updatedRaw, { friendMode: false, landsMap, nowSec })
-        : null;
-    const fertilizerRemainingSec = toNum(reply?.fertilizer?.count);
-
-    recordOperation('fertilize', 1);
-    log('施肥', `手动施肥：第 ${landId} 块地已施${typeName}`, {
-        module: 'farm',
-        event: '手动施肥',
-        result: 'ok',
-        type: fertilizerType,
-        landId,
-        remainingSec: fertilizerRemainingSec,
-    });
-
-    return {
-        landId,
-        fertilizerType,
-        fertilizerRemainingSec,
-        updatedLand,
-    };
+    return fertilizerService.fertilizeOwnLand(landIdInput, fertilizerTypeInput);
 }
 
 module.exports = {
+    ...require('./planting-strategy'),
     getRemainingPlantDelayMs,
-    mergeConfirmedEmptyLands,
     getPlantSizeBySeedId,
     plantSeeds,
-    getPlantingStrategyLabel,
-    sortBagSeedsForPlanting,
-    resolveSeedLandTypes,
     plantFromBagSeeds,
     findBestSeed,
     getAvailableSeeds,
@@ -1632,5 +1129,4 @@ module.exports = {
     plantFromShop,
     runFertilizerByConfig,
     fertilizeOwnLand,
-    resetPlantingRoundState,
 };

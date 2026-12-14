@@ -6,14 +6,14 @@ export {};
  */
 const protobufModule = require('protobufjs');
 const { getResourcePath } = require('../config/runtime-paths');
-const { logDebug, log } = require('./utils');
+const { log } = require('./utils');
 
 // Proto 根对象与所有消息类型
 let root: protobuf.Root | null = null;
 const types: Record<string, protobuf.Type> = {};
 
 async function loadProto(): Promise<void> {
-    logDebug('系统', '正在加载 Protobuf 定义...');
+    log('系统', '正在加载 Protobuf 定义...');
     root = new protobufModule.Root();
     await root.load([
         getResourcePath('proto', 'game.proto'),
@@ -62,8 +62,8 @@ async function loadProto(): Promise<void> {
         getResourcePath('proto', 'miscpb.proto'),
         getResourcePath('proto', 'achievepb.proto'),
         getResourcePath('proto', 'giftcode.proto'),
-        getResourcePath('proto', 'iaapb.proto'),
         getResourcePath('proto', 'closefriendpb.proto'),
+        getResourcePath('proto', 'iaapb.proto'),
         getResourcePath('proto', 'travelpb.proto'),
     ], { keepCase: true });
 
@@ -71,15 +71,6 @@ async function loadProto(): Promise<void> {
     types.GateMessage = root.lookupType('gatepb.Message');
     types.GateMeta = root.lookupType('gatepb.Meta');
     types.EventMessage = root.lookupType('gatepb.EventMessage');
-
-    types.AutumnOperateRequest = root.lookupType('gamepb.activitypb.AutumnOperateRequest');
-    for (const name of ['MugeListReply', 'MugeOperateRequest', 'MugeOperateReply']) {
-        types[name] = root.lookupType(`gamepb.activitypb.${name}`);
-    }
-
-    types.MilkTeaOperateReply = root.lookupType('gamepb.activitypb.MilkTeaOperateReply');
-    types.MilkTeaGetGroupReply = root.lookupType('gamepb.activitypb.MilkTeaGetGroupReply');
-    types.MilkTeaOperateRequest = root.lookupType('gamepb.activitypb.MilkTeaOperateRequest');
 
     // 宠物旅行（字段号由抓包反解，见 docs/travel-protocols.md）
     for (const name of [
@@ -106,7 +97,7 @@ async function loadProto(): Promise<void> {
     ]) {
         types[`Travel${name}`] = root.lookupType(`gamepb.travelpb.${name}`);
     }
-    // 明信片卡册（CardBookService）：字段号见 cardbookpb.proto 顶部抓包记录
+    // 明信片卡册（CardBookService）
     for (const name of [
         'GetCardBookRequest',
         'GetCardBookReply',
@@ -132,6 +123,15 @@ async function loadProto(): Promise<void> {
     ]) {
         types[`CardBook${name}`] = root.lookupType(`gamepb.cardbookpb.${name}`);
     }
+
+    types.AutumnOperateRequest = root.lookupType('gamepb.activitypb.AutumnOperateRequest');
+    for (const name of ['MugeListReply', 'MugeOperateRequest', 'MugeOperateReply']) {
+        types[name] = root.lookupType(`gamepb.activitypb.${name}`);
+    }
+
+    types.MilkTeaOperateReply = root.lookupType('gamepb.activitypb.MilkTeaOperateReply');
+    types.MilkTeaGetGroupReply = root.lookupType('gamepb.activitypb.MilkTeaGetGroupReply');
+    types.MilkTeaOperateRequest = root.lookupType('gamepb.activitypb.MilkTeaOperateRequest');
     types.PlayerLoginRequest = root.lookupType('gamepb.userpb.PlayerLoginRequest');
     types.PlayerLoginReply = root.lookupType('gamepb.userpb.PlayerLoginReply');
     types.PlayerSceneLoginRequest = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginRequest');
@@ -159,15 +159,12 @@ async function loadProto(): Promise<void> {
     types.SetQQFriendRecommendAuthorizedReply = root.lookupType('gamepb.userpb.SetQQFriendRecommendAuthorizedReply');
     types.GetUserSettingsRequest = root.lookupType('gamepb.userpb.GetUserSettingsRequest');
     types.GetUserSettingsReply = root.lookupType('gamepb.userpb.GetUserSettingsReply');
-    types.SetUserSettingsRequest = root.lookupType('gamepb.userpb.SetUserSettingsRequest');
-    types.SetUserSettingsReply = root.lookupType('gamepb.userpb.SetUserSettingsReply');
     types.BatchGetBasicInfoRequest = root.lookupType('gamepb.userpb.BatchGetBasicInfoRequest');
     types.BatchGetBasicInfoReply = root.lookupType('gamepb.userpb.BatchGetBasicInfoReply');
 
     // 农场
     types.AllLandsRequest = root.lookupType('gamepb.plantpb.AllLandsRequest');
     types.AllLandsReply = root.lookupType('gamepb.plantpb.AllLandsReply');
-    types.FarmSocialEvent = root.lookupType('gamepb.plantpb.FarmSocialEvent');
     types.HarvestRequest = root.lookupType('gamepb.plantpb.HarvestRequest');
     types.HarvestReply = root.lookupType('gamepb.plantpb.HarvestReply');
     types.WaterLandRequest = root.lookupType('gamepb.plantpb.WaterLandRequest');
@@ -227,39 +224,6 @@ async function loadProto(): Promise<void> {
     for (const name of ['RequestAdRequest', 'RequestAdReply', 'ReportAdRequest', 'ReportAdReply']) {
         types[name] = root.lookupType(`gamepb.iaapb.${name}`);
     }
-    for (const name of [
-        'CheckIntimacyWeeklyLimitRequest',
-        'CheckIntimacyWeeklyLimitReply',
-        'GetCloseFriendsRequest',
-        'GetCloseFriendsReply',
-        'GetCloseFriendApplicationsRequest',
-        'GetCloseFriendApplicationsReply',
-        'GetCloseFriendCandidatesRequest',
-        'GetCloseFriendCandidatesReply',
-        'GetCloseFriendInteractionsRequest',
-        'GetCloseFriendInteractionsReply',
-        'CloseFriendIntimacyChangeNotify',
-        'ApplyCloseFriendRequest',
-        'ApplyCloseFriendReply',
-        'AcceptCloseFriendRequest',
-        'AcceptCloseFriendReply',
-        'RejectCloseFriendRequest',
-        'RejectCloseFriendReply',
-        'DissolveCloseFriendRequest',
-        'DissolveCloseFriendReply',
-        'ClaimCloseFriendRewardRequest',
-        'ClaimCloseFriendRewardReply',
-        'SetCloseFriendRemarkRequest',
-        'SetCloseFriendRemarkReply',
-        'MarkCloseFriendApplicationsViewedRequest',
-        'MarkCloseFriendApplicationsViewedReply',
-        'MarkCloseFriendCandidatesViewedRequest',
-        'MarkCloseFriendCandidatesViewedReply',
-        'MarkCloseFriendInteractionsViewedRequest',
-        'MarkCloseFriendInteractionsViewedReply',
-    ]) {
-        types[name] = root.lookupType(`gamepb.closefriendpb.${name}`);
-    }
     types.GetMonthCardInfosRequest = root.lookupType('gamepb.mallpb.GetMonthCardInfosRequest');
     types.GetMonthCardInfosReply = root.lookupType('gamepb.mallpb.GetMonthCardInfosReply');
     types.ClaimMonthCardRewardRequest = root.lookupType('gamepb.mallpb.ClaimMonthCardRewardRequest');
@@ -312,9 +276,6 @@ async function loadProto(): Promise<void> {
     types.GetApplicationsReply = root.lookupType('gamepb.friendpb.GetApplicationsReply');
     types.AcceptFriendsRequest = root.lookupType('gamepb.friendpb.AcceptFriendsRequest');
     types.AcceptFriendsReply = root.lookupType('gamepb.friendpb.AcceptFriendsReply');
-    // 主动加好友：Enter(reason=5) 拿 apply_token → ApplyFriend
-    types.ApplyFriendRequest = root.lookupType('gamepb.friendpb.ApplyFriendRequest');
-    types.ApplyFriendReply = root.lookupType('gamepb.friendpb.ApplyFriendReply');
     types.RejectFriendsRequest = root.lookupType('gamepb.friendpb.RejectFriendsRequest');
     types.RejectFriendsReply = root.lookupType('gamepb.friendpb.RejectFriendsReply');
     types.DelFriendRequest = root.lookupType('gamepb.friendpb.DelFriendRequest');
@@ -400,23 +361,19 @@ async function loadProto(): Promise<void> {
         types[name] = root.lookupType(`gamepb.activitypb.${name}`);
     }
     types.CharityRedFlowerProgressRewardResult = root.lookupType('gamepb.activitypb.CharityRedFlowerProgressRewardResult');
+    // 以薯换福（cmd 91/92/93/95/96/97/98/99，参数与回包挂 190+cmd 槽）
+    types.YshfState = root.lookupType('gamepb.activitypb.YshfState');
+    types.YshfCatalog = root.lookupType('gamepb.activitypb.YshfCatalog');
+    types.YshfClaimSeedRequest = root.lookupType('gamepb.activitypb.YshfClaimSeedRequest');
+    types.YshfShopQueryRequest = root.lookupType('gamepb.activitypb.YshfShopQueryRequest');
+    types.YshfSellRequest = root.lookupType('gamepb.activitypb.YshfSellRequest');
+    types.YshfExchangeRequest = root.lookupType('gamepb.activitypb.YshfExchangeRequest');
+    types.YshfRecordRequest = root.lookupType('gamepb.activitypb.YshfRecordRequest');
+    types.YshfClaimCommissionRequest = root.lookupType('gamepb.activitypb.YshfClaimCommissionRequest');
+    types.YshfCatalogRequest = root.lookupType('gamepb.activitypb.YshfCatalogRequest');
+    types.YshfShareRequest = root.lookupType('gamepb.activitypb.YshfShareRequest');
+    types.ActivityData = root.lookupType('gamepb.activitypb.ActivityData');
     types.ActivityOperateReply = root.lookupType('gamepb.activitypb.ActivityOperateReply');
-    // 以薯换福：请求类型走 Operate 的 cmd 槽位，状态槽在 ActivityData.field 130。
-    for (const name of [
-        'ActivityData',
-        'YshfState',
-        'YshfCatalog',
-        'YshfClaimSeedRequest',
-        'YshfShopQueryRequest',
-        'YshfSellRequest',
-        'YshfExchangeRequest',
-        'YshfRecordRequest',
-        'YshfClaimCommissionRequest',
-        'YshfCatalogRequest',
-        'YshfShareRequest',
-    ]) {
-        types[name] = root.lookupType(`gamepb.activitypb.${name}`);
-    }
     types.GetWeatherStatusRequest = root.lookupType('gamepb.weatherpb.GetWeatherStatusRequest');
     types.GetWeatherStatusReply = root.lookupType('gamepb.weatherpb.GetWeatherStatusReply');
     types.GetSeasonInfoRequest = root.lookupType('gamepb.seasonpb.GetSeasonInfoRequest');
@@ -529,11 +486,54 @@ async function loadProto(): Promise<void> {
     types.GetFollowGiftStatusRequest = root.lookupType('gamepb.miscpb.GetFollowGiftStatusRequest');
     types.GetFollowGiftStatusReply = root.lookupType('gamepb.miscpb.GetFollowGiftStatusReply');
 
-    // 口令 / 礼包码兑换（设置 → 口令码兑换）
-    // CoreItem 是 corepb.Item 的短名：口令回包按 items 解，其它模块也可能复用。
+    // 口令 / 礼包码兑换。CoreItem 是 corepb.Item 的短名，回包扫描会复用。
     types.CoreItem = root.lookupType('corepb.Item');
     types.GiftCodeRedeemRequest = root.lookupType('gamepb.giftcode.RedeemGiftCodeRequest');
     types.GiftCodeRedeemReply = root.lookupType('gamepb.giftcode.RedeemGiftCodeReply');
+
+    // 密友（CloseFriendService）：关系、申请、候选、互助记录、每周额度与写操作。
+    types.FarmSocialEvent = root.lookupType('gamepb.plantpb.FarmSocialEvent');
+    for (const name of [
+        'CheckIntimacyWeeklyLimitRequest',
+        'CheckIntimacyWeeklyLimitReply',
+        'CloseFriendStats',
+        'CloseFriend',
+        'GetCloseFriendsRequest',
+        'GetCloseFriendsReply',
+        'CloseFriendApplication',
+        'GetCloseFriendApplicationsRequest',
+        'GetCloseFriendApplicationsReply',
+        'CloseFriendCandidate',
+        'GetCloseFriendCandidatesRequest',
+        'GetCloseFriendCandidatesReply',
+        'CloseFriendRelationState',
+        'CloseFriendBrief',
+        'CloseFriendInteraction',
+        'GetCloseFriendInteractionsRequest',
+        'GetCloseFriendInteractionsReply',
+        'CloseFriendIntimacyChangeNotify',
+        'ApplyCloseFriendRequest',
+        'ApplyCloseFriendReply',
+        'AcceptCloseFriendRequest',
+        'AcceptCloseFriendReply',
+        'RejectCloseFriendRequest',
+        'RejectCloseFriendReply',
+        'DissolveCloseFriendRequest',
+        'DissolveCloseFriendReply',
+        'CloseFriendResult',
+        'ClaimCloseFriendRewardRequest',
+        'ClaimCloseFriendRewardReply',
+        'SetCloseFriendRemarkRequest',
+        'SetCloseFriendRemarkReply',
+        'MarkCloseFriendApplicationsViewedRequest',
+        'MarkCloseFriendApplicationsViewedReply',
+        'MarkCloseFriendCandidatesViewedRequest',
+        'MarkCloseFriendCandidatesViewedReply',
+        'MarkCloseFriendInteractionsViewedRequest',
+        'MarkCloseFriendInteractionsViewedReply',
+    ]) {
+        types[name] = root.lookupType(`gamepb.closefriendpb.${name}`);
+    }
 
     // 分享（补充）
     types.GetInviteAwardRequest = root.lookupType('gamepb.sharepb.GetInviteAwardRequest');
@@ -554,8 +554,8 @@ async function loadProto(): Promise<void> {
     types.SkinChangeNotify = root.lookupType('gamepb.skinpb.SkinChangeNotify');
     types.WeatherChangeNotify = root.lookupType('gamepb.weatherpb.WeatherChangeNotify');
 
-    // Proto 加载完成：属于每次进程启动都会出现的低价值流水，降到 debug。
-    logDebug('系统', 'Protobuf 定义加载完成', { protoTypes: Object.keys(types).length });
+    // Proto 加载完成
+    log('系统', 'Protobuf 定义加载完成');
 }
 
 module.exports = { loadProto, types };

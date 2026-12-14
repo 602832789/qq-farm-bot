@@ -33,16 +33,16 @@ function readKnownFriendGidsCache(accountId: unknown): number[] | null {
 }
 
 /**
- * 列出目录里所有账号的好友 GID 缓存，不依赖 accounts.json 的账号列表。
+ * 列出缓存目录里所有账号的好友 GID，不依赖 accounts.json 的账号列表。
  *
- * 面板可能只挂一个账号，但历史账号落盘的好友缓存依然有比价价值；
- * 只按当前账号列表读会漏掉这些文件，候选池就退化成「只有本号好友」。
- * 单个文件损坏只跳过该文件，不影响其它账号。
+ * 面板可能只挂一个账号，但历史账号落盘的好友缓存依然有比价价值；只按当前账号
+ * 列表读会漏掉这些文件，候选池就退化成「只有本号好友」。单个文件损坏只跳过
+ * 该文件，不影响其它账号。
  */
-function listAllKnownFriendGidsCaches(dirOverride?: string): Array<{ accountId: string; gids: number[] }> {
+function listAllKnownFriendGidsCaches(): Array<{ accountId: string; gids: number[] }> {
     const result: Array<{ accountId: string; gids: number[] }> = [];
     try {
-        const dir = dirOverride || ensureKnownFriendGidsDir();
+        const dir = ensureKnownFriendGidsDir();
         const files = fs.readdirSync(dir).filter((name: string) => /\.json$/i.test(name));
         for (const file of files) {
             const accountId = file.replace(/\.json$/i, '');

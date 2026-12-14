@@ -22,12 +22,14 @@ export const RANCH_ENDPOINT = '/api/ranch'
 export const RANCH_OPTIONS_ENDPOINT = '/api/ranch/automation-options'
 
 export const RANCH_VIEWS = [
+  'overview',
   'animals',
   'facilities',
   'bag',
   'shop',
   'market',
   'cans',
+  'mall',
   'tasks',
   'illustrated',
   'friends',
@@ -37,12 +39,14 @@ export const RANCH_VIEWS = [
 export type RanchView = (typeof RANCH_VIEWS)[number]
 
 export const RANCH_VIEW_LABELS: Record<RanchView, string> = {
+  overview: '牧场概览',
   animals: '栏舍',
   facilities: '设施',
   bag: '背包',
   shop: '牧场商店',
   market: '交易市场',
   cans: '罐头商城',
+  mall: '礼包商城',
   tasks: '牧场任务',
   illustrated: '牧场图鉴',
   friends: '好友牧场',
@@ -60,7 +64,9 @@ export const RANCH_ACTIONS = [
   'harvest',
   'sell',
   'clean',
+  'activateShed',
   'upgrade',
+  'speedUpUpgrade',
   'completeUpgrade',
   'claimTasks',
   'reportEntry',
@@ -68,11 +74,14 @@ export const RANCH_ACTIONS = [
   'claimIllustrated',
   'claimDailyShare',
   'buyCan',
+  'buyMall',
+  'setItemLock',
   'steal',
   'stroke',
   'release',
   'putMosquito',
   'cleanFriend',
+  'produceFriend',
 ] as const
 
 export type RanchAction = (typeof RANCH_ACTIONS)[number] | 'acknowledge'
@@ -85,25 +94,38 @@ export const RANCH_ACTION_FIELDS: Record<RanchAction, string[]> = {
   buy: ['goodsId', 'count', 'shopId', 'autoPlace'],
   buyCan: ['goodsId', 'count', 'slotType'],
   place: ['ranchId', 'itemId', 'count'],
-  addGrass: ['facilityId', 'count'],
+  /** 好友赠送牧草：带 hostGid 时后端会进入好友牧场，对对方牧草机执行 AddFeed。 */
+  addGrass: ['facilityId', 'count', 'hostGid'],
   useCan: ['uid', 'count'],
-  feed: ['bucketType', 'all', 'ranchId', 'animalId'],
+  // normalStage / organicStage / produceAfterFeed 是喂养专用参数，后端只在这两个动作里读；
+  // 按桶类型分别对应普通罐头与有机罐头的使用时机，缺省时按「任意阶段」处理。
+  feed: ['bucketType', 'all', 'ranchId', 'animalId', 'normalStage', 'organicStage', 'produceAfterFeed'],
   produce: ['all', 'ranchId', 'animalId'],
   harvest: ['all', 'ranchId', 'animalId'],
   sell: ['all', 'uid', 'count'],
   clean: [],
+  /** 一级棚激活：后端只读 facilityId，指向 state=3 的 6002001 实例。 */
+  activateShed: ['facilityId'],
   upgrade: ['facilityId'],
+  /** 沙漏加速：seconds 是要扣掉的沙漏秒数，后端会按升级剩余时间再截断一次。 */
+  speedUpUpgrade: ['facilityId', 'seconds'],
   completeUpgrade: ['facilityId'],
   claimTasks: ['all', 'taskId', 'double'],
   reportEntry: ['entry'],
   exchange: ['goodsId', 'count'],
   claimIllustrated: ['kind'],
   claimDailyShare: [],
+  /** 礼包商城与罐头商城走同一套购买协议，只是目录判据不同。 */
+  buyMall: ['goodsId', 'count', 'slotType'],
+  /** 上锁/解锁：locked 决定方向，uid 单条、itemUids 批量。 */
+  setItemLock: ['uid', 'itemUids', 'locked'],
   steal: ['hostGid'],
   stroke: ['hostGid', 'ranchId', 'animalId'],
   release: ['ranchId', 'animalId'],
   putMosquito: ['hostGid', 'ranchId'],
   cleanFriend: ['hostGid'],
+  /** 好友一键帮忙生产：只指定主人，由服务端选就绪动物。 */
+  produceFriend: ['hostGid'],
   acknowledge: ['id'],
 }
 
@@ -119,18 +141,23 @@ export const RANCH_ACTION_REQUIRED: Record<RanchAction, string[][]> = {
   harvest: [['all'], ['ranchId', 'animalId']],
   sell: [['all'], ['uid', 'count']],
   clean: [],
+  activateShed: [['facilityId']],
   upgrade: [['facilityId']],
+  speedUpUpgrade: [['facilityId', 'seconds']],
   completeUpgrade: [['facilityId']],
   claimTasks: [['all'], ['taskId']],
   reportEntry: [['entry']],
   exchange: [['goodsId', 'count']],
   claimIllustrated: [['kind']],
   claimDailyShare: [],
+  buyMall: [['goodsId', 'count']],
+  setItemLock: [['locked', 'uid'], ['locked', 'itemUids']],
   steal: [['hostGid']],
   stroke: [['hostGid', 'ranchId', 'animalId']],
   release: [['ranchId', 'animalId']],
   putMosquito: [['hostGid', 'ranchId']],
   cleanFriend: [['hostGid']],
+  produceFriend: [['hostGid']],
   acknowledge: [['id']],
 }
 
@@ -147,7 +174,19 @@ export const RANCH_FIELD_LABELS: Record<string, string> = {
   itemId: '幼崽',
   animalId: '动物',
   uid: '物品批次',
+  /** 批量锁定时的多批次列表。 */
+  itemUids: '物品批次列表',
+  /** setItemLock 的方向：true 上锁、false 解锁。 */
+  locked: '锁定状态',
+  /** 沙漏加速要扣掉的秒数。 */
+  seconds: '加速秒数',
   bucketType: '罐头类型',
+  /** 普通罐头的使用时机：any / longest / to_production / near_harvest。 */
+  normalStage: '普通罐头阶段',
+  /** 有机罐头的使用时机，取值与 normalStage 相同。 */
+  organicStage: '有机罐头阶段',
+  /** 喂养成功后是否顺带对刚喂过、已可生产的动物催产。 */
+  produceAfterFeed: '喂养后催产',
   taskId: '任务',
   double: '双倍领取',
   entry: '引导入口',
@@ -223,7 +262,7 @@ export function formatQuantity(value: unknown) {
     return raw || '—'
   const negative = raw.startsWith('-')
   const digits = negative ? raw.slice(1) : raw
-  const grouped = digits.replace(/\B(?=(?:\d{3})+$)/g, ',')
+  const grouped = digits.replace(/\B(?=(\d{3})+$)/g, ',')
   return negative ? `-${grouped}` : grouped
 }
 
@@ -351,7 +390,7 @@ export interface RanchPendingOperation {
   label: string
   message: string
   createdAt: number
-  costs: Array<{ resourceKey: string, amount: string }>
+  costs: Array<{ resourceKey: string, amount: string, name: string }>
 }
 
 /** 待核对操作：同 target 未确认前后端会拒绝再次花同一笔资源（PENDING_CONFIRMATION），页面必须先让用户核对。 */
@@ -362,7 +401,11 @@ export function mapPendingOperations(state?: Record<string, any> | null): RanchP
     label: text(item.label) || '牧场操作',
     message: text(item.message),
     createdAt: number(item.createdAt, 0) || 0,
-    costs: list(item.costs).map((cost: any) => ({ resourceKey: text(cost.resourceKey), amount: text(cost.amount) })),
+    costs: list(item.costs).map((cost: any) => ({
+      resourceKey: text(cost.resourceKey),
+      amount: text(cost.amount),
+      name: text(cost.name),
+    })),
   }))
 }
 
@@ -385,6 +428,8 @@ export interface RanchAnimal {
   stageName: string
   nextAtMs: number | null
   countdown: number | null
+  /** 生产确认与货架上架是两个时点：到 deliveringUntilMs 才真正上架，页面据此安排刷新。 */
+  deliveringUntilMs: number | null
   grassBlocked: boolean
   produceCount: string
   maxProduceCount: number | null
@@ -392,6 +437,8 @@ export interface RanchAnimal {
   mutation: Record<string, any> | null
   stroked: boolean
   canStroke: boolean
+  /** 后端 can_feed 原始位：批量喂养按所选桶类型重新判定，不能直接复用单个动作的 enabled。 */
+  canFeed: boolean
   bucketType: number
   /** 好友栏舍的动物只能抚摸，自家动作位不适用于它，因此不生成 actions。 */
   isFriend: boolean
@@ -453,6 +500,7 @@ function countEnabled(animals: RanchAnimal[], action: RanchAction) {
 function mapAnimal(raw: any, serverTimeMs: unknown, resources: RanchResource[], isFriend = false): RanchAnimal {
   const animal = raw || {}
   const nextAtMs = nullableNumber(animal.nextAtMs)
+  const deliveringUntilMs = nullableNumber(animal.deliveringUntilMs)
   return {
     id: number(animal.id, 0) || 0,
     ranchId: text(animal.ranchId),
@@ -463,6 +511,7 @@ function mapAnimal(raw: any, serverTimeMs: unknown, resources: RanchResource[], 
     stageName: text(animal.stageName) || '未知',
     nextAtMs: nextAtMs && nextAtMs > 0 ? nextAtMs : null,
     countdown: countdownSeconds(animal.nextAtMs, serverTimeMs),
+    deliveringUntilMs: deliveringUntilMs && deliveringUntilMs > 0 ? deliveringUntilMs : null,
     grassBlocked: animal.grassBlocked === true,
     produceCount: text(animal.produceCount) || '0',
     maxProduceCount: nullableNumber(animal.maxProduceCount),
@@ -470,6 +519,7 @@ function mapAnimal(raw: any, serverTimeMs: unknown, resources: RanchResource[], 
     mutation: animal.mutation && typeof animal.mutation === 'object' ? animal.mutation : null,
     stroked: animal.stroked === true,
     canStroke: animal.canStroke === true,
+    canFeed: animal.canFeed === true,
     bucketType: bucketTypeFor(animal),
     isFriend,
     actions: isFriend ? [] : animalActions(animal, resources),
@@ -502,6 +552,8 @@ export interface RanchFacility {
   capacity: number
   active: boolean
   state: number
+  /** 21 级一级棚 state=3 时为真：服务端已下发，需单独发激活请求才会变成可用设施。 */
+  canActivate: boolean
   upgradeState: number
   upgradeEndAtMs: number
   upgradeCountdown: number | null
@@ -533,6 +585,7 @@ function mapFacility(raw: any, serverTimeMs: unknown, resources: RanchResource[]
     capacity,
     active: facility.active === true,
     state: number(facility.state, 0) || 0,
+    canActivate: facility.canActivate === true,
     upgradeState: number(facility.upgradeState, 0) || 0,
     upgradeEndAtMs,
     upgradeCountdown: facility.upgradeState ? countdownSeconds(upgradeEndAtMs, serverTimeMs) : null,
@@ -576,12 +629,34 @@ export function grassRoom(facility: RanchFacility) {
   return capacity - current > 0n ? capacity - current : 0n
 }
 
+/** 好友牧草机剩余容量：与自家同一套判据，未建造或未激活时为 0。 */
+export function friendGrassRoom(feedMachine: { count: string, capacity: string } | null | undefined) {
+  if (!feedMachine)
+    return 0
+  const remaining = bigint(feedMachine.capacity) - bigint(feedMachine.count)
+  return remaining > 0n ? Number(remaining) : 0
+}
+
+/**
+ * 赠送牧草的上限：背包可用量与对方牧草机余量取小。
+ * 任一侧为 0 表示这次赠送不成立，界面据此禁用按钮并给出原因。
+ */
+export function friendGrassLimit(ranch: { feedMachine: { count: string, capacity: string } | null, grassAvailable?: string } | null | undefined) {
+  if (!ranch?.feedMachine)
+    return 0
+  const available = bigint(ranch.grassAvailable ?? '0')
+  const room = BigInt(friendGrassRoom(ranch.feedMachine))
+  return Number(available < room ? available : room)
+}
+
 function mapBagItem(raw: any) {
   const item = raw || {}
   return {
     ...toItem(item),
     uid: text(item.uid),
     locked: item.locked === true,
+    /** 后端 canLockRanchItem 的结果：已锁定的可解锁，未锁定的只有保护类型可上锁。 */
+    lockable: item.lockable === true,
     tabId: number(item.tabId, 0) || 0,
     type: number(item.type, 0) || 0,
     sellPrices: toItems(item.sellPrices),
@@ -589,6 +664,8 @@ function mapBagItem(raw: any) {
     can: item.can && typeof item.can === 'object' ? item.can : null,
     animalId: nullableNumber(item.animalId),
     giantCub: item.giantCub === true,
+    /** 幼崽适用设施：'窝' / '棚'，非幼崽为 null；放养时据此过滤可选设施。 */
+    husbandryType: text(item.husbandryType) || null,
     product: item.product && typeof item.product === 'object'
       ? {
           weightKg: number(item.product.weightX10, 0) / 100,
@@ -629,6 +706,26 @@ function mapCanGood(raw: any, slotType: number) {
     remaining: nullableNumber(good.remaining),
     maxCount: number(good.maxCount, 1) || 1,
     available: good.available === true,
+  }
+}
+
+/** 牧场生涯：累计收获 / 成熟 / 偷取次数，以及按产物聚合的数量。 */
+export interface RanchCareer {
+  harvest: number
+  mature: number
+  steal: number
+  /** type 来自物品配置：106 主产物、107 副产物，未配置时为 null。 */
+  products: (RanchItem & { type: number | null })[]
+}
+
+function mapRanchCareer(raw: any): RanchCareer | null {
+  if (!raw || typeof raw !== 'object')
+    return null
+  return {
+    harvest: number(raw.harvest, 0) || 0,
+    mature: number(raw.mature, 0) || 0,
+    steal: number(raw.steal, 0) || 0,
+    products: list(raw.products).map((product: any) => ({ ...toItem(product), type: nullableNumber(product.type) })),
   }
 }
 
@@ -690,6 +787,22 @@ function mapDailyShare(raw: any) {
   }
 }
 
+/**
+ * 每日福利（牧场商店寄售槽 6 的免单商品）。
+ * 后端只在任务与活动视图下随快照下发，因此这里允许整体缺失，缺失时返回 null。
+ */
+function mapDailyBenefit(raw: any) {
+  if (!raw || typeof raw !== 'object')
+    return null
+  return {
+    dateKey: text(raw.dateKey),
+    claimed: raw.claimed === true,
+    available: raw.available === true,
+    hasGift: raw.hasGift === true,
+    rewards: toItems(raw.rewards),
+  }
+}
+
 function mapBook(raw: any) {
   if (!raw || typeof raw !== 'object')
     return null
@@ -717,6 +830,8 @@ function mapBook(raw: any) {
     },
     animals: list(raw.animals).map((entry: any) => ({
       ...toItem(entry),
+      // 巨大图鉴按巨大产物单独成条目，必须保留该字段；toItem 只取通用五字段，直接展开会把它丢掉。
+      giantItem: entry.giantItem && typeof entry.giantItem === 'object' ? toItem(entry.giantItem) : null,
       rarity: number(entry.rarity, 0) || 0,
       layer: number(entry.layer, 0) || 0,
       unlocked: entry.unlocked === true,
@@ -755,6 +870,21 @@ function mapFriendRanch(raw: any, serverTimeMs: unknown) {
     cleanableHazards: number(raw.cleanableHazards, 0) || 0,
     strokeRemaining: nullableNumber(raw.strokeRemaining),
     mosquitoRemaining: nullableNumber(raw.mosquitoRemaining),
+    /** 当前账号背包里可赠送的牧草数量，由后端按 total - locked 算好下发。 */
+    grassAvailable: text(raw.grassAvailable) || '0',
+    /**
+     * 好友牧草机：未建造或未激活时为 null。
+     * count / capacity 都是十进制字符串，容量判断必须走 BigInt。
+     */
+    feedMachine: raw.feedMachine && typeof raw.feedMachine === 'object'
+      ? {
+          id: text(raw.feedMachine.id),
+          count: text(raw.feedMachine.count) || '0',
+          capacity: text(raw.feedMachine.capacity) || '0',
+        }
+      : null,
+    /** 好友的牧场生涯统计，取不到时为 null。 */
+    career: mapRanchCareer(raw.career),
     ranches: list(raw.ranches).map((ranch: any) => ({
       id: text(ranch.id),
       name: text(ranch.name) || '栏舍',
@@ -768,6 +898,8 @@ function mapFriendRanch(raw: any, serverTimeMs: unknown) {
 }
 
 export type RanchDailyShare = NonNullable<ReturnType<typeof mapDailyShare>>
+
+export type RanchDailyBenefit = NonNullable<ReturnType<typeof mapDailyBenefit>>
 
 export type RanchFriendRanch = NonNullable<ReturnType<typeof mapFriendRanch>>
 
@@ -787,12 +919,20 @@ export interface RanchState {
   shop: { shopId: number, goods: ReturnType<typeof mapShopGood>[] } | null
   market: { opened: boolean, present: boolean, periodDay: string, roundIndex: string, shelves: any[], goods: ReturnType<typeof mapMarketGood>[] } | null
   canShop: { slotType: number, goods: ReturnType<typeof mapCanGood>[] } | null
+  /** 礼包商城：和罐头商城同一套商品结构，额外含沙漏。 */
+  mall: { slotType: number, goods: ReturnType<typeof mapCanGood>[] } | null
+  /** 沙漏秒数：未下发时为 null，页面据此决定要不要显示加速入口。 */
+  hourglassSeconds: number | null
+  /** 牧场生涯统计，只有 overview 视图会带。 */
+  career: RanchCareer | null
   tasks: ReturnType<typeof mapTask>[] | null
   book: ReturnType<typeof mapBook>
   activities: { id: string, name: string, startTime: number, endTime: number, status: ReturnType<typeof activityStatus> }[] | null
-  friends: { gid: string, name: string, avatarUrl: string }[] | null
+  /** 好友列表项：巡查判据（可偷/可帮）由后端整条下发，前端只负责展示。 */
+  friends: { gid: string, name: string, avatarUrl: string, blacklisted: boolean, canSteal: boolean, canHelp: boolean, canMidwife: boolean, stealLotCount: number, midwifeCount: number, helpCount: number }[] | null
   friendRanch: ReturnType<typeof mapFriendRanch>
   dailyShare: ReturnType<typeof mapDailyShare>
+  dailyBenefit: ReturnType<typeof mapDailyBenefit>
 }
 
 /** 活动分区：只按服务端毫秒时钟和起止时间分三态，起止时间都没下发时不猜状态。 */
@@ -854,6 +994,14 @@ export function mapRanchState(state?: Record<string, any> | null): RanchState | 
     canShop: state.canShop && typeof state.canShop === 'object'
       ? { slotType: number(state.canShop.slotType, 6) || 6, goods: list(state.canShop.goods).map((good: any) => mapCanGood(good, number(state.canShop.slotType, 6) || 6)) }
       : null,
+    mall: state.mall && typeof state.mall === 'object'
+      ? { slotType: number(state.mall.slotType, 6) || 6, goods: list(state.mall.goods).map((good: any) => mapCanGood(good, number(state.mall.slotType, 6) || 6)) }
+      : null,
+    // 未下发与「确实是 0 秒」要分开：前者不显示沙漏，后者显示 0 并禁用加速。
+    hourglassSeconds: state.hourglassSeconds === undefined || state.hourglassSeconds === null
+      ? null
+      : (number(state.hourglassSeconds, 0) || 0),
+    career: mapRanchCareer(state.career),
     tasks: state.tasks === undefined ? null : list(state.tasks).map(mapTask),
     book: state.book === undefined ? null : mapBook(state.book),
     activities: state.activities === undefined
@@ -865,9 +1013,24 @@ export function mapRanchState(state?: Record<string, any> | null): RanchState | 
           endTime: number(activity.endTime, 0) || 0,
           status: activityStatus(activity, serverTime),
         })),
-    friends: state.friends === undefined ? null : list(state.friends).map((friend: any) => ({ gid: text(friend.gid), name: text(friend.name) || text(friend.gid), avatarUrl: text(friend.avatarUrl) })),
+    friends: state.friends === undefined
+      ? null
+      : list(state.friends).map((friend: any) => ({
+          gid: text(friend.gid),
+          name: text(friend.name) || text(friend.gid),
+          avatarUrl: text(friend.avatarUrl),
+          blacklisted: friend.blacklisted === true,
+          // 巡查判据：后端在好友名单里整条下发，界面据此标「可偷 / 可帮生产 / 可清理」。
+          canSteal: friend.canSteal === true,
+          canHelp: friend.canHelp === true,
+          canMidwife: friend.canMidwife === true,
+          stealLotCount: number(friend.stealLotCount, 0) || 0,
+          midwifeCount: number(friend.midwifeCount, 0) || 0,
+          helpCount: number(friend.helpCount, 0) || 0,
+        })),
     friendRanch: state.friendRanch === undefined ? null : mapFriendRanch(state.friendRanch, serverTime),
     dailyShare: state.dailyShare === undefined ? null : mapDailyShare(state.dailyShare),
+    dailyBenefit: state.dailyBenefit === undefined ? null : mapDailyBenefit(state.dailyBenefit),
   }
 }
 
@@ -934,6 +1097,26 @@ export function buildRanchExecuteBody(action: RanchAction, input: Record<string,
   return { ok: true as const, body: { ...built.body, expected: { signature } } }
 }
 
+/**
+ * 直投协议：喂养 / 催产 / 收获 / 清理 / 帮好友生产不改动资源交易，服务端允许免报价直接执行。
+ * 只在这四个动作上开放，其余动作仍必须走 quote → execute，避免绕开报价的成本确认。
+ */
+export const RANCH_DIRECT_ACTIONS: RanchAction[] = ['feed', 'produce', 'harvest', 'clean', 'produceFriend']
+
+export function isRanchDirectAction(action: RanchAction) {
+  return RANCH_DIRECT_ACTIONS.includes(action)
+}
+
+/** 直投请求体：字段仍按白名单过滤，但额外带上 direct 标记，且不带 expected。 */
+export function buildRanchDirectBody(action: RanchAction, input: Record<string, any> = {}): RanchBodyResult {
+  if (!isRanchDirectAction(action))
+    return { ok: false as const, error: '该操作需要先确认成本，未发起请求' }
+  const built = buildRanchBody(action, input)
+  if (!built.ok)
+    return built
+  return { ok: true as const, body: { ...built.body, direct: true } }
+}
+
 /** 后端写操作的统一结果归一；status 缺失按未知处理，不当成成功。 */
 export function describeOperateResult(data: Record<string, any> | null | undefined) {
   const status = text(data?.status)
@@ -953,6 +1136,13 @@ export interface RanchRequest {
   title: string
   note?: string
   danger?: boolean
+}
+
+/** 免报价的直投请求：喂养 / 催产 / 收获 / 清理 / 帮好友生产走这条路。 */
+export interface RanchDirectRequest {
+  action: RanchAction
+  input: Record<string, any>
+  title: string
 }
 
 /** 报价文案：把 costs / rewards / count 汇总成一行，skipped 时给出后端 message。 */
@@ -985,75 +1175,86 @@ export type RanchAutomationGroup = 'own' | 'friend' | 'reward'
 
 /** 设置页二级分组；好友牧场三项会真实拜访好友，单独成组便于提示。 */
 export const RANCH_AUTOMATION_GROUPS: ReadonlyArray<{ key: RanchAutomationGroup, title: string, detail: string }> = [
-  { key: 'own', title: '自家牧场', detail: '收获、补栏、升级、出售、牧草、罐头与清理' },
+  { key: 'own', title: '自家牧场', detail: '收获、催产、补栏、升级、出售、牧草、罐头、清理与集市兑换' },
   { key: 'friend', title: '好友牧场', detail: '进入好友牧场偷取、清理、抚摸与放蚊子，每轮巡查最多拜访三位好友' },
-  { key: 'reward', title: '每日奖励', detail: '领取牧场任务奖励与每日分享礼包' },
+  { key: 'reward', title: '每日奖励', detail: '领取牧场任务奖励、图鉴奖励、每日分享礼包与商店福利' },
 ]
 
 /** 牧场自动化配置：与 core/src/config/ranch-automation.ts 的默认值一一对应。 */
 export const RANCH_AUTOMATION_SWITCHES: ReadonlyArray<{ key: string, label: string, desc: string, group: RanchAutomationGroup }> = [
   { key: 'ranch_harvest', label: '自动收获', desc: '收获栏舍里已成熟的产物', group: 'own' },
+  { key: 'ranch_produce', label: '自动催产', desc: '触发可生产动物的产出', group: 'own' },
   { key: 'ranch_buy', label: '自动购买幼崽', desc: '按养殖策略在牧场商店补栏', group: 'own' },
-  { key: 'ranch_activate_shed', label: '自动解锁一级棚', desc: '牧场 21 级后免费激活待解锁的一级棚，不再手动点', group: 'own' },
   { key: 'ranch_upgrade', label: '自动升级设施', desc: '满足等级与材料时升级窝、棚与牧草机', group: 'own' },
   { key: 'ranch_sell', label: '自动出售产物', desc: '出售背包里可出售的产物', group: 'own' },
-  { key: 'ranch_market_organic', label: '集市兑换有机化肥', desc: '总开关，仅用于兼容旧配置；实际按下面两种货币分别判断', group: 'own' },
-  { key: 'ranch_market_organic_poop', label: '用便便兑换有机化肥', desc: '仓鼠集市开放时用便便兑换有机化肥', group: 'own' },
-  { key: 'ranch_market_organic_pinecone', label: '用松果兑换有机化肥', desc: '仓鼠集市开放时用松果兑换有机化肥', group: 'own' },
+  // 两种货币拆成独立开关：便便与松果的库存往往一多一少，合在一个开关里容易误兑掉稀缺的那种。
+  { key: 'ranch_market_organic_poop', label: '集市便便兑换化肥', desc: '用便便在仓鼠集市兑换有机化肥，优先换 4 小时档，其次 1 小时档；便便到账也会唤醒检查', group: 'own' },
+  { key: 'ranch_market_organic_pinecone', label: '集市松果兑换化肥', desc: '用松果在仓鼠集市兑换有机化肥，优先换 8 小时档，其次 4 小时、1 小时档；松果到账也会唤醒检查', group: 'own' },
   { key: 'ranch_grass', label: '自动补充牧草', desc: '牧草机容量不满时用背包牧草补满', group: 'own' },
   { key: 'ranch_grass_buy', label: '自动购买牧草', desc: '背包牧草不足时先在商店购买，需同时开启补充牧草', group: 'own' },
-  // 牧草补充阈值是数值参数，不放进布尔开关清单；由设置页单独渲染。
   { key: 'ranch_fill_cans', label: '自动补充罐头桶', desc: '使用背包罐头为罐头桶增加时长', group: 'own' },
   { key: 'ranch_feed_normal', label: '自动普通罐头加速', desc: '用普通罐头桶加速非限制动物', group: 'own' },
   { key: 'ranch_feed_organic', label: '自动有机罐头加速', desc: '用有机罐头桶加速，含限制罐头动物', group: 'own' },
   { key: 'ranch_clean', label: '自动清理栏舍', desc: '清理自家栏舍的危险物', group: 'own' },
+  // 20 级升到 21 级时服务端下发 state=3 的一级棚，必须单独发激活请求。
+  // 激活本身免费，但会改动账号状态，所以和补栏、升级一样默认关闭。
+  { key: 'ranch_activate_shed', label: '自动解锁一级棚', desc: '牧场 21 级后服务端下发的一级棚需要单独解锁，解锁免费但会改动账号状态', group: 'own' },
   { key: 'ranch_stroke', label: '自动抚摸动物', desc: '在好友牧场抚摸可触发巨大变异的动物，受每日抚摸次数限制', group: 'friend' },
   { key: 'ranch_friend_steal', label: '自动偷取好友产物', desc: '逐位好友进入牧场偷取', group: 'friend' },
-  { key: 'ranch_friend_produce', label: '自动帮忙生产', desc: '好友牧场有可收产物时帮忙收一次，按动物计次', group: 'friend' },
+  { key: 'ranch_friend_produce', label: '自动帮忙生产', desc: '进入好友牧场让已成熟动物开始生产，不消耗互动次数', group: 'friend' },
   { key: 'ranch_friend_clean', label: '自动清理好友栏舍', desc: '清理好友栏舍危险物', group: 'friend' },
   { key: 'ranch_friend_mosquito', label: '自动放蚊子', desc: '向好友栏舍投放蚊子', group: 'friend' },
   { key: 'ranch_task', label: '自动领取牧场任务', desc: '领取已完成的牧场任务奖励', group: 'reward' },
+  { key: 'ranch_illustrated', label: '自动领取图鉴奖励', desc: '动物成熟腾栏后顺带核对普通与巨大图鉴，只领已达标的奖励', group: 'reward' },
   { key: 'ranch_share', label: '自动领取每日分享', desc: '上报分享并领取每日首次分享礼包', group: 'reward' },
-  { key: 'ranch_illustrated', label: '自动领取图鉴奖励', desc: '领取普通与巨大图鉴的可领奖励', group: 'reward' },
-  { key: 'ranch_daily_benefit', label: '自动领取每日福利', desc: '领取牧场每日福利礼包', group: 'reward' },
+  { key: 'ranch_daily_benefit', label: '自动领取每日福利', desc: '领取牧场商店每日免费福利，每天一次', group: 'reward' },
 ]
 
 /** 与 core/src/config/ranch-automation.ts 的 RANCH_AUTOMATION_DEFAULTS 逐 key、逐值对应，改动需同步。 */
 export const RANCH_AUTOMATION_DEFAULTS = {
   ranch_harvest: false,
+  ranch_produce: false,
   ranch_buy: false,
-  ranch_activate_shed: false,
   ranch_upgrade: false,
   ranch_sell: false,
+  // 集市兑换会消耗便便与松果，两种货币拆成独立开关后仍默认关闭。
+  // ranch_market_organic 是旧总开关，仅用于兼容旧配置，运行时不读它。
   ranch_market_organic: false,
   ranch_market_organic_poop: false,
   ranch_market_organic_pinecone: false,
   ranch_grass: false,
   ranch_grass_buy: false,
+  // 与后端 ranch_grass_threshold_percent 默认值一致；牧草机余量不超过该百分比就自动补满。
   ranch_grass_threshold_percent: 20,
   ranch_fill_cans: false,
   ranch_feed_normal: false,
-  ranch_feed_normal_stage: 'longest',
+  // 普通罐头默认只在最长生长阶段使用：桶内时长等价，投给最长阶段换取的进度最多。
+  ranch_feed_normal_stage: 'longest' as RanchFeedStage,
   ranch_feed_organic: false,
-  // 有机罐头默认只在「距收获 10 分钟内」使用，避免把长周期罐头浪费在成熟期刚起步的动物上。
-  ranch_feed_organic_stage: 'near_harvest',
+  // 有机罐头默认留到快收获时再用：成熟期离收获不足 10 分钟才投，长度不会被收获重置。
+  ranch_feed_organic_stage: 'near_harvest' as RanchFeedStage,
   ranch_clean: false,
+  // 解锁一级棚免费，但仍会改动账号状态，按保守默认关闭；上游默认开启。
+  ranch_activate_shed: false,
   ranch_stroke: false,
   ranch_friend_steal: false,
   ranch_friend_produce: false,
   ranch_friend_clean: false,
   ranch_friend_mosquito: false,
   ranch_task: true,
-  ranch_illustrated: false,
   ranch_share: true,
-  ranch_daily_benefit: false,
+  // 补领图鉴奖励只收已达标奖励，不改账号其它状态，与后端默认一致保持开启。
+  ranch_illustrated: true,
+  // 后端 ranch_daily_benefit 默认开启，前端需与其保持一致，否则总开关恢复默认时会漏掉这项。
+  ranch_daily_benefit: true,
   ranch_check_minutes: 5,
   ranch_strategy: 'level',
   ranch_bag_fallback: 'level',
   ranch_coop_animal: 0,
   ranch_shed_animal: 0,
-  ranch_coop_cub_priority: [],
-  ranch_shed_cub_priority: [],
+  // 背包幼崽放养优先顺序，空数组表示不干预（按等级从高到低）。
+  ranch_coop_cub_priority: [] as number[],
+  ranch_shed_cub_priority: [] as number[],
 }
 
 /**
@@ -1061,6 +1262,7 @@ export const RANCH_AUTOMATION_DEFAULTS = {
  * 开启时只恢复到服务端默认里本就为 true 的动作，避免一次打开全部自动购买与好友互动。
  */
 export function isRanchSwitchDefaultOn(key: string) {
+  // 幼崽优先顺序这类数组项不参与开关判定，但必须留在类型里，否则整块默认值无法断言。
   const defaults = RANCH_AUTOMATION_DEFAULTS as Record<string, boolean | number | string | number[]>
   return RANCH_AUTOMATION_SWITCHES.some(item => item.key === key) && defaults[key] === true
 }
@@ -1084,4 +1286,56 @@ export const RANCH_BAG_FALLBACK_OPTIONS: Array<{ value: string, label: string, d
   { value: 'preferred', label: '按指定动物', desc: '指定动物缺货时不放养' },
 ]
 
-export const RANCH_AUTOMATION_LIMITS = { checkMinutes: { min: 1, max: 60 } } as const
+/**
+ * 普通罐头的使用阶段。桶内时长在任意阶段都等价，
+ * 但投给最长生长阶段能换到最多进度，所以默认只喂最长阶段。
+ */
+export const RANCH_FEED_STAGES = ['any', 'longest', 'to_production', 'near_harvest'] as const
+
+/** 罐头使用时机，与后端 core/src/config/ranch-automation.ts 的 RanchFeedStage 一一对应。 */
+export type RanchFeedStage = (typeof RANCH_FEED_STAGES)[number]
+
+export const RANCH_FEED_STAGE_OPTIONS: Array<{ value: RanchFeedStage, label: string }> = [
+  { value: 'any', label: '可喂养时就用' },
+  { value: 'longest', label: '仅最长阶段' },
+  { value: 'to_production', label: '成长期 · 加速到生产期' },
+  { value: 'near_harvest', label: '成熟期 · 距收获 10 分钟内' },
+]
+
+export const RANCH_FEED_STAGE_LABELS: Record<RanchFeedStage, string> = {
+  any: '可喂养时就用',
+  longest: '仅最长阶段',
+  to_production: '成长期',
+  near_harvest: '距收获 10 分钟内',
+}
+
+export const RANCH_FEED_STAGE_HINTS: Record<RanchFeedStage, string> = {
+  any: '只要动物能喂就投，不筛选阶段。',
+  longest: '只喂当前阶段时长最长的动物；桶内时长等价，投给最长阶段换到的进度最多。',
+  to_production: '只喂成长期（第 2 阶段）的动物，把罐头时长直接推进到生产期。',
+  near_harvest: '只喂成熟期且距收获不足 10 分钟的动物，时长不会被收获重置。',
+}
+
+export function isRanchFeedStage(value: unknown): value is RanchFeedStage {
+  return typeof value === 'string' && RANCH_FEED_STAGES.includes(value as RanchFeedStage)
+}
+
+export const RANCH_AUTOMATION_LIMITS = {
+  checkMinutes: { min: 1, max: 60 },
+  grassThresholdPercent: { min: 1, max: 100 },
+} as const
+
+/** 设施固定顺序：窝（6）、棚（7）、牧草机（8）。服务器返回顺序不固定，列表统一按此排列。 */
+const FACILITY_ORDER: Record<number, number> = { 6: 0, 7: 1, 8: 2 }
+
+/**
+ * 设施按模块类型固定排序，同类型再按实例 id 数字序。
+ * 上游把这份逻辑放在 ranch-shared.ts，本项目没有该文件，统一收进 utils/ranch.ts。
+ */
+export function sortFacilities<T extends { moduleType?: number | string, id?: number | string }>(list: T[]): T[] {
+  return [...list].sort((a, b) => (FACILITY_ORDER[Number(a.moduleType)] ?? 9) - (FACILITY_ORDER[Number(b.moduleType)] ?? 9)
+    || String(a.id ?? '').localeCompare(String(b.id ?? ''), undefined, { numeric: true }))
+}
+
+/** 设施类型：窝 6、棚 7，放养幼崽时只列出适用的设施。 */
+export const PEN_TYPE: Record<string, number> = { 窝: 6, 棚: 7 }

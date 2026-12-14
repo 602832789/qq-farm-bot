@@ -11,8 +11,10 @@ const ROUTES: Record<string, [string, string, string, string?]> = {
     cells: ['homesteadpb.HomesteadService', 'AllCells', 'RanchAllCells'],
     buildings: ['homesteadpb.HomesteadService', 'GetBuildingList', 'RanchGetBuildingList'],
     facility: ['homesteadpb.HomesteadService', 'GetFacilityDetail', 'RanchGetFacilityDetail'],
+    // 21 级开放的棚需要单独激活（state=3 → 1），光靠 upgrade 不会自动解锁。
     activateShed: ['homesteadpb.HomesteadService', 'ActivateFacility', 'RanchActivateFacility'],
     upgrade: ['homesteadpb.HomesteadService', 'UpgradeBuilding', 'RanchUpgradeBuilding'],
+    // 沙漏（1006）加速：扣的是沙漏秒数，减的是建筑升级剩余时间。
     speedUpUpgrade: ['homesteadpb.HomesteadService', 'SpeedUpBuildingUpgrade', 'RanchSpeedUpBuildingUpgrade'],
     completeUpgrade: ['homesteadpb.HomesteadService', 'CompleteBuildingUpgrade', 'RanchCompleteBuildingUpgrade'],
     addGrass: ['homesteadpb.FeedMachineService', 'AddFeed', 'RanchAddFeed'],
@@ -31,10 +33,14 @@ const ROUTES: Record<string, [string, string, string, string?]> = {
     putMosquito: ['animalpb.RanchService', 'PutHazard', 'RanchPutHazard'],
     bag: ['itempb.ItemService', 'GetBag', 'RanchGetBag'],
     bagTabs: ['itempb.ItemService', 'GetBagTab', 'RanchGetBagTab'],
-    lockItems: ['itempb.ItemService', 'LockItems', 'LockItems'],
-    unlockItems: ['itempb.ItemService', 'UnlockItems', 'UnlockItems'],
+    // 上锁/解锁走同一对 RPC，方向由动作名决定。第 4 段必须显式给回包类型，
+    // 否则 rpc 会按 `${type}Reply` 找不到消息（LockItems 的回复叫 LockItemsReply，
+    // 但 type 本身不是消息名），解码直接抛错。
+    lockItems: ['itempb.ItemService', 'LockItems', 'LockItems', 'LockItemsReply'],
+    unlockItems: ['itempb.ItemService', 'UnlockItems', 'UnlockItems', 'UnlockItemsReply'],
     sell: ['itempb.ItemService', 'Sell', 'RanchSell'],
     useCan: ['itempb.ItemService', 'Use', 'RanchUse'],
+    // 读取集市轮次状态：RotationShopNotify 只推送到访，具体场次/时间要从 ShopProfiles 拉。
     shopProfiles: ['shoppb.ShopService', 'ShopProfiles', 'ShopProfiles'],
     shop: ['shoppb.ShopService', 'ShopInfo', 'ShopInfo'],
     buy: ['shoppb.ShopService', 'BuyGoods', 'BuyGoods'],
@@ -77,10 +83,7 @@ function isUnlocked(): boolean {
 function inScene(run: (cells: any) => Promise<any>): Promise<any> {
     return runExclusiveAutomationTask('ranch.scene', async () => {
         if (!isUnlocked()) throw error('RANCH_LOCKED', '牧场尚未解锁，请先在游戏中完成开启条件');
-        const knownScene = network.getUserState().globalSceneId;
-        // 0 表示上一次恢复失败留下的「场景未知」标记。按农场（1）恢复，
-        // 不能把 0 当成场景 id 发 PlayerSceneLogin。
-        const previous = knownScene === 2 ? 2 : 1;
+        const previous = network.getUserState().globalSceneId;
         const socket = network.getWs();
         let result: any;
         try {
@@ -90,43 +93,13 @@ function inScene(run: (cells: any) => Promise<any>): Promise<any> {
             return result;
         } finally {
             if (previous !== 2 && network.getWs() === socket) {
-                const restore = () => runWithSendContext({ check: () => null, onSent: () => {} }, () => network.loginGameScene(previous));
-                let restoreError: any = null;
                 try {
                     // 调用方取消后仍在原队列任务中恢复场景。
-                    await restore();
-                } catch (firstError: any) {
-                    restoreError = firstError;
-                    // 连接已经很久没有入站数据时，重试只会再白等一个超时；
-                    // 但也不要在这里 terminate——连接死活交给心跳判，见下面的说明。
-                    const silenceMs = Number(network.getInboundSilenceMs?.() || 0);
-                    if (silenceMs > 15000) {
-                        logWarn('牧场', `恢复场景 ${previous} 失败（连接已静默 ${Math.round(silenceMs / 1000)} 秒），跳过重试交由心跳判活：${firstError.message}`, { module: 'ranch', event: 'ranch_scene_restore' });
-                    } else {
-                        logWarn('牧场', `恢复场景 ${previous} 首次失败，1.5 秒后重试：${firstError.message}`, { module: 'ranch', event: 'ranch_scene_restore_retry' });
-                        await new Promise(resolve => setTimeout(resolve, 1500));
-                        // 等这 1.5 秒期间连接可能已经被换掉，此时重试毫无意义，直接沿用首次失败。
-                        if (network.getWs() !== socket) {
-                            restoreError = firstError;
-                        } else {
-                            try {
-                                await restore();
-                                restoreError = null;
-                            } catch (retryError: any) {
-                                restoreError = retryError;
-                                logWarn('牧场', `恢复场景 ${previous} 重试仍失败：${retryError.message}`, { module: 'ranch', event: 'ranch_scene_restore' });
-                            }
-                        }
-                    }
-                }
-                if (restoreError) {
-                    // 场景没切回来 ≠ 连接已死：这里只把场景标记为未知，连接继续用。
-                    // 直接 terminate 的代价两端不对称——微信有续期凭证 60 秒能回来，
-                    // QQ 只有一次性 Code，牧场抖一下就要人工补票（容器里表现为「跑一会儿就掉线」）。
-                    // 真正不可用的连接会在心跳漏拍 + 静默双条件满足时被判死，那条路径更明确。
-                    network.markGameSceneUnknown('牧场操作结束后场景恢复未确认，已保留连接待下次重进');
-                    // refreshRequired 在本项目里的语义是「让面板重拉一次数据核对结果」，不是「要求重新登录」。
-                    if (result) Object.assign(result, { sceneRestored: false, refreshRequired: true, notice: '场景恢复未确认，下次牧场操作前会自动重新进入；连接保持在线' });
+                    await runWithSendContext({ check: () => null, onSent: () => {} }, () => network.loginGameScene(previous));
+                } catch (error: any) {
+                    logWarn('牧场', `恢复场景 ${previous} 失败：${error.message}`, { module: 'ranch', event: 'ranch_scene_restore' });
+                    network.invalidateGameScene('牧场操作结束后场景恢复未确认，需要重新登录');
+                    if (result) Object.assign(result, { sceneRestored: false, refreshRequired: true, notice: '场景恢复未确认，账号需重新登录；请刷新核对操作结果' });
                 }
             }
         }

@@ -68,52 +68,33 @@ const ACTIVITY_ERROR_MESSAGES: Record<string, string> = {
     '1000019': '雷电徽章不足，无法推进研究',
     '1034018': '天气采集瓶不足，无法采集',
     '1034040': '当前这轮雷雨已经采过，下轮雷雨可再次采集',
-    // 以薯换福（活动组 2026111707）：1034177 是服务端对“今天已经领过种子”的固定拒绝码。
-    '1034177': '今日红薯种子已经领取，明天再来领取',
-    YSHF_UNAVAILABLE: '以薯换福活动暂未开放或已经结束',
-    YSHF_INACTIVE: '以薯换福活动未在活动期内',
-    YSHF_SEED_ALREADY_CLAIMED: '今日红薯种子已经领取，明天再来领取',
-    YSHF_SHARE_ALREADY_DONE: '今日铺子已经分享过了，明天再来',
-    YSHF_QUOTE_NOT_READY: '今日收购价尚未生成，请先领取红薯种子',
-    YSHF_OWN_GID_UNKNOWN: '暂时无法确定本人 GID，请稍后重试',
-    YSHF_BALANCE_UNKNOWN: '读取不到蜜薯数量，请稍后重试',
-    INSUFFICIENT_YSHF_SWEET_POTATO: '蜜薯数量不足，无法完成本次出售',
-    INSUFFICIENT_YSHF_LUCK_COIN: '福气币不足，无法完成本次兑换',
-    YSHF_EXCEED_LIMIT: '兑换数量超过本档剩余可兑换次数',
-    INVALID_YSHF_EXCHANGE_COUNT: '兑换数量必须是正整数',
-    INVALID_YSHF_CATALOG_INDEX: '商品序号无效，请刷新兑换商店后重试',
-    YSHF_CATALOG_ENTRY_NOT_FOUND: '商品序号无效，请刷新兑换商店后重试',
-    YSHF_RESPONSE_INVALID: '以薯换福活动数据已经变化，请刷新页面后重试',
+    '1034177': '今日红薯种子已经领取，无需重复领取',
+    YSHF_INACTIVE: '以薯换福活动暂不可操作，请稍后再试',
+    YSHF_UNAVAILABLE: '以薯换福活动数据暂不可用，请稍后再试',
+    YSHF_RESPONSE_INVALID: '以薯换福回包校验失败，请刷新后重试',
+    YSHF_SEED_ALREADY_CLAIMED: '今日红薯种子已经领取',
+    YSHF_SHARE_ALREADY_DONE: '今天已经分享过铺子了',
+    YSHF_SHOP_CLOSED: '这个铺子当前不收蜜薯，请换一家',
+    YSHF_SHOP_UNKNOWN: '铺子信息查不到，请刷新后重试',
+    YSHF_SHOP_QUOTA_INSUFFICIENT: '这个铺子今日额度不足，请换一家',
+    YSHF_QUOTE_NOT_READY: '铺子行情尚未就绪，请稍后刷新重试',
+    YSHF_BALANCE_UNKNOWN: '背包余额读取失败，请稍后重试',
     YSHF_NO_COMMISSION: '当前没有可领取的收购提成',
-    YSHF_GID_UNKNOWN: '未获取到本人 gid，请稍后重试',
-    YSHF_RESULT_UNKNOWN: '服务端回包与请求不一致，请刷新活动后再核对',
-    YSHF_SHOP_UNKNOWN: '无法确认该铺子的主人，本次未出售',
-    YSHF_SHOP_CLOSED: '目标铺子当前不收蜜薯，换一家或卖给自己',
-    YSHF_SHOP_QUOTA_INSUFFICIENT: '目标铺子的剩余接收额度不足，本次未出售',
+    YSHF_RESULT_UNKNOWN: '操作结果未能确认，请刷新核对，勿重复提交',
+    INSUFFICIENT_YSHF_SWEET_POTATO: '背包蜜薯数量不足',
+    INSUFFICIENT_YSHF_LUCK_COIN: '福气币不足，无法兑换',
     INVALID_YSHF_SELL_COUNT: '出售数量必须是正整数',
-    INVALID_YSHF_FRIEND_GID: '目标铺子 GID 无效',
-    INVALID_YSHF_SHOP_GID: '目标铺子 GID 无效',
-    // 1034184 是**本账号**被限，不是对方链接坏了（当天标识一整天都有效）。
-    // 文案必须把「换账号/过一会儿再试」说清楚，否则用户会去删一条有效标识。
-    YSHF_SHOP_LOOKUP_BLOCKED: '服务端回了「分享链接已失效」，但当天链接不会失效——是本账号查价被限了。换个账号再试，或过十几分钟重试；标识都保留着',
-    YSHF_SHARE_KEY_MISSING: '这家今天还没有可用的分享标识，查不到行情也卖不进去；等它分享一次，或把手填的标识补上',
-    YSHF_SHARE_KEY_LOCKED: '这家今天自己分享过，标识以它下发的为准，手填值不能覆盖',
-    YSHF_SHARE_KEY_STORE_MISSING: '分享标识存档暂不可用，请稍后重试',
-    YSHF_SHARE_KEY_SAVE_FAILED: '分享标识没能写入存档，请重试',
-
+    INVALID_YSHF_FRIEND_GID: '铺子主人 GID 无效',
+    INVALID_YSHF_CATALOG_INDEX: '兑换档位无效',
+    INVALID_YSHF_EXCHANGE_COUNT: '兑换数量必须是正整数',
+    YSHF_CATALOG_ENTRY_NOT_FOUND: '该兑换档位不存在，请刷新目录',
+    YSHF_EXCEED_LIMIT: '该档位已达限购数量',
+    YSHF_GID_UNKNOWN: '尚未获取到本人 GID，请稍后重试',
+    YSHF_OWN_GID_UNKNOWN: '尚未获取到本人 GID，请稍后重试',
 };
 
-function activityErrorResponse(error: any): { code: string; message: string; detail?: string } {
+function activityErrorResponse(error: any): { code: string; message: string } {
     const rawMessage = String(error?.message || error || '活动操作失败');
-    // 临时诊断：把兜底分支的原始错误打到服务日志，避免「活动操作失败」吞掉真实原因。
-    if (!error?.code && !/\bcode=\d+\b/.test(rawMessage)) {
-        console.error('[activity-error-diag]', {
-            rawMessage,
-            name: error?.name,
-            code: error?.code,
-            stack: String(error?.stack || '').split('\n').slice(0, 6).join('\n'),
-        });
-    }
     const protocolCode = String(error?.code || rawMessage.match(/\bcode=(\d+)\b/)?.[1] || '');
     const friendlyMessage = ACTIVITY_ERROR_MESSAGES[protocolCode];
     if (friendlyMessage) return { code: protocolCode, message: friendlyMessage };
@@ -129,28 +110,20 @@ function activityErrorResponse(error: any): { code: string; message: string; det
     if (rawMessage === '账号未运行' || rawMessage === '账号已离线') return { code: 'ACCOUNT_OFFLINE', message: '当前账号尚未运行，请先启动账号后再试' };
     if (rawMessage === 'API Timeout' || rawMessage.includes('请求超时')) return { code: 'ACTIVITY_TIMEOUT', message: '活动服务响应超时，请稍后重试' };
     if (rawMessage.includes('连接未打开') || rawMessage.includes('账号尚未登录')) return { code: 'GAME_OFFLINE', message: '游戏连接尚未就绪，请稍后重试' };
-    // 网关实际文案是「请求等待队列已满」，旧串「请求队列已满」保留兼容历史日志。
-    if (rawMessage.includes('请求等待队列已满') || rawMessage.includes('请求队列已满')) return { code: 'ACTIVITY_BUSY', message: '活动操作过于频繁，请稍后再试' };
-    // 断线清理抛出的是「请求已中断」，本地前序校验用的是「请求被中断」，两者都要认。
-    if (rawMessage.includes('发送失败') || rawMessage.includes('请求已中断') || rawMessage.includes('请求被中断')) return { code: 'ACTIVITY_REQUEST_INTERRUPTED', message: '活动请求未能完成，请稍后重试' };
+    if (rawMessage.includes('请求队列已满')) return { code: 'ACTIVITY_BUSY', message: '活动操作过于频繁，请稍后再试' };
+    if (rawMessage.includes('发送失败') || rawMessage.includes('请求被中断')) return { code: 'ACTIVITY_REQUEST_INTERRUPTED', message: '活动请求未能完成，请稍后重试' };
     if (rawMessage.includes('不匹配的活动 ID') || rawMessage.includes('未知操作类型') || rawMessage.includes('回包缺少动态状态')) {
         return { code: 'ACTIVITY_DATA_CHANGED', message: '活动数据已经更新，请刷新页面后再试' };
     }
-    // 业务错误（TRAVEL_REJECTED / TRAVEL_INPUT_INVALID 等）自带可读中文原因，
-    // 例如「启用看护被拒绝（code=1000019 卡牌碎片不足）」「宠物犬不存在」。
-    // 这类原因必须原样给到界面，否则用户只看到一句「活动操作失败」，无从判断。
+    // 业务错误自带可读中文原因（如碎片不足、宠物犬不存在），原样给到界面，
+    // 否则用户只看到一句「活动操作失败」，无从判断。
     if (/[\u4e00-\u9fa5]/.test(rawMessage) && rawMessage !== '活动操作失败') {
         return { code: protocolCode || 'ACTIVITY_OPERATION_FAILED', message: rawMessage };
     }
-    // 兜底时把服务端原始原因一并透出，避免“活动操作失败，请刷新页面后重试”把真实原因吞掉。
-    return {
-        code: protocolCode || 'ACTIVITY_OPERATION_FAILED',
-        message: '活动操作失败，请刷新页面后重试',
-        detail: rawMessage === '活动操作失败' ? undefined : rawMessage,
-    };
+    return { code: protocolCode || 'ACTIVITY_OPERATION_FAILED', message: '活动操作失败，请刷新页面后重试' };
 }
 
 export function handleActivityApiError(res: Response, error: any): Response {
     const result = activityErrorResponse(error);
-    return res.json({ ok: false, error: result.message, errorCode: result.code, errorDetail: result.detail });
+    return res.json({ ok: false, error: result.message, errorCode: result.code });
 }

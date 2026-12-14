@@ -2361,7 +2361,7 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:6"
+    "conds": "最低旅行等级:4"
   },
   {
     "id": 30008,
@@ -2373,7 +2373,7 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:6"
+    "conds": "最低旅行等级:4"
   },
   {
     "id": 30009,
@@ -2385,7 +2385,7 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:11"
+    "conds": "最低旅行等级:7"
   },
   {
     "id": 30012,
@@ -2397,7 +2397,7 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:11"
+    "conds": "最低旅行等级:7"
   },
   {
     "id": 30013,
@@ -2409,7 +2409,7 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:16"
+    "conds": "最低旅行等级:10"
   },
   {
     "id": 30016,
@@ -2421,7 +2421,7 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:16"
+    "conds": "最低旅行等级:10"
   },
   {
     "id": 30017,
@@ -2433,7 +2433,7 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:21"
+    "conds": "最低旅行等级:13"
   },
   {
     "id": 30020,
@@ -2445,6 +2445,6 @@
     "discount_price": null,
     "limit_count": null,
     "one_buy_count": 99,
-    "conds": "最低旅行等级:21"
+    "conds": "最低旅行等级:13"
   }
 ]

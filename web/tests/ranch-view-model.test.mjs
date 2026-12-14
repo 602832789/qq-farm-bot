@@ -1,20 +1,30 @@
 import assert from 'node:assert/strict'
-
+// eslint-disable-next-line test/no-import-node-test -- This project uses the Node.js test runner.
 import test from 'node:test'
 import {
   activityStatus,
   affordability,
   batchTargets,
   buildRanchBody,
+  buildRanchDirectBody,
   buildRanchExecuteBody,
   describeOperateResult,
   describeQuote,
+  friendGrassLimit,
+  friendGrassRoom,
   grassRoom,
+  isRanchDirectAction,
+  isRanchFeedStage,
   isRanchUnlocked,
   mapRanchState,
   RANCH_ACTION_FIELDS,
   RANCH_ACTION_REQUIRED,
   RANCH_ACTIONS,
+  RANCH_AUTOMATION_DEFAULTS,
+  RANCH_FEED_STAGE_HINTS,
+  RANCH_FEED_STAGE_LABELS,
+  RANCH_FEED_STAGE_OPTIONS,
+  RANCH_FEED_STAGES,
   RANCH_FIELD_LABELS,
   RANCH_VIEWS,
   taskRatio,
@@ -130,14 +140,14 @@ function baseState(overrides = {}) {
       },
     ],
     pendingOperations: [
-      { id: 'op-1', target: 'ranch:buy:88001', label: '购买幼崽', message: '结果待核对', createdAt: SERVER_TIME, costs: [{ resourceKey: 'item:1007', amount: '45000' }] },
+      { id: 'op-1', target: 'ranch:buy:88001', label: '购买幼崽', message: '结果待核对', createdAt: SERVER_TIME, costs: [{ resourceKey: 'item:1007', amount: '45000', name: '牧场金币' }] },
     ],
     ...overrides,
   }
 }
 
 test('RANCH_VIEWS、动作表与必填分支表一一对应，页面无法拼出后端不认识的动作', () => {
-  assert.equal(RANCH_VIEWS.length, 10)
+  assert.equal(RANCH_VIEWS.length, 12)
   const actions = [...RANCH_ACTIONS, 'acknowledge']
   assert.deepEqual([...actions].sort(), Object.keys(RANCH_ACTION_FIELDS).sort())
   assert.deepEqual([...actions].sort(), Object.keys(RANCH_ACTION_REQUIRED).sort())
@@ -177,8 +187,18 @@ test('基础快照：int64 原样分组，桶与牧草进入资源条，未下�
   assert.equal(state.friends, null)
   assert.equal(state.friendRanch, null)
   assert.equal(state.dailyShare, null)
-  assert.deepEqual(state.pending[0].costs, [{ resourceKey: 'item:1007', amount: '45000' }])
+  assert.deepEqual(state.pending[0].costs, [{ resourceKey: 'item:1007', amount: '45000', name: '牧场金币' }])
   assert.equal(state.pending[0].target, 'ranch:buy:88001')
+})
+
+test('待核对消耗名以后端下发为准，后端没给名字时留空交给页面兜底', () => {
+  const state = mapRanchState(baseState({
+    pendingOperations: [
+      { id: 'op-2', target: 'ranch:clean', label: '清理牧场', message: '结果待核对', costs: [{ resourceKey: 'item:1002', amount: '10' }] },
+    ],
+  }))
+  // 缺 name 不能写成猜测出来的物品名，页面会退回本页资源条或原始 resourceKey。
+  assert.deepEqual(state.pending[0].costs, [{ resourceKey: 'item:1002', amount: '10', name: '' }])
 })
 
 test('显式空数组与未下发不同：后端确认「没有」时才渲染空态', () => {
@@ -212,6 +232,31 @@ test('动物动作只看后端布尔位：限制罐头的动物走有机桶，�
   assert.equal(cowView.actions.find(item => item.action === 'release').enabled, false)
 })
 
+/** 只替换第一座栏舍里的动物列表，其余设施保持原样。 */
+function withAnimals(animals) {
+  const base = baseState()
+  return baseState({
+    facilities: [
+      { ...base.facilities[0], ranch: { ...base.facilities[0].ranch, animals } },
+      ...base.facilities.slice(1),
+    ],
+  })
+}
+
+test('生产到货时间单独透传：deliveringUntilMs 与 nextAtMs 不是同一个时点', () => {
+  // 未下发 delivering_until_ms 时为 null，页面就不会安排到货刷新。
+  assert.equal(mapRanchState(baseState()).facilities[0].ranch.animals[0].deliveringUntilMs, null)
+  // 0 与负数都不是有效时间点，按未下发处理。
+  assert.equal(mapRanchState(withAnimals([{ ...hen, deliveringUntilMs: 0 }])).facilities[0].ranch.animals[0].deliveringUntilMs, null)
+  assert.equal(mapRanchState(withAnimals([{ ...hen, deliveringUntilMs: -1 }])).facilities[0].ranch.animals[0].deliveringUntilMs, null)
+
+  const deliveringAt = SERVER_TIME + 600_000
+  const animal = mapRanchState(withAnimals([{ ...hen, deliveringUntilMs: deliveringAt }])).facilities[0].ranch.animals[0]
+  assert.equal(animal.deliveringUntilMs, deliveringAt)
+  // 两个时点各自独立：催产确认后 nextAtMs 可能已经推进，到货仍要等到 deliveringUntilMs。
+  assert.equal(animal.nextAtMs, hen.nextAtMs)
+})
+
 test('设施视图区分栏舍、牧草机与升级中设施', () => {
   const [coop, grassMachine, upgrading] = mapRanchState(baseState()).facilities
   assert.equal(coop.isRanch, true)
@@ -230,6 +275,34 @@ test('设施视图区分栏舍、牧草机与升级中设施', () => {
   assert.ok(upgrading.upgradeCountdown > 0)
 })
 
+test('一级棚可激活只看后端下发的 canActivate，页面不自行按等级或 state 推断', () => {
+  // 后端 canActivateShed = level >= 21 && module_type === 7 && facility_id === 6002001 && state === 3，
+  // 前端只透传这个布尔位，等级不足或 state 不是 3 时后端不会给 true。
+  const pending = {
+    id: '1:900',
+    facilityId: 6002001,
+    name: '一级棚',
+    moduleType: 7,
+    level: 1,
+    active: false,
+    state: 3,
+    canActivate: true,
+    capacity: 4,
+  }
+  const state = mapRanchState(baseState({ facilities: [pending] }))
+  assert.equal(state.facilities[0].canActivate, true)
+  assert.equal(state.facilities[0].active, false)
+  // 未下发 canActivate 时一律按不可激活处理，避免老快照凭空长出解锁按钮。
+  const legacy = mapRanchState(baseState({ facilities: [{ ...pending, canActivate: undefined }] }))
+  assert.equal(legacy.facilities[0].canActivate, false)
+  // 非布尔值同样不算已下发，挡住后端序列化成字符串的情况。
+  const stringy = mapRanchState(baseState({ facilities: [{ ...pending, canActivate: 'true' }] }))
+  assert.equal(stringy.facilities[0].canActivate, false)
+  // 普通栏舍（module_type 1）不会是待激活棚。
+  const coop = mapRanchState(baseState()).facilities[0]
+  assert.equal(coop.canActivate, false)
+})
+
 test('一键操作只统计后端允许的目标，危险物按数量汇总', () => {
   const state = mapRanchState(baseState())
   assert.deepEqual(batchTargets(state, 'harvest'), { animals: 1, shelves: 1, hazards: 0, total: 2 })
@@ -239,7 +312,10 @@ test('一键操作只统计后端允许的目标，危险物按数量汇总', ()
 })
 
 test('请求体只带白名单字段，必填分支不满足时不发起请求', () => {
-  assert.deepEqual(buildRanchBody('buy', { goodsId: 7101, count: 2, shopId: 5, autoPlace: true, uid: 'should-drop' }), { ok: true, body: { goodsId: 7101, count: 2, shopId: 5, autoPlace: true } })
+  assert.deepEqual(
+    buildRanchBody('buy', { goodsId: 7101, count: 2, shopId: 5, autoPlace: true, uid: 'should-drop' }),
+    { ok: true, body: { goodsId: 7101, count: 2, shopId: 5, autoPlace: true } },
+  )
   const missingShop = buildRanchBody('buy', { goodsId: 7101, count: 2 })
   assert.equal(missingShop.ok, false)
   assert.match(missingShop.error, /商店/)
@@ -261,6 +337,39 @@ test('请求体只带白名单字段，必填分支不满足时不发起请求',
   assert.equal(buildRanchBody('unknownAction', {}).ok, false)
 })
 
+test('普通罐头阶段与喂养后催产随喂养请求下发，不再被白名单丢掉', () => {
+  // 这两个字段曾是新增协议里的字段，白名单没跟上就会被静默过滤，用户选了也不生效。
+  assert.deepEqual(
+    buildRanchBody('feed', { all: true, bucketType: 2, normalStage: 'longest', produceAfterFeed: true }),
+    { ok: true, body: { all: true, bucketType: 2, normalStage: 'longest', produceAfterFeed: true } },
+  )
+  // 有机罐头不筛阶段，只带桶类型也能正常通过。
+  assert.deepEqual(
+    buildRanchBody('feed', { all: true, bucketType: 1 }),
+    { ok: true, body: { all: true, bucketType: 1 } },
+  )
+  // 直投路径同样保留这两个字段，且仍然不带 expected。
+  assert.deepEqual(
+    buildRanchDirectBody('feed', { all: true, bucketType: 2, normalStage: 'any', produceAfterFeed: true }),
+    { ok: true, body: { all: true, bucketType: 2, normalStage: 'any', produceAfterFeed: true, direct: true } },
+  )
+  // 其它动作不认这两个字段，即便传了也不会被带出去。
+  assert.deepEqual(buildRanchBody('produce', { all: true, normalStage: 'longest' }), { ok: true, body: { all: true } })
+  // 每个入参都要有可读名称，否则错误提示会退化成英文键名。
+  assert.ok(RANCH_FIELD_LABELS.normalStage)
+  assert.ok(RANCH_FIELD_LABELS.produceAfterFeed)
+})
+
+test('一级棚解锁走报价确认而不是直投，缺少设施时直接拒绝', () => {
+  // 解锁免费但会改动账号状态，不能借 direct 绕开确认。
+  assert.equal(isRanchDirectAction('activateShed'), false)
+  assert.equal(buildRanchDirectBody('activateShed', { facilityId: '1:900' }).ok, false)
+  assert.deepEqual(buildRanchBody('activateShed', { facilityId: '1:900' }), { ok: true, body: { facilityId: '1:900' } })
+  const missing = buildRanchBody('activateShed', {})
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /设施/)
+})
+
 test('两阶段协议：execute 必须回传报价签名，skipped 报价不发起写请求', () => {
   assert.equal(buildRanchExecuteBody('harvest', { all: true }).ok, false)
   assert.match(buildRanchExecuteBody('harvest', { all: true }).error, /报价/)
@@ -278,8 +387,36 @@ test('两阶段协议：execute 必须回传报价签名，skipped 报价不发�
   assert.equal(buildRanchExecuteBody('sell', { uid: '9527' }, { expected: { signature: 'sig-1' } }).ok, false)
 })
 
+test('直投协议：喂养 / 催产 / 收获 / 清理 / 帮好友生产免报价，其余动作仍强制走报价', () => {
+  // 免报价动作：带上 direct 标记，且不带 expected。
+  for (const action of ['feed', 'produce', 'harvest', 'clean', 'produceFriend']) {
+    assert.equal(isRanchDirectAction(action), true, `${action} 应走直投`)
+  }
+  assert.deepEqual(buildRanchDirectBody('harvest', { all: true }), { ok: true, body: { all: true, direct: true } })
+  assert.deepEqual(buildRanchDirectBody('clean', {}), { ok: true, body: { direct: true } })
+  assert.deepEqual(buildRanchDirectBody('feed', { all: true, bucketType: 2 }), { ok: true, body: { all: true, bucketType: 2, direct: true } })
+
+  // 直投同样受白名单与必填约束，未知字段不会漏发。
+  assert.equal(buildRanchDirectBody('produce', { ranchId: '1:101', animalId: 5001 }).ok, true)
+  // 帮好友生产只带 hostGid，不能夹带自家动作才有的 ranchId/animalId。
+  assert.deepEqual(buildRanchDirectBody('produceFriend', { hostGid: '88001', animalId: 5001 }), {
+    ok: true, body: { hostGid: '88001', direct: true },
+  })
+  assert.equal(buildRanchDirectBody('produceFriend', {}).ok, false, '缺 hostGid 不能直发')
+  assert.equal(buildRanchDirectBody('feed', { animalId: 5001 }).ok, false)
+
+  // 交易类动作不能借 direct 绕开成本确认。
+  for (const action of ['sell', 'buy', 'release', 'upgrade', 'useCan']) {
+    assert.equal(isRanchDirectAction(action), false, `${action} 不应走直投`)
+    assert.equal(buildRanchDirectBody(action, { uid: '9527', count: 1, all: true }).ok, false)
+  }
+})
+
 test('写操作结果：未知状态不当成成功', () => {
-  assert.deepEqual(describeOperateResult({ status: 'confirmed', notice: '收获完成', refreshRequired: true }), { status: 'confirmed', message: '收获完成', refreshRequired: true })
+  assert.deepEqual(
+    describeOperateResult({ status: 'confirmed', notice: '收获完成', refreshRequired: true }),
+    { status: 'confirmed', message: '收获完成', refreshRequired: true },
+  )
   const skipped = describeOperateResult({ status: 'skipped' })
   assert.equal(skipped.status, 'skipped')
   assert.match(skipped.message, /已跳过/)
@@ -324,6 +461,18 @@ test('任务进度不伪造分母', () => {
   assert.equal(taskRatio({ progress: '20', total: '10' }).percent, 100)
 })
 
+test('好友名单的可帮生产与次数只取后端显式字段，缺字段时按 false/0 处理', () => {
+  const state = mapRanchState(baseState({
+    friends: [
+      { gid: '88001', name: '小明', canSteal: true, canHelp: false, canMidwife: true, stealLotCount: 2, midwifeCount: 3, helpCount: 0 },
+      { gid: '88002', name: '小红' },
+    ],
+  }))
+  assert.deepEqual(state.friends.map(friend => [friend.canMidwife, friend.midwifeCount]), [[true, 3], [false, 0]])
+  assert.equal(state.friends[0].canSteal, true)
+  assert.equal(state.friends[1].helpCount, 0, '没下发的次数不能猜成可互动')
+})
+
 test('好友栏舍的动物没有自家动作位', () => {
   const state = mapRanchState(baseState({
     friendRanch: {
@@ -347,6 +496,58 @@ test('好友栏舍的动物没有自家动作位', () => {
   assert.equal(state.friendRanch.ranches[0].shelves[0].canSteal, true)
 })
 
+test('好友牧草机：余量、库存上限都按字符串大数换算，缺字段时不猜可送数量', () => {
+  // 上限取「背包可用」与「对方机器剩余」的较小值，两边都是十进制字符串。
+  assert.equal(friendGrassRoom({ count: '90', capacity: '100' }), 10)
+  assert.equal(friendGrassRoom({ count: '100', capacity: '100' }), 0, '装满时余量为 0，不能算出负数')
+  assert.equal(friendGrassRoom(null), 0, '没有牧草机的对象不能当成可送')
+
+  assert.equal(friendGrassLimit({ feedMachine: { count: '0', capacity: '100' }, grassAvailable: '35' }), 35)
+  assert.equal(friendGrassLimit({ feedMachine: { count: '95', capacity: '100' }, grassAvailable: '35' }), 5)
+  assert.equal(friendGrassLimit({ feedMachine: { count: '0', capacity: '100' }, grassAvailable: '0' }), 0)
+  // 未下发 grassAvailable 时按 0 处理：宁可按钮禁用，也不能让用户提交一个后端必然拒绝的数量。
+  assert.equal(friendGrassLimit({ feedMachine: { count: '0', capacity: '100' } }), 0)
+  assert.equal(friendGrassLimit(null), 0)
+})
+
+test('好友赠送牧草带 hostGid 下发，自家补草仍然只有设施与数量', () => {
+  assert.deepEqual(buildRanchBody('addGrass', { hostGid: '88001', facilityId: '1:9', count: 12 }), {
+    ok: true,
+    body: { hostGid: '88001', facilityId: '1:9', count: 12 },
+  })
+  assert.deepEqual(buildRanchBody('addGrass', { facilityId: '1:9', count: 5 }), {
+    ok: true,
+    body: { facilityId: '1:9', count: 5 },
+  })
+  // hostGid 是可选字段：空串不能当成「送给空好友」，直接丢弃即可。
+  assert.deepEqual(buildRanchBody('addGrass', { hostGid: '', facilityId: '1:9', count: 5 }), {
+    ok: true,
+    body: { facilityId: '1:9', count: 5 },
+  })
+  assert.equal(buildRanchBody('addGrass', { hostGid: '88001', count: 5 }).ok, false)
+})
+
+test('好友详情带出牧草机与可送牧草，未下发时保持 null 而不是零值对象', () => {
+  const withMachine = mapRanchState(baseState({
+    friendRanch: {
+      gid: '88001',
+      name: '小明',
+      level: 20,
+      feedMachine: { id: '1:9', count: '40', capacity: '100' },
+      grassAvailable: '25',
+      ranches: [],
+    },
+  }))
+  assert.deepEqual(withMachine.friendRanch.feedMachine, { id: '1:9', count: '40', capacity: '100' })
+  assert.equal(withMachine.friendRanch.grassAvailable, '25')
+
+  const withoutMachine = mapRanchState(baseState({
+    friendRanch: { gid: '88002', name: '小红', level: 12, ranches: [] },
+  }))
+  assert.equal(withoutMachine.friendRanch.feedMachine, null, '对方没建牧草机时不能拼出零容量对象')
+  assert.equal(withoutMachine.friendRanch.grassAvailable, '0')
+})
+
 test('未解锁的牧场只给出后端原因，不渲染零值快照', () => {
   assert.equal(isRanchUnlocked(baseState({ unlocked: false })), false)
   assert.equal(isRanchUnlocked(null), false)
@@ -354,4 +555,116 @@ test('未解锁的牧场只给出后端原因，不渲染零值快照', () => {
   assert.equal(state.unlocked, false)
   assert.equal(state.reason, '农场等级不足')
   assert.equal(mapRanchState(null), null)
+})
+
+test('概览分区：生涯数据只取后端下发的累计值，产物数量保留 int64 原文', () => {
+  const state = mapRanchState(baseState({
+    career: {
+      harvest: 128,
+      mature: 41,
+      steal: 7,
+      products: [
+        { id: 7101, count: '18446744073709551615', name: '金鸡蛋', image: '' },
+        { id: 7102, count: '12', name: '牛奶', image: '' },
+      ],
+    },
+  }))
+  assert.equal(state.career.harvest, 128)
+  assert.equal(state.career.mature, 41)
+  assert.equal(state.career.steal, 7)
+  // int64 上限必须原样保留，换算成 Number 会丢精度。
+  assert.equal(state.career.products[0].count, '18446744073709551615')
+  assert.equal(state.career.products[1].name, '牛奶')
+  // 后端没带 career 段时保持 null，页面据此不渲染零值生涯。
+  assert.equal(mapRanchState(baseState()).career, null)
+})
+
+test('礼包商城与罐头商城各读各的段落，互不兜底', () => {
+  const goods = [{
+    id: '9001',
+    name: '沙漏礼包',
+    rewards: [{ id: 1006, count: '3600', name: '沙漏', image: '' }],
+    free: false,
+    price: { id: 1002, count: '50', name: '点券', image: '', balance: '50' },
+    remaining: 2,
+    maxCount: 999,
+    available: true,
+  }]
+
+  const mallOnly = mapRanchState(baseState({ mall: { slotType: 6, goods } }))
+  assert.equal(mallOnly.mall.slotType, 6)
+  assert.equal(mallOnly.mall.goods[0].rewards[0].id, '1006')
+  // 余额挂在商品上（后端 price.balance），不在 price 物品里。
+  assert.equal(mallOnly.mall.goods[0].balance, '50')
+  assert.equal(mallOnly.mall.goods[0].remaining, 2)
+  // 只读 mall 时不能顺手把 canShop 也填上，否则页面会拿错目录。
+  assert.equal(mallOnly.canShop, null)
+
+  const cansOnly = mapRanchState(baseState({ canShop: { slotType: 7, goods } }))
+  assert.equal(cansOnly.canShop.slotType, 7)
+  assert.equal(cansOnly.mall, null)
+})
+
+test('沙漏加速与道具锁定各自要求必填参数，缺项不发请求', () => {
+  const speedUp = buildRanchBody('speedUpUpgrade', { facilityId: '1:101', seconds: 120 })
+  assert.equal(speedUp.ok, true)
+  assert.deepEqual(speedUp.body, { facilityId: '1:101', seconds: 120 })
+  const noSeconds = buildRanchBody('speedUpUpgrade', { facilityId: '1:101' })
+  assert.equal(noSeconds.ok, false)
+  assert.match(noSeconds.error, /加速秒数/)
+
+  const single = buildRanchBody('setItemLock', { uid: '88001', locked: true })
+  assert.equal(single.ok, true)
+  assert.deepEqual(single.body, { uid: '88001', locked: true })
+  const batch = buildRanchBody('setItemLock', { itemUids: ['88001', '88002'], locked: false })
+  assert.equal(batch.ok, true)
+  assert.deepEqual(batch.body, { itemUids: ['88001', '88002'], locked: false })
+  // 只有 locked 没有目标批次时必须拒绝，否则会变成一次无目标写入。
+  assert.equal(buildRanchBody('setItemLock', { locked: true }).ok, false)
+  assert.equal(buildRanchBody('setItemLock', { uid: '88001' }).ok, false)
+})
+
+test('礼包商城购买与罐头购买走同一套校验，但动作名不能混用', () => {
+  const mall = buildRanchBody('buyMall', { goodsId: '9001', count: 1, slotType: 6 })
+  assert.equal(mall.ok, true)
+  assert.deepEqual(mall.body, { goodsId: '9001', count: 1, slotType: 6 })
+  assert.equal(buildRanchBody('buyMall', { goodsId: '9001' }).ok, false)
+  // buyCan 的入参形态一致，但动作名不同，不能互相顶替。
+  assert.equal(buildRanchBody('buyCan', { goodsId: '9001', count: 1 }).ok, true)
+})
+
+test('罐头使用时机：四态常量完整，普通与有机各有一份默认值', () => {
+  assert.deepEqual([...RANCH_FEED_STAGES], ['any', 'longest', 'to_production', 'near_harvest'])
+  // 选项必须覆盖全部取值，否则设置页会漏掉后端认识的某个时机。
+  assert.deepEqual([...RANCH_FEED_STAGE_OPTIONS.map(option => option.value)].sort(), [...RANCH_FEED_STAGES].sort())
+  for (const option of RANCH_FEED_STAGE_OPTIONS) {
+    assert.ok(option.label, `${option.value} 缺少选项名`)
+    // 选中后要有一段说明，只给名字用户没法判断哪种更省罐头。
+    assert.ok(RANCH_FEED_STAGE_LABELS[option.value])
+    assert.ok(RANCH_FEED_STAGE_HINTS[option.value])
+  }
+  assert.equal(RANCH_AUTOMATION_DEFAULTS.ranch_feed_normal_stage, 'longest')
+  // 有机罐头更贵，默认留到快收获时用，与后端默认一致。
+  assert.equal(RANCH_AUTOMATION_DEFAULTS.ranch_feed_organic_stage, 'near_harvest')
+  assert.equal(isRanchFeedStage('near_harvest'), true)
+  for (const bad of ['', 'near_harvest ', 'to_production_x', null, 2])
+    assert.equal(isRanchFeedStage(bad), false, `应拒绝 ${JSON.stringify(bad)}`)
+})
+
+test('喂养请求按桶类型带不同的时机字段，未登记字段仍被丢弃', () => {
+  assert.deepEqual(
+    buildRanchBody('feed', { all: true, bucketType: 2, normalStage: 'to_production' }),
+    { ok: true, body: { all: true, bucketType: 2, normalStage: 'to_production' } },
+  )
+  assert.deepEqual(
+    buildRanchBody('feed', { all: true, bucketType: 1, organicStage: 'near_harvest' }),
+    { ok: true, body: { all: true, bucketType: 1, organicStage: 'near_harvest' } },
+  )
+  assert.deepEqual(
+    buildRanchBody('feed', { all: true, bucketType: 1, organicStage: 'any', unknownStage: 'x' }).body,
+    { all: true, bucketType: 1, organicStage: 'any' },
+  )
+  // 两个时机字段都要有可读名称，否则确认弹窗里会出现原始键名。
+  assert.ok(RANCH_FIELD_LABELS.normalStage)
+  assert.ok(RANCH_FIELD_LABELS.organicStage)
 })

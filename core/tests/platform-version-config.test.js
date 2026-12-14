@@ -117,7 +117,7 @@ test('parallel QQ and WeChat workers select their own protocol, App ID and WASM'
         `, { eval: true, workerData: { root: path.resolve(__dirname, '../dist'), platform } });
         worker.once('message', resolve);
         worker.once('error', reject);
-        worker.once('exit', code => { if (code) reject(new Error('Worker failed: ' + code)); });
+        worker.once('exit', code => { if (code) reject(new Error(`Worker failed: ${  code}`)); });
     })));
     for (const item of result) {
         assert.equal(item.version, `1.15.0.2_${item.platform}`);
@@ -130,8 +130,7 @@ test('parallel QQ and WeChat workers select their own protocol, App ID and WASM'
     assert.equal(result[1].host.appId, 'wx5306c5978fdb76e4');
     assert.equal(result[1].host.deviceText, undefined);
     assert.equal(result[1].host.userDataPath, undefined);
-    // 2026-12-01 起 QQ 与微信各自下发独立构建：文件不同，哈希与版本号也不同。
-    // 断言钉死两端各自的构建，避免以后误把某一端换成另一端的 wasm。
+    // 2026-12-04 起 QQ 与微信各自下发独立构建：文件、哈希与版本号都不同。
     assert.notEqual(result[0].build.file, result[1].build.file);
     assert.equal(result[0].build.version, 'v3.9.0.1797075610');
     assert.equal(result[1].build.version, 'v3.9.0.1797074874');
