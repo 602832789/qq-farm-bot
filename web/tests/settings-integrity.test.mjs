@@ -35,9 +35,13 @@ test('日常与活动拆成两个面板：日常放邮箱/任务/宠物/图鉴�
     'pet_feed_dog_food',
     'illustrated_auto_claim_rewards',
     'automation.automation.travel_auto_enabled',
-    'automation.automation.travel_auto_start_trip',
     'automation.automation.travel_auto_claim_letter',
     'automation.automation.travel_auto_claim_settle',
+    'automation.automation.travel_auto_claim_pass',
+    'automation.automation.travel_auto_claim_initial',
+    'automation.automation.travel_auto_claim_card',
+    'automation.automation.travel_auto_invite',
+    'automation.automation.travel_auto_accept_invite',
     'automation.automation.travel_auto_guard_swap',
     'automation.automation.travel_auto_buy_food',
     'automation.automation.travel_auto_buy_allow_gold',
@@ -50,7 +54,6 @@ test('日常与活动拆成两个面板：日常放邮箱/任务/宠物/图鉴�
     'star_solar_claim',
     'share_reward_share',
     'MilkTeaActivityPanel',
-    'automation.automation.chuanshu_auto_claim_pass',
   ])
     assert.ok(events.includes(marker), `events 分支缺少 ${marker}`)
   for (const marker of [
@@ -58,18 +61,33 @@ test('日常与活动拆成两个面板：日常放邮箱/任务/宠物/图鉴�
     'pet_feed_dog_food',
     'illustrated_auto_claim_rewards',
     'travel_auto_enabled',
-    'travel_auto_start_trip',
     'travel_auto_claim_letter',
     'travel_auto_claim_settle',
+    'travel_auto_claim_pass',
     'travel_auto_guard_swap',
     'travel_auto_buy_food',
   ])
     assert.ok(!events.includes(marker), `活动面板里不应再有 ${marker}`)
-  assert.ok(!daily.includes('travel_auto_claim_pass'), '旧旅行战令键不能继续留在日常面板')
-  assert.ok(!events.includes('travel_auto_claim_pass'), '旧旅行战令键不能继续留在活动面板')
-  assert.ok(sharedState.includes('chuanshu_auto_claim_pass: true'), '新活动开关必须进入默认配置与白名单')
-  assert.ok(configTypes.includes('chuanshu_auto_claim_pass: boolean'), '后端配置类型缺少川蜀纪行开关')
-  assert.ok(settingStore.includes('chuanshu_auto_claim_pass?: boolean'), '前端配置类型缺少川蜀纪行开关')
+  assert.ok(!events.includes('travel_auto_claim_pass'), '旅行战令键只能由日常面板驱动')
+  // 与上游 li 一致：战令领取并入旅行自动化，只由 travel_auto_claim_pass 驱动；
+  // 川蜀独立开关与三个本地定制键已移除。
+  for (const [name, source] of [
+    ['config types', configTypes],
+    ['shared-state', sharedState],
+    ['setting store', settingStore],
+    ['feature panel', featureSettings],
+  ]) {
+    for (const gone of [
+      'chuanshu_auto_claim_pass',
+      'travel_auto_unlock_cards',
+      'travel_auto_prioritize_owned_food',
+      'travel_auto_carry_valuable_toy',
+    ])
+      assert.ok(!source.includes(gone), `${name} 不应再含已移除的键 ${gone}`)
+  }
+  assert.ok(configTypes.includes('travel_auto_claim_pass: boolean'), '后端配置类型缺少旅行战令开关')
+  assert.ok(sharedState.includes('travel_auto_claim_pass: true'), '旅行战令开关默认开启')
+  assert.ok(configTypes.includes('travel_auto_invite_uids: string[]'), '后端缺少同游邀请白名单')
 })
 
 // 回归：黄金虫「保留数量 / 单轮上限」两个输入框此前只在 UI 上存在，

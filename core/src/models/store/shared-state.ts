@@ -243,8 +243,6 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_enabled: true,
         travel_auto_claim_letter: true,
         travel_auto_claim_settle: true,
-        // 川蜀纪行战令：独立限时活动，与常驻宠物旅行分开（旧 travel_auto_claim_pass 仅为存档兼容）
-        chuanshu_auto_claim_pass: true,
         travel_auto_claim_pass: true,
         // 出行初始道具（见面礼）：幂等领取，默认开
         travel_auto_claim_initial: true,
@@ -258,12 +256,6 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_guard_swap: true,
         /** 收件箱里的好友赠卡（含重复卡折成的碎片）默认自动收下 */
         travel_auto_claim_card: true,
-        /** 本地定制：自动用碎片解锁缺失明信片（读取异常时停止） */
-        travel_auto_unlock_cards: false,
-        /** 本地定制：优先消耗背包里的钻石食物（不放宽钻石购买权限） */
-        travel_auto_prioritize_owned_food: true,
-        /** 本地定制：出发带高稀有度玩具（关闭时带低稀有度） */
-        travel_auto_carry_valuable_toy: true,
         /** 同游邀请 / 接受默认关：必须先勾白名单，否则等于给全部好友发邀请 */
         travel_auto_invite: false,
         travel_auto_accept_invite: false,
@@ -819,6 +811,9 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 (cfg.automation as any)[k] = Array.isArray(v)
                     ? v.map(item => Number(item)).filter(item => Number.isFinite(item) && item > 0).slice(0, 50)
                     : cfg.automation.qixi_friend_priority;
+            } else if (k === 'travel_auto_invite_uids' || k === 'travel_auto_accept_uids') {
+                // 同游白名单是数组项，必须与 normalizeAutomationValue 同步归一，否则被末尾的 !!v 折成 true。
+                (cfg.automation as any)[k] = normalizeAutomationValue(k, v, []);
             } else if (AUTOMATION_OBJECT_KEYS.has(k)) {
                 if (v && typeof v === 'object' && !Array.isArray(v)) (cfg.automation as any)[k] = { ...v };
             } else {

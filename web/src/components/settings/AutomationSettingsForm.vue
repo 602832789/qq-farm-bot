@@ -762,15 +762,6 @@ const ranchFeedStages = [
           <div class="automation-setting-item">
             <BaseSwitch v-model="settings.automation.travel_auto_buy_food" label="食物库存为 0 时自动购买" />
           </div>
-          <div class="automation-setting-item">
-            <BaseSwitch v-model="settings.automation.travel_auto_prioritize_owned_food" label="优先消耗背包钻石食物（不放宽钻石购买权限）" />
-          </div>
-          <div class="automation-setting-item">
-            <BaseSwitch v-model="settings.automation.travel_auto_carry_valuable_toy" label="出发带高稀有度玩具（关闭时带低稀有度）" />
-          </div>
-          <div class="automation-setting-item">
-            <BaseSwitch v-model="settings.automation.travel_auto_unlock_cards" label="自动用碎片解锁缺失明信片（读取异常时停止）" />
-          </div>
         </div>
         <div v-if="settings.automation.travel_auto_buy_food">
           <div class="mb-2 text-sm text-gray-800 font-medium dark:text-gray-200">

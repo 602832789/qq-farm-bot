@@ -68,11 +68,7 @@ watch(cities, (list) => {
     return
   if (list.some(city => city.id === selectedId.value))
     return
-  // 列表非空由上面挡住，但 find 与 list[0] 在类型上仍可能为空，显式兜一层（不用 ! 断言）。
-  const fallback = list.find(city => city.discovered) || list[0]
-  if (!fallback)
-    return
-  selectedId.value = fallback.id
+  selectedId.value = (list.find(city => city.discovered) || list[0])!.id
 }, { immediate: true })
 
 const selected = computed<TravelCityDto | null>(() => (

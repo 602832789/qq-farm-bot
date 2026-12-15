@@ -27,8 +27,6 @@ const STEP_SPACER_MS = 800;
 const MAX_LETTER_CLAIMS_PER_TICK = 5;
 /** 收件箱一轮最多收几件赠卡：收一件重读一次，收满就留到下一轮。 */
 const MAX_CARD_CLAIMS_PER_TICK = 5;
-/** 一轮最多用碎片解锁几张缺失明信片：每次解锁后回读确认，避免连环消耗。 */
-const MAX_CARD_UNLOCKS_PER_TICK = 5;
 /** 一轮最多主动邀请几个好友同游：避免一次把整个白名单打一遍撞网关限流。 */
 const MAX_INVITES_PER_TICK = 3;
 /**
@@ -44,9 +42,6 @@ const CURRENCY_SWITCH: Record<string, string> = {
     '1002': 'travel_auto_buy_allow_coupon',
     '1004': 'travel_auto_buy_allow_diamond',
 };
-/** 川蜀纪行活动 ID：战令领取只在活动开放窗口内运行。 */
-const CHUANSHU_ACTIVITY_IDS = ['2026122500', '2026122501'];
-
 const CURRENCY_NAME_SWITCH: Record<string, string> = {
     '金币': 'travel_auto_buy_allow_gold',
     '点券': 'travel_auto_buy_allow_coupon',
@@ -163,56 +158,34 @@ export function pickTravelFood(state: any, automation: any): any | null {
             || number(b.unlockLevel) - number(a.unlockLevel)
             || number(b.rarity) - number(a.rarity)
             || number(b.id) - number(a.id));
-    const canBuy = (food: any) => {
-        if (automation?.travel_auto_buy_food !== true || !food.shop?.goodsId) return false;
-        const switchKey = CURRENCY_SWITCH[String(food.shop?.currencyId || food.shop?.currency_id || '')]
-            || CURRENCY_NAME_SWITCH[String(food.shop?.currency || food.currency || '')];
-        return !!switchKey && automation[switchKey] === true;
-    };
-    // 截图语义是「优先消耗背包钻石食物」，不能扩大成任何币种的库存食物优先。
-    // 只在已有钻石食物库存时置顶；其它库存与可购买食物仍按常规排序。
-    if (automation?.travel_auto_prioritize_owned_food === true) {
-        const ownedDiamond = foods.find((food: any) => {
-            const currencyId = String(food.shop?.currencyId || food.shop?.currency_id || '');
-            const currencyName = String(food.shop?.currency || food.currency || '');
-            return number(food.owned) > 0 && (currencyId === '1004' || currencyName === '钻石');
-        });
-        if (ownedDiamond) return ownedDiamond;
-    }
     for (const food of foods) {
         if (number(food.owned) > 0) return food;
-        if (canBuy(food)) return food;
+        if (automation?.travel_auto_buy_food !== true) continue;
+        if (!food.shop?.goodsId) continue;
+        const switchKey = CURRENCY_SWITCH[String(food.shop?.currency_id || '')]
+            || CURRENCY_NAME_SWITCH[String(food.currency || '')];
+        if (switchKey && automation[switchKey] === true) return food;
     }
     return null;
 }
 
 /** 玩具只从有库存的里挑，优先稀有度高的；全没库存就返回 null（不带玩具出发）。 */
-export function pickTravelToy(state: any, automation: any = {}): any | null {
-    const toys = (state?.toys || [])
+export function pickTravelToy(state: any): any | null {
+    return (state?.toys || [])
         .filter((toy: any) => toy && number(toy.count) > 0)
         .slice()
-        .sort((a: any, b: any) => number(b.rarity) - number(a.rarity) || number(b.id) - number(a.id));
-    if (!toys.length) return null;
-    // 缺少新策略配置时保留历史行为（高稀有度优先）；显式关闭时按稀有度升序，不用 ID 猜价值。
-    return automation?.travel_auto_carry_valuable_toy === false
-        ? toys.sort((a: any, b: any) => number(a.rarity) - number(b.rarity) || number(a.id) - number(b.id))[0]
-        : toys[0];
+        .sort((a: any, b: any) => number(b.rarity) - number(a.rarity) || number(b.id) - number(a.id))[0] || null;
 }
 
 /** 一轮自动化；依赖全部注入，便于单测且不直接绑定 worker。 */
 async function runTravelAutomation(automation: any, deps: any): Promise<any> {
     const {
         getTravelActivity,
-        unlockTravelCard,
         getTravelPass,
         claimTravelInitialItem,
         claimTravelLetter,
         claimTravelSettle,
         claimTravelPass,
-        buyTravelFood,
-        placeTravelItem,
-        withdrawTravelDog,
-        deployTravelDog,
         getTravelCardInbox,
         claimTravelCardGift,
         getTravelInvites,
@@ -239,7 +212,7 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
     };
     const summary: any = {
         initial: 0, letters: 0, settle: 0, pass: 0, cards: 0, accepted: 0, invited: 0,
-        cardUnlocks: 0, bought: 0, trip: 0, guard: 0, errors: 0,
+        bought: 0, trip: 0, guard: 0, errors: 0,
     };
     const run = async (title: string, action: string, fn: () => Promise<any>) => {
         try {
@@ -388,87 +361,6 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
             }
         } else if (pass) {
             skip('no-pass', '川蜀纪行当前没有可领取的战令档位');
-        }
-    }
-
-    // 3.5) 用卡牌碎片解锁缺失明信片：只在背包与卡册两个读源都成功时运行，
-    //      避免把网络失败误判成空库存/空卡册而触发消耗型请求。默认关闭。
-    if (automation.travel_auto_unlock_cards === true) {
-        if (state?.cardBookSnapshot?.bagReady !== true || state?.cardBookSnapshot?.bookReady !== true) {
-            skip('card-snapshot-unavailable', '背包或卡册读取未成功，本轮不自动消耗卡牌碎片');
-        } else if (typeof unlockTravelCard !== 'function') {
-            skip('card-unlock-unavailable', '卡册解锁接口不可用，本轮不执行');
-        } else {
-            const owned = new Set<string>();
-            for (const city of state?.cities || []) {
-                for (const card of city?.cards || []) {
-                    if (card?.owned === true) owned.add(String(card.id));
-                }
-            }
-            let remainingChips = Number(state?.cardChip?.count);
-            if (!Number.isSafeInteger(remainingChips) || remainingChips < 0) {
-                skip('card-chip-balance-invalid', '卡牌碎片余额无效，本轮不自动解锁');
-            } else {
-                const candidates = (state?.cities || [])
-                    .flatMap((city: any) => Array.isArray(city?.cards) ? city.cards : [])
-                    .filter((card: any) => card && card.canExchange !== false && !owned.has(String(card.id))
-                        && Number.isSafeInteger(Number(card.cost)) && Number(card.cost) > 0)
-                    .sort((a: any, b: any) => Number(a.cost) - Number(b.cost) || number(a.id) - number(b.id));
-                for (const candidate of candidates) {
-                    if (summary.cardUnlocks >= MAX_CARD_UNLOCKS_PER_TICK) break;
-                    // 每次写入都从最新快照重新取卡片与成本，避免沿用上一轮读取的过期候选数据。
-                    const card = (state?.cities || []).flatMap((city: any) => Array.isArray(city?.cards) ? city.cards : [])
-                        .find((row: any) => String(row?.id) === String(candidate.id));
-                    const cost = Number(card?.cost);
-                    if (!card || card.owned === true || card.canExchange === false
-                        || !Number.isSafeInteger(cost) || cost <= 0) continue;
-                    if (cost > remainingChips) continue;
-                    const balanceBefore = remainingChips;
-                    const result = await run(`解锁明信片「${card.name || card.id}」`, 'unlock-card', () => unlockTravelCard(card.id));
-                    if (!result) break;
-                    owned.add(String(card.id));
-                    summary.cardUnlocks = (summary.cardUnlocks || 0) + 1;
-                    tlog(`已用 ${cost} 个卡牌碎片解锁明信片「${card.name || card.id}」`, 'success', {
-                        action: 'unlock-card', cardId: String(card.id), cost,
-                    });
-                    await pause(STEP_SPACER_MS);
-                    try {
-                        const fresh = await refresh();
-                        if (fresh?.cardBookSnapshot?.bagReady !== true || fresh?.cardBookSnapshot?.bookReady !== true) {
-                            tlog('解锁后背包或卡册回读失败，本轮停止继续消耗碎片', 'error', { action: 'unlock-card-refresh' });
-                            summary.errors++;
-                            return { skipped: true, reason: 'card-refresh-failed', ...summary };
-                        }
-                        const unlocked = (fresh?.cities || []).flatMap((city: any) => city?.cards || [])
-                            .find((row: any) => String(row?.id) === String(card.id))?.owned === true;
-                        if (!unlocked) {
-                            tlog(`解锁后未能确认明信片「${card.name || card.id}」已收录，本轮停止`, 'error', {
-                                action: 'unlock-card-verify', cardId: String(card.id),
-                            });
-                            summary.errors++;
-                            return { skipped: true, reason: 'card-verification-failed', ...summary };
-                        }
-                        // 写后回读才是权威余额；余额必须恰好扣除已知成本，否则停止后续消耗。
-                        const freshBalance = Number(fresh?.cardChip?.count);
-                        if (!Number.isSafeInteger(freshBalance) || freshBalance < 0
-                            || freshBalance !== balanceBefore - cost) {
-                            tlog(`解锁后碎片余额不符合预期（解锁前 ${balanceBefore}，成本 ${cost}，回读 ${String(fresh?.cardChip?.count)}），本轮停止`, 'error', {
-                                action: 'unlock-card-balance-verify', cardId: String(card.id), cost,
-                                balanceBefore, balanceAfter: fresh?.cardChip?.count,
-                            });
-                            summary.errors++;
-                            return { skipped: true, reason: 'card-balance-verification-failed', ...summary };
-                        }
-                        remainingChips = freshBalance;
-                        owned.add(String(card.id));
-                        state = fresh;
-                    } catch (error: any) {
-                        summary.errors++;
-                        tlog(`解锁后状态回读失败: ${error?.message || error}，本轮停止继续消耗碎片`, 'error', { action: 'unlock-card-refresh' });
-                        return { skipped: true, reason: 'card-refresh-failed', ...summary };
-                    }
-                }
-            }
         }
     }
 
@@ -732,7 +624,7 @@ async function startTrip(automation: any, deps: any, initialState: any, ctx: any
         }
     }
 
-    const toy = pickTravelToy(state, automation);
+    const toy = pickTravelToy(state);
     const trip = await run('自动出发', 'place-item', () => deps.placeTravelItem({
         foodId: food.id,
         // 玩具没库存就不带：服务层会把空 toyId 变成省略的 toy 子消息。
@@ -813,7 +705,6 @@ async function runTravelTick(scheduler: any, isReady: () => boolean): Promise<vo
             deployTravelDog: (dogId: unknown) => service.deployTravelDog(undefined, dogId),
             getTravelCardInbox: () => service.getTravelCardInbox(),
             claimTravelCardGift: (message: unknown) => service.claimTravelCardGift(undefined, message),
-            unlockTravelCard: (cardId: unknown) => service.unlockTravelCard(undefined, cardId),
             getTravelInvites: () => service.getTravelInvites(),
             sendTravelInvite: (uid: unknown) => service.sendTravelInvite(undefined, uid),
             acceptTravelInvite: (uid: unknown) => service.acceptTravelInvite(undefined, uid),
@@ -854,89 +745,10 @@ function startTravelTimer(scheduler: any, isReady: () => boolean): void {
     }, { phaseMs: TRAVEL_CHECK_PHASE_MS });
 }
 
-function isChuanshuAutomationEnabled(automation: any = {}): boolean {
-    return automation?.chuanshu_auto_claim_pass === true;
-}
-
-/**
- * 川蜀纪行战令独立领取：只读活动战令并在有可领档位时发一次 Operate 76。
- * 不读取常驻旅行状态，也不受 travel_auto_enabled / travel_auto_claim_pass 影响。
- * 调度窗口由 activity-scheduler-registry 统一把关；本函数同时供单测直接注入依赖。
- */
-async function runChuanshuPassAutomation(automation: any, deps: any): Promise<any> {
-    const summary = { claimed: 0, tiers: 0, errors: 0 };
-    if (!isChuanshuAutomationEnabled(automation))
-        return { ...summary, skipped: true, reason: 'disabled' };
-    const { getTravelPass, claimTravelPass, log } = deps;
-    const writeLog = (message: string, result: string, meta: any = {}) => {
-        log('活动', message, { module: 'activity', event: '川蜀纪行自动', result, ...meta });
-    };
-    let pass: any;
-    try {
-        pass = await getTravelPass();
-    } catch (error: any) {
-        writeLog(`川蜀纪行战令读取失败: ${error?.message || error}`, 'error', { action: 'read-pass' });
-        return { ...summary, errors: 1, skipped: true, reason: 'read-failed' };
-    }
-    const claimable = Array.isArray(pass?.claimable) ? pass.claimable : [];
-    if (!claimable.length)
-        return { ...summary, skipped: true, reason: 'no-claimable' };
-    try {
-        await claimTravelPass();
-        summary.claimed = 1;
-        summary.tiers = claimable.length;
-        writeLog(`已领取川蜀纪行战令奖励（${claimable.length} 个已达成档位）`, 'success', {
-            action: 'claim-pass', tiers: [...claimable],
-        });
-        return { ...summary, skipped: false };
-    } catch (error: any) {
-        writeLog(`川蜀纪行战令领取失败: ${error?.message || error}`, 'error', { action: 'claim-pass' });
-        return { ...summary, errors: 1, skipped: true, reason: 'claim-failed' };
-    }
-}
-
-async function runChuanshuTick(isReady: () => boolean): Promise<void> {
-    if (!isReady()) return;
-    const { getAutomation } = require('../models/store');
-    const automation = getAutomation() || {};
-    if (!isChuanshuAutomationEnabled(automation)) return;
-    const service = require('./activity-center');
-    await runChuanshuPassAutomation(automation, {
-        getTravelPass: () => service.getTravelPass(),
-        claimTravelPass: () => service.claimTravelPass(),
-        log: require('../utils/utils').log,
-    });
-}
-
-/** 注册并盘查川蜀纪行专属调度；登录预热与保存配置后都调用，开关变化即时生效。 */
-function startChuanshuAutomationTimer(scheduler: any, isReady: () => boolean): void {
-    const {
-        registerActivityScheduler,
-        reconcileActivitySchedulers,
-    } = require('./activity-scheduler-registry');
-    registerActivityScheduler({
-        key: 'chuanshu',
-        label: '川蜀纪行',
-        kind: 'dedicated',
-        activityIds: CHUANSHU_ACTIVITY_IDS,
-        intervalMs: TRAVEL_CHECK_INTERVAL_MS,
-        enabled: () => {
-            const { getAutomation } = require('../models/store');
-            return isChuanshuAutomationEnabled(getAutomation());
-        },
-        isReady,
-        run: () => runChuanshuTick(isReady),
-    });
-    reconcileActivitySchedulers(scheduler, 'chuanshu_register');
-}
-
 module.exports = {
     runTravelAutomation,
-    runChuanshuPassAutomation,
     startTravelTimer,
-    startChuanshuAutomationTimer,
     isTravelAutomationEnabled,
-    isChuanshuAutomationEnabled,
     rankTravelDogs,
     canTravel,
     canTravelIgnoringGuard,
@@ -949,6 +761,5 @@ module.exports = {
     TRAVEL_CHECK_INTERVAL_MS,
     TRAVEL_CHECK_PHASE_MS,
     TRAVEL_INITIAL_DELAY_MS,
-    CHUANSHU_ACTIVITY_IDS,
     CURRENCY_SWITCH,
 };

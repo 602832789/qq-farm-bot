@@ -151,9 +151,6 @@ export interface AutomationConfig {
   travel_auto_enabled?: boolean
   travel_auto_claim_letter?: boolean
   travel_auto_claim_settle?: boolean
-  /** 川蜀纪行战令奖励领取：独立限时活动，只由本开关驱动。 */
-  chuanshu_auto_claim_pass?: boolean
-  /** 旧版旅行战令开关，仅为兼容历史存档保留。 */
   travel_auto_claim_pass?: boolean
   travel_auto_claim_initial?: boolean
   /** @deprecated 已合并进 travel_auto_enabled，旧配置保留字段但界面不再展示 */
@@ -163,12 +160,6 @@ export interface AutomationConfig {
   travel_auto_buy_allow_coupon?: boolean
   travel_auto_buy_allow_diamond?: boolean
   travel_auto_guard_swap?: boolean
-  /** 自动用碎片解锁缺失明信片（读取异常时停止） */
-  travel_auto_unlock_cards?: boolean
-  /** 优先消耗背包钻石食物 */
-  travel_auto_prioritize_owned_food?: boolean
-  /** 自动携带高价值玩具 */
-  travel_auto_carry_valuable_toy?: boolean
   /** 自动收取好友赠来的明信片（重复卡折成的碎片一并收下） */
   travel_auto_claim_card?: boolean
   /** 自动邀请同游：只邀请白名单里的好友，出发后 60 分钟窗口内有效 */

@@ -505,7 +505,7 @@ export const useCommerceStore = defineStore('commerce', () => {
     const id = String(accountId || '').trim()
     if (!id)
       return
-    const version = ++requestVersion
+    const ticket = requestGuard.next(id)
     decorLoading.value = true
     clearMessages()
     try {
@@ -513,19 +513,19 @@ export const useCommerceStore = defineStore('commerce', () => {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      if (!isCurrent(version, id))
+      if (!isCurrent(ticket))
         return
       if (!response.data?.ok)
         throw new Error(getApiErrorMessage(response.data, '场景装扮加载失败'))
       decor.value = response.data.data
     }
     catch (cause: any) {
-      if (!isCurrent(version, id))
+      if (!isCurrent(ticket))
         return
       error.value = getApiErrorMessage(cause, '场景装扮加载失败')
     }
     finally {
-      if (isCurrent(version, id))
+      if (isCurrent(ticket))
         decorLoading.value = false
     }
   }
@@ -534,7 +534,7 @@ export const useCommerceStore = defineStore('commerce', () => {
     const id = String(accountId || '').trim()
     if (!id)
       return
-    const version = ++requestVersion
+    const ticket = requestGuard.next(id)
     petShopLoading.value = true
     clearMessages()
     try {
@@ -542,19 +542,19 @@ export const useCommerceStore = defineStore('commerce', () => {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      if (!isCurrent(version, id))
+      if (!isCurrent(ticket))
         return
       if (!response.data?.ok)
         throw new Error(getApiErrorMessage(response.data, '宠物商店加载失败'))
       petShop.value = response.data.data
     }
     catch (cause: any) {
-      if (!isCurrent(version, id))
+      if (!isCurrent(ticket))
         return
       error.value = getApiErrorMessage(cause, '宠物商店加载失败')
     }
     finally {
-      if (isCurrent(version, id))
+      if (isCurrent(ticket))
         petShopLoading.value = false
     }
   }
@@ -563,7 +563,7 @@ export const useCommerceStore = defineStore('commerce', () => {
     const id = String(accountId || '').trim()
     if (!id)
       return
-    const version = ++requestVersion
+    const ticket = requestGuard.next(id)
     petDecorLoading.value = true
     clearMessages()
     try {
@@ -571,19 +571,19 @@ export const useCommerceStore = defineStore('commerce', () => {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      if (!isCurrent(version, id))
+      if (!isCurrent(ticket))
         return
       if (!response.data?.ok)
         throw new Error(getApiErrorMessage(response.data, '宠物装扮加载失败'))
       petDecor.value = response.data.data
     }
     catch (cause: any) {
-      if (!isCurrent(version, id))
+      if (!isCurrent(ticket))
         return
       error.value = getApiErrorMessage(cause, '宠物装扮加载失败')
     }
     finally {
-      if (isCurrent(version, id))
+      if (isCurrent(ticket))
         petDecorLoading.value = false
     }
   }

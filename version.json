@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 55,
-  "patch": 0,
-  "build": 361,
-  "version": "3.55.0",
-  "updatedAt": "2026-12-14T22:57:39.760Z",
+  "patch": 1,
+  "build": 362,
+  "version": "3.55.1",
+  "updatedAt": "2026-12-15T06:25:22.743Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.55.1",
+      "build": 362,
+      "date": "2026-12-15",
+      "summary": "宠物旅行前端、后端、自动化与开关整体对齐上游 li 方案",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.55.0",
       "build": 361,

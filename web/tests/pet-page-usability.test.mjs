@@ -81,23 +81,22 @@ test('稀有度徽章不被手机端「隐藏 Lv」规则误伤', () => {
   assert.ok(levelAt > rarityAt, '等级仍是名字行的直接子 span，继续按原有规则在手机端隐藏')
 })
 
-test('宠物旅行页只展示旅行数据，自动化设置统一归农场日常', () => {
+test('宠物旅行页只展示旅行数据，自动化设置统一归农场日常（与上游 li 一致）', () => {
   assert.doesNotMatch(travelPanel, /useSettingStore|BaseSwitch|travel_auto_/)
-  assert.match(travelPanel, /农场设置 → 日常/)
   assert.match(pet, /<PetTravelPanel v-else-if="tab === 'travel'" \/>/)
 })
 
-test('宠物旅行根容器在桌面裁剪布局内自行纵向滚动，页签不被压缩', () => {
+test('宠物旅行根容器与上游 li 样式一致：纵向 flex 列布局，页签行可横向滚动', () => {
   const rootStyle = travelPanel.match(/\.pet-travel \{[^}]*\}/)?.[0]
   const tabsStyle = travelPanel.match(/\.pet-travel__tabs \{[^}]*\}/)?.[0]
   assert.ok(rootStyle, '缺少旅行根容器样式')
   assert.ok(tabsStyle, '缺少旅行页签样式')
-  assert.match(rootStyle, /min-height: 0;/)
-  assert.match(rootStyle, /flex: 1 1 auto;/)
-  assert.match(rootStyle, /overflow-y: auto;/)
-  assert.match(rootStyle, /overscroll-behavior: contain;/)
-  assert.match(tabsStyle, /flex-shrink: 0;/)
+  assert.match(rootStyle, /display: flex;/)
+  assert.match(rootStyle, /min-width: 0;/)
+  assert.match(rootStyle, /flex-direction: column;/)
+  assert.match(rootStyle, /gap: 12px;/)
   assert.match(tabsStyle, /overflow-x: auto;/)
+  assert.match(tabsStyle, /scrollbar-width: none;/)
 })
 
 test('川蜀纪行官方素材清单完整，110 张图片均为非空 PNG', () => {

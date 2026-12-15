@@ -42,8 +42,6 @@ const foodId = ref('')
 const foodCount = ref(1)
 const toyId = ref('')
 const dogId = ref('')
-/** 行程中默认收起下次出发的配置，状态看板保持为首要信息。 */
-const prepareOpen = ref(true)
 const inviteUid = ref('')
 const nowTick = ref(Date.now())
 
@@ -275,7 +273,8 @@ function dogTone(dog: TravelDogDto): DogTone {
  * 能否给这只狗启用看护。
  *
  * 抓包「看护和收回.har」：收回后 current_dog_id 清空，此时即使另一只狗在旅行中，
- * 也可以对另一只狗 DeployDog 启用看护 —— 守护与旅行只对同一只狗互斥。
+ * 也可以对空闲的这只调用 DeployDog 启用看护 —— 守护与旅行只对同一只狗互斥。
+ *
  * 2026-12-12 实网验证：**休息中的狗也能启用看护**（对非仙的斑点狗 state=0、
  * 休息剩余 182 分钟时发 DeployDog，服务端 200，current_dog_id 变成它）。
  * 所以「不能出游」不等于「不能看家」，这里只排除旅行中、已在守护、疲劳中。
@@ -512,7 +511,6 @@ const filteredRows = computed<TravelInviteDto[]>(() => {
     (row.nickname || '').toLowerCase().includes(keyword) || String(row.uid).includes(keyword)
   ))
 })
-const visibleRows = computed<TravelInviteDto[]>(() => filteredRows.value)
 
 function markAvatarFailed(uid: string) {
   failedAvatars.value = new Set(failedAvatars.value).add(uid)
@@ -597,11 +595,16 @@ function submitInvite() {
             <p>{{ heroSubtitle }}</p>
           </div>
         </div>
-        <span v-if="settlePending" class="hero__status">待领取结算</span>
-        <div v-else-if="heroClock" class="hero__countdown">
-          <small>{{ running ? '距离归家' : '距离恢复' }}</small>
-          <span class="hero__clock">{{ heroClock }}</span>
-        </div>
+        <button
+          v-if="settlePending"
+          type="button"
+          class="hero__settle"
+          :disabled="busy.claimSettle"
+          @click="emit('claim-settle')"
+        >
+          {{ busy.claimSettle ? '领取中…' : '领取游历结算' }}
+        </button>
+        <span v-else-if="heroClock" class="hero__clock">{{ heroClock }}</span>
         <button v-else type="button" class="hero__ghost" :disabled="busy.initial" @click="emit('initial')">
           {{ busy.initial ? '领取中…' : '领初始道具' }}
         </button>
@@ -633,7 +636,6 @@ function submitInvite() {
       </div>
 
       <div class="levelbar">
-        <span class="levelbar__label">游历等级</span>
         <span class="levelbar__lv">Lv.{{ level }}</span>
         <div class="levelbar__meter">
           <i :style="{ width: `${expPercent}%` }" />
@@ -646,7 +648,7 @@ function submitInvite() {
         </span>
       </div>
 
-      <dl v-if="running || settlePending" class="hero__facts">
+      <dl class="hero__facts">
         <div>
           <dt>宠物</dt>
           <dd class="hero__dog">
@@ -664,9 +666,7 @@ function submitInvite() {
         </div>
         <div>
           <dt>我的邀请码</dt>
-          <dd class="hero__code">
-            {{ inviteCode ? inviteCode.slice(0, 8) : '—' }}
-          </dd>
+          <dd class="hero__code">{{ inviteCode ? inviteCode.slice(0, 8) : '—' }}</dd>
         </div>
       </dl>
     </section>
@@ -730,25 +730,12 @@ function submitInvite() {
       </ul>
     </section>
 
-    <section v-if="section !== 'coop'" class="picker" :class="{ 'picker--collapsed': running || settlePending || !prepareOpen }">
-      <button
-        type="button"
-        class="picker__head"
-        :aria-expanded="!running && !settlePending && prepareOpen"
-        @click="!running && !settlePending && (prepareOpen = !prepareOpen)"
-      >
-        <span class="picker__heading">
-          <span class="picker__eyebrow">下一段旅程</span>
-          <strong>{{ running ? '宠物正在旅行' : settlePending ? '先领取本次结算' : '准备出发' }}</strong>
-          <small>{{ running ? '归家后即可再次安排旅行' : settlePending ? '结算完成后可重新选择行程' : '选择食物、玩具和宠物，安排一段旅程' }}</small>
-        </span>
-        <span v-if="!running && !settlePending" class="picker__toggle">
-          {{ prepareOpen ? '收起配置' : '展开配置' }}
-          <i :class="prepareOpen ? 'picker__chevron picker__chevron--up' : 'picker__chevron'" />
-        </span>
-      </button>
+    <section v-if="section !== 'coop'" class="picker">
+      <header class="picker__head">
+        <h3>准备出发</h3>
+        <span>食物决定去向，玩具影响事件</span>
+      </header>
 
-      <template v-if="!running && !settlePending && prepareOpen">
       <div v-if="companion" class="coop">
         <span class="coop__dot" />
         <span class="coop__text">与 <b>{{ companion.nickname }}</b> 结伴出发（须在邀请窗口内）</span>
@@ -802,9 +789,7 @@ function submitInvite() {
               :aria-label="`购买 ${food.name}`"
               :title="`购买 ${food.name}（${food.currency || '金币'} ${priceText(food.price)}/份）`"
               @click.stop="openBuy(food)"
-            >
-              购买
-            </button>
+            >购买</button>
           </div>
         </div>
 
@@ -861,7 +846,7 @@ function submitInvite() {
       <div class="field">
         <div class="field__head">
           <span class="field__title">宠物犬<em>必选</em></span>
-          <span class="field__hint">休息中的狗也能点「看护」；选中守护中的狗出游前需先收回</span>
+          <span class="field__hint">能出游的狗带「加快」加成；休息中的狗也能点「看护」，守护中的要先收回才能出游</span>
         </div>
 
         <div class="picks picks--dog">
@@ -873,6 +858,7 @@ function submitInvite() {
               `pick--${dogTone(dog)}`,
               {
                 'pick--on': dogId === dog.id && !dogBlocked(dog).value,
+                // 这张卡上有可执行动作（收回 / 启用看护）：按钮用主色，别跟着卡片一起灰
                 'pick--action': dog.guarding || canGuard(dog),
               },
             ]"
@@ -960,7 +946,6 @@ function submitInvite() {
           {{ running ? `${runningDogName}旅途中，等待归家` : settlePending ? '先领取游历结算' : busy.place ? '出发中…' : '出发旅行' }}
         </button>
       </div>
-      </template>
     </section>
 
     <section v-if="section === 'coop'" class="company">
@@ -1066,9 +1051,9 @@ function submitInvite() {
           </div>
 
           <template v-else>
-            <ul v-if="visibleRows.length" class="people">
+            <ul v-if="filteredRows.length" class="people">
               <li
-                v-for="row in visibleRows"
+                v-for="row in filteredRows"
                 :key="row.uid"
                 class="person"
                 :class="{ 'person--busy': row.state === FRIEND_STATE.TRAVELING }"
@@ -1145,12 +1130,8 @@ function submitInvite() {
     <Teleport to="body">
       <div v-if="buyFoodTarget" class="ask" @click.self="closeBuy">
         <div class="buy" role="dialog" aria-modal="true" aria-label="购买行囊食物">
-          <button type="button" class="buy__close" aria-label="关闭" @click="closeBuy">
-            ×
-          </button>
-          <h3 class="buy__title">
-            购买
-          </h3>
+          <button type="button" class="buy__close" aria-label="关闭" @click="closeBuy">×</button>
+          <h3 class="buy__title">购买</h3>
           <div class="buy__item">
             <span class="buy__art">
               <img v-if="buyFoodTarget.image" :src="travelAsset(buyFoodTarget.image)" alt="">
@@ -1162,9 +1143,7 @@ function submitInvite() {
             </div>
           </div>
           <div class="buy__stepper">
-            <button type="button" :disabled="buyCount <= 1" @click="buyCount = Math.max(1, buyCount - 1)">
-              −
-            </button>
+            <button type="button" :disabled="buyCount <= 1" @click="buyCount = Math.max(1, buyCount - 1)">−</button>
             <span class="buy__track">
               <input
                 v-model.number="buyCount"
@@ -1175,12 +1154,8 @@ function submitInvite() {
                 :aria-label="`购买数量，最多 ${buyMax} 份`"
               >
             </span>
-            <button type="button" :disabled="buyCount >= buyMax" @click="buyCount = Math.min(buyMax, buyCount + 1)">
-              ＋
-            </button>
-            <button type="button" class="buy__max" @click="buyCount = buyMax">
-              最多
-            </button>
+            <button type="button" :disabled="buyCount >= buyMax" @click="buyCount = Math.min(buyMax, buyCount + 1)">＋</button>
+            <button type="button" class="buy__max" @click="buyCount = buyMax">最多</button>
           </div>
           <div class="buy__sum">
             <span>购买数量：<b>{{ buyCount }}</b> 份</span>
@@ -1191,9 +1166,7 @@ function submitInvite() {
           </div>
           <p class="buy__balance" :class="{ 'buy__balance--low': !buyEnough }">
             当前余额 {{ buyBalance.toLocaleString('zh-CN') }} {{ buyCurrency }}
-            <template v-if="!buyEnough">
-              · 还差 {{ (buyTotal - buyBalance).toLocaleString('zh-CN') }}
-            </template>
+            <template v-if="!buyEnough"> · 还差 {{ (buyTotal - buyBalance).toLocaleString('zh-CN') }}</template>
           </p>
           <button
             type="button"
@@ -2173,7 +2146,7 @@ function submitInvite() {
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
 /* 只有「能选中」的卡才给抬升反馈；未获得/休息/旅行中/守护中都不该看起来可点 */
-.pick:hover:not(:disabled):not(.pick--off):not(.pick--lock):not(.pick--rest):not(.pick--trip):not(.pick--guard) {
+.pick:hover:not(.pick--off):not(.pick--lock):not(.pick--rest):not(.pick--trip):not(.pick--guard) {
   border-color: var(--ui-border-strong);
   transform: translateY(-1px);
 }
@@ -3170,135 +3143,6 @@ function submitInvite() {
 @media (max-width: 400px) {
   .buy {
     padding: 20px 14px 16px;
-  }
-}
-
-/* ─── 宠物小屋版补充 ────────────────────────────────────────────────────
-   上游 atlas 版头图重设计（深色底 + 金饰）已整体吸收，这里只补本地新增
-   结构所需的规则：折叠式「准备出发」头、倒计时/待结算标签、等级条前缀。 */
-
-/* 待领取结算：原「领取游历结算」按钮已收进下方 settle 分区，头图只留状态 */
-.hero__status {
-  flex: none;
-  padding: 7px 13px;
-  border: 1px solid rgb(247 217 138 / 46%);
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 650;
-  color: #f7d98a;
-  background: rgb(13 34 25 / 34%);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-}
-/* 归家 / 恢复倒计时：标签 + 数字竖排 */
-.hero__countdown {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 1px;
-  padding: 6px 12px;
-  border: 1px solid rgb(255 255 255 / 32%);
-  border-radius: 12px;
-  background: rgb(13 34 25 / 28%);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-}
-.hero__countdown small {
-  font-size: 10px;
-  line-height: 1.3;
-  color: rgb(255 255 255 / 70%);
-}
-/* 等级条前缀标签：头图深色底，用半透明白 */
-.levelbar__label {
-  flex: none;
-  font-size: 10.5px;
-  color: rgb(255 255 255 / 72%);
-}
-/* 「准备出发」折叠头：本地把 header 换成 button，按按钮重写外观 */
-.picker > button.picker__head {
-  width: 100%;
-  align-items: center;
-  margin: 0 0 14px;
-  padding: 13px 16px;
-  border: 1px solid var(--ui-border);
-  border-radius: 14px;
-  color: var(--ui-ink);
-  text-align: left;
-  background: var(--ui-surface-solid);
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-.picker > button.picker__head:hover {
-  border-color: var(--ui-border-strong);
-}
-.picker > button.picker__head:focus-visible {
-  outline: 2px solid var(--ui-primary);
-  outline-offset: 2px;
-}
-/* 上游 .picker__head span 会连嵌套 span 一起压成 12px，这里按结构逐个纠正 */
-.picker__head .picker__heading {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  color: var(--ui-ink);
-}
-.picker__head .picker__eyebrow {
-  font-size: 9.5px;
-  font-weight: 650;
-  letter-spacing: 0.1em;
-  color: var(--chuanshu-accent);
-  text-transform: uppercase;
-}
-.picker__heading strong {
-  font-size: 15px;
-  font-weight: 750;
-  letter-spacing: -0.02em;
-}
-.picker__heading small {
-  font-size: 11.5px;
-  font-weight: 400;
-  color: var(--ui-muted);
-}
-.picker__head .picker__toggle {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  padding-left: 12px;
-  font-size: 11.5px;
-  color: var(--ui-muted);
-}
-.picker__chevron {
-  width: 7px;
-  height: 7px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(45deg) translateY(-2px);
-  transition: transform 180ms ease;
-}
-.picker__chevron--up {
-  transform: rotate(225deg) translate(-1px, -1px);
-}
-@media (max-width: 720px) {
-  .picker > button.picker__head {
-    gap: 8px;
-    padding: 11px 13px;
-  }
-  .picker__heading strong {
-    font-size: 14px;
-  }
-  .hero__countdown {
-    padding: 5px 9px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .picker > button.picker__head,
-  .picker__chevron {
-    transition: none;
   }
 }
 </style>

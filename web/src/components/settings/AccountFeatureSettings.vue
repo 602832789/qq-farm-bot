@@ -84,6 +84,57 @@ const selectedFriendGids = computed<string[]>(() => {
 function onFriendGidsChange(value: Array<string | number>) {
   automation.value.automation.close_friend_auto_gids = value.map(item => String(item))
 }
+/** 头像加载失败后就一直用首字占位，避免每轮渲染都去重试坏链。 */
+const travelAvatarErrors = ref<Set<string>>(new Set())
+function markTravelAvatarError(uid: string) {
+  travelAvatarErrors.value = new Set([...travelAvatarErrors.value, uid])
+}
+/**
+ * 同游白名单（与上游 li 的「宠物旅行自动化」分区一致）：存的是好友 uid（与密友自动化的 gid 同一套 id）。
+ * 空列表 = 谁都不邀请 / 接受，后端也是这么判的，界面必须把这点说清楚。
+ */
+const travelInviteUids = computed<string[]>({
+  get: () => Array.isArray(automation.value.automation.travel_auto_invite_uids) ? automation.value.automation.travel_auto_invite_uids : [],
+  set: (value) => { automation.value.automation.travel_auto_invite_uids = [...value] },
+})
+const travelAcceptUids = computed<string[]>({
+  get: () => Array.isArray(automation.value.automation.travel_auto_accept_uids) ? automation.value.automation.travel_auto_accept_uids : [],
+  set: (value) => { automation.value.automation.travel_auto_accept_uids = [...value] },
+})
+const travelFriendChoices = computed(() => (friendStore.friends || []).map((friend: any) => {
+  const gid = String(friend.gid)
+  const name = String(friend.name || '').trim() || `GID:${gid}`
+  return { label: `${name}（${gid}）`, value: gid, name, avatarUrl: String(friend.avatarUrl || '') }
+}))
+/** 搜索只影响显示：已勾上但被筛掉的人不会被清掉。 */
+const travelFriendFilter = ref('')
+const filteredTravelFriends = computed(() => {
+  const keyword = travelFriendFilter.value.trim().toLowerCase()
+  if (!keyword)
+    return travelFriendChoices.value
+  return travelFriendChoices.value.filter(option => option.label.toLowerCase().includes(keyword))
+})
+function travelWhitelistRef(kind: 'invite' | 'accept') {
+  return kind === 'invite' ? travelInviteUids : travelAcceptUids
+}
+/** 单个好友的邀请 / 接受勾选是两份独立名单，这里只改对应那一个。 */
+function toggleTravelUid(kind: 'invite' | 'accept', uid: string, checked: boolean) {
+  const target = travelWhitelistRef(kind)
+  const next = target.value.filter(item => item !== uid)
+  if (checked)
+    next.push(uid)
+  target.value = next
+}
+/** 批量只作用于当前筛选结果，不会把筛掉的人也顺手勾上。 */
+function selectTravelWhitelist(kind: 'invite' | 'accept', checked: boolean) {
+  const visible = filteredTravelFriends.value.map(option => option.value)
+  const target = travelWhitelistRef(kind)
+  if (!checked) {
+    target.value = target.value.filter(uid => !visible.includes(uid))
+    return
+  }
+  target.value = [...new Set([...target.value, ...visible])]
+}
 async function reloadFriends(forceSync = false): Promise<void> {
   const accountId = effectiveAccountId.value
   if (!accountId) {
@@ -107,12 +158,16 @@ async function reloadFriends(forceSync = false): Promise<void> {
     friendsLoading.value = false
   }
 }
+function friendsNeeded() {
+  const config = automation.value?.automation || {}
+  return !!config.close_friend_auto_enabled || !!config.travel_auto_invite || !!config.travel_auto_accept_invite
+}
 onMounted(() => {
-  if (automation.value?.automation?.close_friend_auto_enabled)
+  if (friendsNeeded())
     void reloadFriends()
 })
 watch(effectiveAccountId, () => {
-  if (automation.value?.automation?.close_friend_auto_enabled)
+  if (friendsNeeded())
     void reloadFriends()
 })
 
@@ -203,11 +258,6 @@ const mugeEnded = computed(() => !activityDirectoryReady.value || activityEnded(
 const yishuEnded = computed(() => !activityDirectoryReady.value || activityEnded('yishuhuanfu', {
   activityIds: ['2026111707', '2026111708', '2026111709'],
   names: ['以薯换福'],
-  unknownIsEnded: true,
-}))
-const chuanshuEnded = computed(() => !activityDirectoryReady.value || activityEnded('chuanshu', {
-  activityIds: ['2026122500', '2026122501'],
-  names: ['川蜀纪行'],
   unknownIsEnded: true,
 }))
 const showMilkTeaActivity = computed(() => !milkTeaEnded.value)
@@ -315,7 +365,6 @@ const activityKeys = computed(() => [
   'star_solar_quiz_claim',
   ...mugeSettings.map(setting => setting.key),
   ...(showMilkTeaActivity.value ? milkTeaSettings.value.filter(milkTeaOptionEffective).map(setting => setting.key) : []),
-  'chuanshu_auto_claim_pass',
   'share_reward_share',
   'share_reward_daily',
   'share_reward_milestones',
@@ -335,8 +384,6 @@ function activityKeyVisible(key: string) {
   if (mugeEnded.value && mugeSettings.some(setting => setting.key === key))
     return false
   if (yishuEnded.value && key.startsWith('yishu_'))
-    return false
-  if (chuanshuEnded.value && key.startsWith('chuanshu_'))
     return false
   return true
 }
@@ -440,7 +487,6 @@ function summaryTags(key: ModuleKey) {
       // 卡片介绍与对应设置面板共用同一个目录可见性判定，已往期活动不再残留标签。
       !yishuEnded.value && ['yishu_claim_seed', 'yishu_share', 'yishu_claim_commission', 'yishu_auto_sell']
         .some(key => automation.value.automation[key] === true) && '以薯换福',
-      !chuanshuEnded.value && automation.value.automation.chuanshu_auto_claim_pass && '川蜀纪行',
       activityEnabledCount.value === 0 && '未开启活动',
     ].filter(Boolean)
   }
@@ -1039,19 +1085,19 @@ function cancel() {
                     宠物旅行自动化
                   </div>
                   <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    按加点自动选狗出游、缺货买食物，并自动领信件与游历结算。10 分钟检查一轮，首跑在连接就绪后约 3 分钟；川蜀纪行战令请在「活动设置 → 活动 → 川蜀纪行」单独配置。
+                    按加点自动选狗出游、缺货买食物，并自动领信件 / 游历结算 / 川蜀纪行奖励。10 分钟检查一轮，首跑在连接就绪后约 3 分钟。
                   </div>
                 </div>
                 <div class="grid gap-3 sm:grid-cols-2">
                   <BaseSwitch v-model="automation.automation.travel_auto_enabled" label="开启宠物旅行自动化" />
-                  <BaseSwitch v-model="automation.automation.travel_auto_start_trip" label="自动出游（已有旅行中的会跳过）" />
                   <BaseSwitch v-model="automation.automation.travel_auto_claim_letter" label="自动领取信件奖励" />
                   <BaseSwitch v-model="automation.automation.travel_auto_claim_settle" label="自动领取游历结算 / 日记奖励" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_pass" label="自动领取川蜀纪行战令" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_initial" label="自动领取初始道具（见面礼）" />
+                  <BaseSwitch v-model="automation.automation.travel_auto_claim_card" label="自动收取好友赠送的明信片" />
                 </div>
-                <div
-                  v-if="automation.automation.travel_auto_enabled && automation.automation.travel_auto_start_trip"
-                  class="border-t border-gray-100 pt-3 space-y-3 dark:border-gray-700"
-                >
+
+                <div v-if="automation.automation.travel_auto_enabled" class="border-t border-gray-100 pt-3 space-y-3 dark:border-gray-700">
                   <div class="grid gap-3 sm:grid-cols-2">
                     <BaseSwitch v-model="automation.automation.travel_auto_guard_swap" label="守护中的狗先收回再出游，出发后自动补看护" />
                     <BaseSwitch v-model="automation.automation.travel_auto_buy_food" label="食物库存为 0 时自动购买" />
@@ -1066,6 +1112,114 @@ function cancel() {
                       <BaseSwitch v-model="automation.automation.travel_auto_buy_allow_diamond" label="钻石" />
                     </div>
                   </div>
+
+                  <!-- 同游邀请：默认关，必须先勾好友，空列表谁都不处理 -->
+                  <div class="travel-whitelist">
+                    <div class="grid gap-3 sm:grid-cols-2">
+                      <BaseSwitch v-model="automation.automation.travel_auto_invite" label="自动邀请指定好友同游" />
+                      <BaseSwitch v-model="automation.automation.travel_auto_accept_invite" label="自动接受指定好友的同游邀请" />
+                    </div>
+
+                    <div class="travel-whitelist__head">
+                      <div class="travel-whitelist__title">
+                        <span class="travel-whitelist__name">同游白名单</span>
+                        <span class="travel-whitelist__hint">不勾 = 谁都不邀请 / 不接受</span>
+                      </div>
+                      <BaseInput v-model="travelFriendFilter" class="travel-whitelist__search" placeholder="搜昵称或 ID" clearable />
+                      <div class="travel-whitelist__tools">
+                        <span class="travel-whitelist__count">邀请 {{ travelInviteUids.length }} · 接受 {{ travelAcceptUids.length }}</span>
+                        <BaseButton size="sm" variant="ghost" :loading="friendsLoading" @click="reloadFriends(true)">
+                          刷新好友
+                        </BaseButton>
+                      </div>
+                    </div>
+
+                    <p v-if="friendsError" class="mt-2 text-xs text-rose-500 dark:text-rose-400">
+                      {{ friendsError }}
+                    </p>
+                    <p v-else-if="travelFriendChoices.length === 0" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                      没有读到好友列表。确认该账号已连接后点「刷新好友」。
+                    </p>
+
+                    <div v-else class="travel-whitelist__table">
+                      <div class="travel-whitelist__row travel-whitelist__row--head">
+                        <span class="travel-whitelist__col-who">
+                          <span>好友</span>
+                          <em v-if="filteredTravelFriends.length !== travelFriendChoices.length">
+                            {{ filteredTravelFriends.length }} / {{ travelFriendChoices.length }}
+                          </em>
+                        </span>
+                        <span class="travel-whitelist__col-act" :class="{ 'is-on': automation.automation.travel_auto_invite }">
+                          邀请
+                        </span>
+                        <span class="travel-whitelist__col-act" :class="{ 'is-on': automation.automation.travel_auto_accept_invite }">
+                          接受
+                        </span>
+                      </div>
+                      <div class="travel-whitelist__body">
+                        <div
+                          v-for="option in filteredTravelFriends"
+                          :key="option.value"
+                          class="travel-whitelist__row"
+                          :class="{ 'is-picked': travelInviteUids.includes(option.value) || travelAcceptUids.includes(option.value) }"
+                        >
+                          <div class="travel-whitelist__who" :title="`${option.name}（${option.value}）`">
+                            <img
+                              v-if="option.avatarUrl && !travelAvatarErrors.has(option.value)"
+                              class="travel-whitelist__avatar"
+                              :src="option.avatarUrl"
+                              alt=""
+                              loading="lazy"
+                              @error="markTravelAvatarError(option.value)"
+                            >
+                            <span v-else class="travel-whitelist__avatar is-empty">{{ option.name.slice(0, 1) }}</span>
+                            <span class="travel-whitelist__nick">{{ option.name }}</span>
+                            <span class="travel-whitelist__uid">{{ option.value }}</span>
+                          </div>
+                          <span class="travel-whitelist__col-act">
+                            <NCheckbox
+                              :checked="travelInviteUids.includes(option.value)"
+                              :aria-label="`邀请 ${option.name} 同游`"
+                              @update:checked="(checked: boolean) => toggleTravelUid('invite', option.value, checked)"
+                            />
+                          </span>
+                          <span class="travel-whitelist__col-act">
+                            <NCheckbox
+                              :checked="travelAcceptUids.includes(option.value)"
+                              :aria-label="`接受 ${option.name} 的同游邀请`"
+                              @update:checked="(checked: boolean) => toggleTravelUid('accept', option.value, checked)"
+                            />
+                          </span>
+                        </div>
+                        <p v-if="!filteredTravelFriends.length" class="travel-whitelist__empty">
+                          没有匹配「{{ travelFriendFilter }}」的好友
+                        </p>
+                      </div>
+                    </div>
+
+                    <div v-if="travelFriendChoices.length" class="travel-whitelist__bulk">
+                      <span class="travel-whitelist__bulk-label">邀请</span>
+                      <button type="button" class="travel-whitelist__link" @click="selectTravelWhitelist('invite', true)">
+                        全选
+                      </button>
+                      <button type="button" class="travel-whitelist__link" @click="selectTravelWhitelist('invite', false)">
+                        清空
+                      </button>
+                      <span class="travel-whitelist__bulk-label">接受</span>
+                      <button type="button" class="travel-whitelist__link" @click="selectTravelWhitelist('accept', true)">
+                        全选
+                      </button>
+                      <button type="button" class="travel-whitelist__link" @click="selectTravelWhitelist('accept', false)">
+                        清空
+                      </button>
+                      <span class="travel-whitelist__hint">批量只作用于当前筛选结果</span>
+                    </div>
+
+                    <p class="travel-whitelist__note">
+                      邀请只在出发后 60 分钟内发出，且只发给「当前可邀请」的好友；已经发过、正在等对方响应的人不会重复邀请。接受邀请会直接进入好友的行程，所以自己已经在旅行时不会接受。
+                    </p>
+                  </div>
+
                   <p class="text-xs text-gray-500 dark:text-gray-400">
                     先按「旅行加快 +X%」从高到低选狗：旅行中、休息中、疲劳中、未解锁、守护中的都不出游；加点最高的狗正在看护时先收回它，出发成功后让另一条空闲狗接替看护。食物优先选已解锁的高等级，库存为 0 时按上面允许的货币买 1 份并重读状态确认；玩具只从有库存的里挑。领取 / 出发 / 购买串行执行，笔间隔 800ms，和其它自动任务共用同一把锁。
                   </p>
@@ -1176,20 +1330,8 @@ function cancel() {
               </section>
             </div>
 
-            <!-- 活动：只放限时活动开关；常驻宠物旅行归在农场日常。 -->
+            <!-- 活动：只放限时活动开关；宠物旅行（含川蜀纪行战令领取）是常驻玩法，归在农场日常。 -->
             <div v-else-if="activeModule === 'events'" class="space-y-4">
-              <section v-if="!chuanshuEnded" class="border border-orange-100 rounded-lg p-4 space-y-3 dark:border-orange-900/40">
-                <div>
-                  <div class="text-sm text-gray-700 font-medium dark:text-gray-300">
-                    川蜀纪行
-                  </div>
-                  <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    每 10 分钟检查战令，一次领取所有已达成档位。未开始或已结束不执行，不自动解锁进阶；出游与信件在「农场设置 → 日常 → 宠物旅行自动化」配置。
-                  </div>
-                </div>
-                <BaseSwitch v-model="automation.automation.chuanshu_auto_claim_pass" label="自动领取川蜀纪行战令奖励" />
-              </section>
-
               <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
                 <h3 class="text-sm font-medium">
                   节令小札
@@ -1250,6 +1392,218 @@ function cancel() {
 </template>
 
 <style scoped>
+/* 宠物旅行自动化 · 同游白名单（与上游 li 的 AutomationSettingsForm 同一套样式） */
+.travel-whitelist {
+  display: flex;
+  margin-top: 16px;
+  flex-direction: column;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-control);
+  background: color-mix(in srgb, var(--ui-surface-soft) 78%, transparent);
+}
+
+.travel-whitelist__head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 12px;
+}
+
+.travel-whitelist__title {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  margin-right: auto;
+}
+
+.travel-whitelist__name {
+  color: var(--ui-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.travel-whitelist__hint {
+  color: var(--ui-subtle);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.travel-whitelist__search {
+  flex: 0 0 auto;
+  width: 168px;
+}
+
+.travel-whitelist__tools {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.travel-whitelist__count {
+  color: var(--ui-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.travel-whitelist__table {
+  margin-top: 10px;
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  /* 用比卡片高一级的表面色：深色主题下才和卡片分得开。 */
+  background: var(--ui-surface-strong);
+}
+
+.travel-whitelist__body {
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.travel-whitelist__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 72px;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.travel-whitelist__row--head {
+  min-height: 30px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-table-head);
+  color: var(--ui-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.travel-whitelist__col-who {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.travel-whitelist__col-who em {
+  color: var(--ui-subtle);
+  font-size: 11px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.travel-whitelist__col-act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 列头跟着开关状态变色，省掉「生效中 / 未开启」这类占字的说明。 */
+.travel-whitelist__row--head .travel-whitelist__col-act.is-on {
+  color: var(--ui-primary);
+}
+
+.travel-whitelist__row:not(.travel-whitelist__row--head):hover {
+  background: color-mix(in srgb, var(--ui-primary-soft) 45%, transparent);
+}
+
+.travel-whitelist__row.is-picked {
+  background: color-mix(in srgb, var(--ui-primary-soft) 28%, transparent);
+}
+
+.travel-whitelist__who {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.travel-whitelist__avatar {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--ui-surface-soft);
+  object-fit: cover;
+}
+
+.travel-whitelist__avatar.is-empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ui-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.travel-whitelist__nick {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-ink);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.travel-whitelist__uid {
+  flex: 0 0 auto;
+  color: var(--ui-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.travel-whitelist__empty {
+  padding: 12px 10px;
+  color: var(--ui-subtle);
+  font-size: 12px;
+}
+
+.travel-whitelist__bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.travel-whitelist__bulk-label {
+  color: var(--ui-muted);
+  font-size: 11px;
+}
+
+.travel-whitelist__link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ui-primary);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.travel-whitelist__link:hover {
+  text-decoration: underline;
+}
+
+.travel-whitelist__link:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+}
+
+.travel-whitelist__bulk .travel-whitelist__hint {
+  margin-left: 4px;
+}
+
+.travel-whitelist__note {
+  margin-top: 8px;
+  color: var(--ui-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
 .settings-tools-heading {
   display: flex;
   align-items: center;

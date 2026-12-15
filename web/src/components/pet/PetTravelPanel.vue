@@ -7,8 +7,8 @@ import { useAccountStore } from '@/stores/account'
 import { useTravelStore } from '@/stores/travel'
 
 /**
- * 「宠物小屋 → 宠物旅行」面板：宠物旅行是长期玩法，故从活动页独立出来常驻，入口统一收在宠物页。
- * 自动化总开关与细项统一放在「农场设置 → 日常」，这里只显示旅行数据和操作。
+ * 「个人 → 宠物 → 旅行」面板：宠物旅行是长期玩法，故从活动页独立出来常驻。
+ * 只保留 trip / map / memory 三个 tab，川蜀纪行(pass) 仍留在活动中心。
  */
 
 type TravelTab = Extract<ActivityTabKey, 'trip' | 'map' | 'memory'> | 'coop' | 'diary'
@@ -40,14 +40,6 @@ const selfAvatar = computed(() => String(accountStore.currentAccount?.avatar || 
 const selfName = computed(() => String(accountStore.currentAccount?.nick || accountStore.currentAccount?.name || '我'))
 
 const pendingMap = computed<Record<string, boolean>>(() => pending.value ?? {})
-
-/**
- * 有数据就直接渲染：刷新时只有 loading 变 true、activity 还在，
- * 若把 loading 当成「整块隐藏」的条件，手动刷新会让整个页面闪一下再回来。
- */
-const showBody = computed(() => !!currentAccountId.value && (!!activity.value || (!loading.value && !error.value)))
-const showLoading = computed(() => !!currentAccountId.value && loading.value && !activity.value)
-const showError = computed(() => !!currentAccountId.value && !!error.value && !activity.value)
 
 async function refresh() {
   const id = accountId()
@@ -160,7 +152,6 @@ function unjoinPartner() {
 function invite(uid: string) {
   travelStore.sendInvite(accountId(), uid)
 }
-/** 回应同游邀请：上游精简后只剩「接受」，谢绝由邀请列表刷新自然过期。 */
 function accept(uid: string) {
   travelStore.replyInvite(accountId(), uid)
 }
@@ -171,52 +162,35 @@ function claimInitial() {
 
 <template>
   <div class="pet-travel">
-    <div class="pet-travel__bar">
-      <nav class="pet-travel__tabs" role="tablist" aria-label="宠物旅行">
-        <button
-          v-for="tab in TABS"
-          :key="tab.key"
-          type="button"
-          role="tab"
-          class="pet-travel__tab"
-          :class="{ 'pet-travel__tab--on': activeTab === tab.key }"
-          :aria-selected="activeTab === tab.key"
-          @click="activeTab = tab.key"
-        >
-          {{ tab.label }}
-        </button>
-      </nav>
+    <nav class="pet-travel__tabs" role="tablist">
       <button
+        v-for="tab in TABS"
+        :key="tab.key"
         type="button"
-        class="pet-travel__refresh"
-        :disabled="!currentAccountId || loading"
-        title="重新读取旅行状态"
-        aria-label="重新读取旅行状态"
-        @click="refresh"
+        role="tab"
+        class="pet-travel__tab"
+        :class="{ 'pet-travel__tab--on': activeTab === tab.key }"
+        :aria-selected="activeTab === tab.key"
+        @click="activeTab = tab.key"
       >
-        <span class="i-carbon-renew" :class="{ 'pet-travel__refresh--spin': loading }" aria-hidden="true" />
+        {{ tab.label }}
       </button>
-    </div>
+    </nav>
 
     <div v-if="!currentAccountId" class="pet-travel__state">
-      <span class="pet-travel__mark" aria-hidden="true">·</span>
-      <b>请先选择账号</b>
-      <p>切到已登录的农场账号后，这里才会显示旅行数据。</p>
+      请先选择账号
     </div>
-    <div v-else-if="showLoading" class="pet-travel__state">
-      <span class="pet-travel__mark pet-travel__mark--pulse" aria-hidden="true">·</span>
-      <b>正在读取旅行状态…</b>
+    <div v-else-if="loading && !activity" class="pet-travel__state">
+      正在读取旅行状态…
     </div>
-    <div v-else-if="showError" class="pet-travel__state pet-travel__state--error">
-      <span class="pet-travel__mark pet-travel__mark--error" aria-hidden="true">!</span>
-      <b>旅行数据读取失败</b>
-      <p>{{ error }}</p>
+    <div v-else-if="error && !activity" class="pet-travel__state pet-travel__state--error">
+      <span>{{ error }}</span>
       <button type="button" @click="refresh">
         重试
       </button>
     </div>
 
-    <div v-if="showBody" class="pet-travel__body">
+    <div v-else class="pet-travel__body">
       <ChuanshuTripTab
         v-if="activeTab === 'trip' || activeTab === 'coop'"
         :section="activeTab === 'coop' ? 'coop' : 'main'"
@@ -261,43 +235,17 @@ function claimInitial() {
 
 <style scoped>
 .pet-travel {
-  /* 川蜀暖橙主色提到面板根：子面板（旅行 / 地图 / 纪念）靠 DOM 继承拿到同一套主色，
-     不必各自重复定义；深色下提亮一档，保证在深底上仍可读。 */
-  --chuanshu-accent: #c8693a;
-  --chuanshu-accent-soft: #fdf1e7;
   display: flex;
   min-width: 0;
-  min-height: 0;
-  flex: 1 1 auto;
   flex-direction: column;
   gap: 12px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 3px;
-  scrollbar-gutter: stable;
   color: var(--ui-ink);
 }
-.dark .pet-travel {
-  --chuanshu-accent: #f0a476;
-  --chuanshu-accent-soft: rgb(240 164 118 / 14%);
-}
-.pet-travel__bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-/* 分段胶囊：页签不再用下划线，五个入口一眼能看全，窄屏仍可横向滑动 */
 .pet-travel__tabs {
   display: flex;
-  flex-shrink: 0;
-  gap: 2px;
-  max-width: 100%;
-  padding: 3px;
-  border: 1px solid var(--ui-border);
-  border-radius: 999px;
-  background: var(--ui-surface-soft);
+  gap: 4px;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--ui-border);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -305,121 +253,50 @@ function claimInitial() {
   display: none;
 }
 .pet-travel__tab {
-  padding: 6px 15px;
+  position: relative;
+  padding: 9px 14px 10px;
   border: none;
-  border-radius: 999px;
   font-size: 12.5px;
-  font-weight: var(--fw-500);
-  line-height: 18px;
   color: var(--ui-muted);
   background: transparent;
   cursor: pointer;
   white-space: nowrap;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease;
 }
 .pet-travel__tab:hover {
   color: var(--ui-ink);
 }
 .pet-travel__tab--on {
-  color: var(--chuanshu-accent);
-  font-weight: var(--fw-600);
-  background: var(--ui-surface-solid);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 9%);
-}
-.pet-travel__refresh {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  margin-left: auto;
-  border: 1px solid var(--ui-border);
-  border-radius: 50%;
-  font-size: 15px;
-  color: var(--ui-muted);
-  background: var(--ui-surface-solid);
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    border-color 0.15s ease;
-}
-.pet-travel__refresh:hover:not(:disabled) {
   color: var(--ui-ink);
-  border-color: var(--ui-border-strong);
+  font-weight: var(--fw-700);
 }
-.pet-travel__refresh:disabled {
-  color: var(--ui-subtle);
-  cursor: not-allowed;
-}
-.pet-travel__refresh--spin {
-  animation: pet-travel-spin 0.9s linear infinite;
-}
-@keyframes pet-travel-spin {
-  to {
-    transform: rotate(360deg);
-  }
+.pet-travel__tab--on::after {
+  content: '';
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ui-primary);
 }
 .pet-travel__state {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 10px;
   padding: 48px 16px;
-  border: 1px dashed var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface-soft);
-  text-align: center;
-}
-.pet-travel__state b {
-  font-size: 13px;
-  font-weight: var(--fw-600);
-  color: var(--ui-ink);
-}
-.pet-travel__state p {
-  max-width: 340px;
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.6;
+  font-size: 12.5px;
   color: var(--ui-muted);
-}
-.pet-travel__mark {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  margin-bottom: 2px;
-  border-radius: 50%;
-  font-size: 20px;
-  line-height: 1;
-  color: var(--ui-subtle);
-  background: var(--ui-surface-solid);
   border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-surface);
 }
-.pet-travel__mark--pulse {
-  color: var(--chuanshu-accent);
-  animation: pet-travel-pulse 1.2s ease-in-out infinite;
-}
-.pet-travel__mark--error {
-  font-size: 15px;
-  font-weight: var(--fw-700);
-  color: var(--ui-danger);
-  border-color: color-mix(in srgb, var(--ui-danger) 34%, var(--ui-border));
-  background: var(--ui-danger-soft);
-}
-@keyframes pet-travel-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-.pet-travel__state--error b {
+.pet-travel__state--error {
   color: var(--ui-danger);
 }
 .pet-travel__state button {
-  margin-top: 6px;
-  padding: 5px 16px;
+  padding: 5px 14px;
   border: 1px solid var(--ui-border);
   border-radius: 999px;
   font-size: 11.5px;
@@ -427,19 +304,10 @@ function claimInitial() {
   background: var(--ui-surface-solid);
   cursor: pointer;
 }
-.pet-travel__state button:hover {
-  border-color: var(--ui-border-strong);
-}
 .pet-travel__body {
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 12px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .pet-travel__refresh--spin,
-  .pet-travel__mark--pulse {
-    animation: none;
-  }
 }
 </style>

@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.55.1 | #362 | 2026-12-15 | 宠物旅行前端、后端、自动化与开关整体对齐上游 li 方案 | — |
 | v3.55.0 | #361 | 2026-12-15 | 同步上游 li/main：新增场景装扮与宠物装扮商店，旅行自动化降噪与川蜀地图详情修正 | — |
 | v3.53.1 | #360 | 2026-12-14 | 恢复旧版设置页九页签结构，补回上游同步丢失的川蜀战令接线 | — |
 | v3.53.0 | #359 | 2026-12-14 | 同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路 | — |
@@ -331,6 +332,33 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-15 · v3.55.1（#362） · 宠物旅行前端、后端、自动化与开关整体对齐上游 li 方案
+
+按指令把「宠物旅行」相关的前端、后端、自动化与开关**全部采用 [qq-farm-bot-li](https://github.com/muyuewang/qq-farm-bot-li) 的方案**（基线 `li/main` = `524e46f3`），不再保留本地定制分支。可整份替换的文件直接以 `li/main` 版本覆盖（之后过一遍 eslint），有本地治理锁的（`input-surface` / 设置页锁）保留机制并同步改锁。
+
+**一、后端**
+
+- `core/src/services/travel-auto.ts` **整文件替换为上游版本**（与 `li/main` 逐字节一致，仅删除 4 个未使用的解构项）：战令档位领取并入旅行自动化一轮流程，由 `travel_auto_claim_pass` 驱动；新增初始道具 / 卡牌奖励领取（`travel_auto_claim_initial` / `travel_auto_claim_card`）与同游邀请 / 接受邀请（`travel_auto_invite` / `travel_auto_accept_invite`，各自带 UID 白名单 `travel_auto_invite_uids` / `travel_auto_accept_uids`）。
+- `core/src/core/worker.ts`：删除 3 处 `startChuanshuAutomationTimer(...)` 启动点；战令领取只由 `startTravelTimer`（`travel-auto`）驱动。
+- `types/config.ts` / `models/store/shared-state.ts` 默认值：删 `chuanshu_auto_claim_pass`（川蜀独立开关）；`travel_auto_claim_pass` 注释改为「并入旅行自动化，只由本开关驱动」。
+- **本地加固**：`normalizeAccountConfig`（读档链路）自带分支表、不经 `normalizeAutomationValue`，上游把同游白名单的数组分支只写进了后者，读档时 `['10001']` 会被 `!!v` 折成 `true`（3007 实测 GET /api/settings 回 `true`）。本地在两条链路都补上数组归一（去重、`/^[1-9]\d{4,19}$/` 过滤），新增 `core/tests/travel-auto-settings.test.js` 锁住。
+
+**二、前端**
+
+- **整文件替换为上游版本**：`components/pet/PetTravelPanel.vue`、`stores/travel.ts`、`components/commerce/PetShopPanel.vue`、`views/activity-center/ChuanShuActivityPage.vue`、`components/activity/gameplays/chuanshu/{ChuanshuMapTab,ChuanshuTripTab,ChuanshuPassTab,ChuanshuMemoryTab}.vue` 与 `assets.ts` / `index.ts`。
+- 删除本地独有 `chuanshu/pass-summary.ts`；战令面板回到上游「免费 / 进阶」双 lane 版式（同一 `tier.rewards` 各渲染一次，进阶轨按 `pass.unlocked` 锁定）；活动页移除本地「季情概览」与素材底图；`assets.ts` 不再导出 `travelItemIcon`，素材路径只由 `travelAsset()` 按图名前缀还原目录。
+- `components/settings/AccountFeatureSettings.vue`：「宠物旅行自动化」卡片重写为上游开关集——总开关 `travel_auto_enabled` + 领取项（信件 / 游历结算 / **战令档位** / 初始道具 / 卡牌奖励）+ 看护换岗 / 自动买食物（金币 / 点券 / 钻石三币种）+ **同游邀请 / 接受邀请** 及白名单表格（好友多选、全选 / 清空；开启 close_friend 或同游开关时才拉好友列表）。`travel_auto_start_trip` 不再展示（上游已 deprecated，合并进总开关）。删除川蜀独立卡片、`chuanshuEnded` 判定与活动摘要里的「川蜀纪行」行。
+- 删除**本地定制开关**：`travel_auto_unlock_cards`（碎片解锁明信片）、`travel_auto_prioritize_owned_food`（优先钻石食物）、`travel_auto_carry_valuable_toy`（高稀有度玩具）、`chuanshu_auto_claim_pass`（川蜀独立战令领取）——对应 `AutomationSettingsForm.vue` 三个开关、`stores/setting.ts` 四个字段与默认值一并移除。已有账号存档里的残留键读档时被白名单丢弃，不影响启动。
+
+**三、测试**
+
+- web `495 pass / 0 fail`（总数由 498 变 495：`chuanshu-pass-layout` 由 7 条按上游实现重写为 4 条）；`ended-activity-switches`（五活动→四活动）、`pet-page-usability`（旅行面板样式改锁上游 `.pet-travel` flex 列布局）、`settings-integrity` / `settings-reachable-switches`（迁移表去 `travel_auto_start_trip` / `chuanshu_auto_claim_pass`，补上游新增可达开关）同步更新。
+- `vue-tsc -b`（`package.json` 的 `typecheck` 脚本）暴露上一版 `stores/commerce.ts` 的 5 个类型错误（`requestVersion` 未定义导致 `isCurrent` 误用；`vite build` 不做类型检查所以此前没拦住），已改为仓库既有的 `requestGuard.next(id)` 票号模式；剩余 6 个 `AutomationSettingsForm.vue` / `PushMessageCard.vue` 错误在上一版 HEAD 已存在，未动。
+- core：`npx tsc` EXIT=0；`node --test tests/*.test.js` **1457 pass / 0 fail**（+1 新增文件）；改动文件 eslint 0（`worker.ts` 另有 3 个 HEAD 已有的历史告警）。
+- 构建：`vite build` 81s → `web/dist` 逐文件同步（`dist/` 共 2768 文件，含 1744 张作物贴图由 `scripts/copy-plant-images.mjs` 在同步后重跑）；3007 已重启冒烟。
+
+---
 
 ### 2026-12-15 · v3.55.0（#361） · 同步上游 li/main：新增场景装扮与宠物装扮商店，旅行自动化降噪与川蜀地图详情修正
 
