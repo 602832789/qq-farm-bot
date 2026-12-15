@@ -17,6 +17,9 @@ const { parseLogLimit, mergeLogLists } = require('../../services/log-query');
 const { clearAccountRuntimeState } = require('../../services/account-runtime-state');
 const { getPreflightStatsSnapshot, recordAutoRefreshSuccess } = require('../../services/preflight-stats');
 const { updateRuntimeConfig, getRuntimeConfig, getDefaultSystemConfig, getDevicePresets, getTimeZoneOptions } = require('../../config/config');
+const { readLedger } = require('../../services/currency-ledger');
+const { readFarmLedger, readRanchLedger } = require('../../services/operation-ledger');
+const { readCountOr, readEnumOr } = require('../../utils/input-guards');
 
 const {
     getAccId,
@@ -806,6 +809,43 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             }
             // Keep live sessions intact. A new login must use a fresh one-time Code.
             res.json({ ok: true, data: { saved, current: getRuntimeConfig() } });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 货币流水（worker 写入磁盘，主进程直接读文件，账号未运行时也能查历史）
+    app.get('/api/currency-ledger', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        try {
+            const data = readLedger(id, {
+                days: readCountOr(req.query.days, 1, 'days', 30),
+                currency: req.query.currency ? String(req.query.currency) : '',
+                limit: readCountOr(req.query.limit, 100, 'limit', 500),
+                before: req.query.before ? String(req.query.before) : '',
+            });
+            res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 农作物流水 / 牧场流水（同一套查询参数，scene 决定读哪个账本）
+    app.get('/api/operation-ledger', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        let scene: 'farm' | 'ranch';
+        try {
+            scene = readEnumOr(req.query.scene, 'farm', 'scene', ['farm', 'ranch'] as const);
+            const query = {
+                days: readCountOr(req.query.days, 1, 'days', 30),
+                op: req.query.op ? String(req.query.op) : '',
+                limit: readCountOr(req.query.limit, 100, 'limit', 500),
+                before: req.query.before ? String(req.query.before) : '',
+            };
+            const data = scene === 'ranch' ? readRanchLedger(id, query) : readFarmLedger(id, query);
+            res.json({ ok: true, data });
         } catch (e: any) {
             handleApiError(res, e);
         }

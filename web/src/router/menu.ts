@@ -97,6 +97,15 @@ export const menuRoutes: MenuItem[] = [
     component: () => import('@/views/Analytics.vue'),
   },
   {
+    path: 'currency-ledger',
+    name: 'currencyLedger',
+    group: 'explore',
+    navLabel: '流水',
+    label: '流水',
+    icon: 'i-carbon-receipt',
+    component: () => import('@/views/CurrencyLedger.vue'),
+  },
+  {
     path: 'settings',
     name: 'Settings',
     group: 'manage',

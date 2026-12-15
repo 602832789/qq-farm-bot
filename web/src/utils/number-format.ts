@@ -28,14 +28,18 @@ function formatCompactAmount(value: unknown) {
   return amount.toLocaleString('zh-CN')
 }
 
-export function formatGoldAmount(value: unknown) {
+export function formatWanAmount(value: unknown) {
   return formatCompactAmount(value)
+}
+
+export function formatGoldAmount(value: unknown) {
+  return formatWanAmount(value)
 }
 
 export function formatCouponAmount(value: unknown) {
-  return formatCompactAmount(value)
+  return formatWanAmount(value)
 }
 
 export function formatGoldBeanAmount(value: unknown) {
-  return formatCompactAmount(value)
+  return formatWanAmount(value)
 }

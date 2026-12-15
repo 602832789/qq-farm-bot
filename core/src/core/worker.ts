@@ -24,6 +24,7 @@ const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/s
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
+const { ATTRIBUTION_LOGIN_SYNC, observeBalance: observeLedgerBalance } = require('../services/currency-ledger');
 const { startPetFeedCheckTimer, stopPetFeedCheckTimer } = require('../services/pet-feed');
 const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
@@ -1443,6 +1444,19 @@ async function startBot(config: any): Promise<void> {
         } catch (e: any) {
             // 统计落盘失败（磁盘只读/写满）不应反噬已建立的连接。
             logWarn('系统', `登录后统计初始化失败: ${e?.message || e}`, { module: 'system', event: '统计初始化', result: 'error' });
+        }
+        // 货币流水：用登录时的权威余额校准。与上次运行保存的余额不同的部分记为「登录校准」，
+        // 即离线期间（例如手机上操作）的变化；背包拉取失败时点券/金豆不可信，留给后续推送校准。
+        try {
+            if (accountId) {
+                observeLedgerBalance(accountId, 'gold', Number(latest.gold || 0), ATTRIBUTION_LOGIN_SYNC);
+                if (goldBeanReady) {
+                    observeLedgerBalance(accountId, 'coupon', Number(latest.coupon || 0), ATTRIBUTION_LOGIN_SYNC);
+                    observeLedgerBalance(accountId, 'goldBean', Number(latest.goldBean || 0), ATTRIBUTION_LOGIN_SYNC);
+                }
+            }
+        } catch {
+            // 流水是旁路记录，不影响登录
         }
 
         // 以下均为附属初始化。network 的 sendLogin 会把 onLoginSuccess 抛出的错误

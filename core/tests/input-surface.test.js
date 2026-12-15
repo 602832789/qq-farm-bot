@@ -86,6 +86,12 @@ const INPUT_SURFACE = [
     ['account-routes.ts', 'tag', 'query', 'text', 'route'],
     ['account-routes.ts', 'timeFrom', 'query', 'text', 'route'],
     ['account-routes.ts', 'timeTo', 'query', 'text', 'route'],
+    // 流水查询：天数走 readCountOr 收敛到 1..30，场景是白名单枚举，游标 / 货币 / 动作是文本过滤条件（服务层再校验）。
+    ['account-routes.ts', 'before', 'query', 'text', 'route'],
+    ['account-routes.ts', 'currency', 'query', 'text', 'route'],
+    ['account-routes.ts', 'days', 'query', 'int', 'route'],
+    ['account-routes.ts', 'op', 'query', 'text', 'route'],
+    ['account-routes.ts', 'scene', 'query', 'enum', 'route'],
 
     // 商城 / 活动：数量与商品 ID 由 services/commerce.ts 的 positiveInteger 拦，
     // 分页由 boundedInteger 收敛，其余是活动操作名与价格快照。

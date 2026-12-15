@@ -577,6 +577,17 @@ async function operateCore(action: string, input: any = {}, feedStage?: RanchFee
             if (!skipped && completed > 0 && (action === 'harvest' || action === 'produce')) {
                 recordOperation(action, completed, 'ranch');
             }
+            // 牧场流水：只记确认生效、会产生资源变化的动作；上锁、赠送好友不计入本账号流水
+            if (!skipped && completed > 0 && action !== 'setItemLock' && !before.recipient) {
+                const toLedgerItem = (item: any) => ({ id: Number(item.id), name: String(item.name || `物品${item.id}`), count: Number(item.count) || 0 });
+                require('../operation-ledger').recordRanchOperation({
+                    action,
+                    label: plan.label || action,
+                    completed,
+                    costs: (actualCosts || []).map(toLedgerItem),
+                    rewards: sumItems(rewards).map(toLedgerItem),
+                });
+            }
             const notice = before.recipient ? `已向${before.recipient.name}赠送 ${completed} 份牧草`
                 : action === 'release' || action === 'sell' && input.all !== true ? `${plan.label}完成${rewards.length ? `，获得 ${sumItems(rewards).map((item: any) => `${item.name} ×${item.count}`).join('、')}` : ''}`
                 : plan.resultKeys && completed < plan.count ? `已完成 ${completed} / ${plan.count} 项，其余状态已变化，请刷新核对` : undefined;

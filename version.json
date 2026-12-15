@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 55,
-  "patch": 7,
-  "build": 368,
-  "version": "3.55.7",
-  "updatedAt": "2026-12-15T15:32:38.681Z",
+  "minor": 56,
+  "patch": 0,
+  "build": 369,
+  "version": "3.56.0",
+  "updatedAt": "2026-12-15T16:03:52.842Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.56.0",
+      "build": 369,
+      "date": "2026-12-16",
+      "summary": "完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.55.7",
       "build": 368,

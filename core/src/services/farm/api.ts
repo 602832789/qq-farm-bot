@@ -127,6 +127,16 @@ async function fertilizeOne(landId: number, fertilizerId: number = NORMAL_FERTIL
     return fertilizeBatch([landId], fertilizerId);
 }
 
+// 农作物流水：自动施肥、临熟催熟、手动施肥都经过这里，只记服务端确认成功的施肥；旁路记录出错不影响施肥。
+function recordFertilizeLedger(fertilizerId: number, appliedLandIds: number[]): void {
+    if (appliedLandIds.length === 0) return;
+    try {
+        require('../operation-ledger').recordFertilize({ fertilizerId, landIds: appliedLandIds });
+    } catch {
+        // ignore
+    }
+}
+
 // 官方一键施肥：一条请求提交多个地块，每个地块只施一次。
 async function fertilizeBatch(landIds: number[], fertilizerId: number, options: { validateBeforeSend?: () => void } = {}): Promise<any> {
     if (typeof options?.validateBeforeSend === 'function')
@@ -155,6 +165,12 @@ async function fertilizeBatch(landIds: number[], fertilizerId: number, options: 
     if (reply.operation_limits && onOperationLimitsUpdate) {
         onOperationLimitsUpdate(reply.operation_limits);
     }
+    // 回包 land 里出现的目标地块才算施肥成功，与一键施肥、临熟催熟的计数口径一致。
+    const requested = new Set<number>(landIds.map((landId: number) => toNum(landId)));
+    const applied = [...new Set<number>((Array.isArray(reply.land) ? reply.land : [])
+        .map((land: any) => toNum(land?.id))
+        .filter((landId: number) => requested.has(landId)))];
+    recordFertilizeLedger(fertilizerId, applied);
     return reply;
 }
 
@@ -249,6 +265,8 @@ async function fertilize(landIds: number[], fertilizerId: number = NORMAL_FERTIL
     const fertilizerType: 'normal' | 'organic' = Number(fertilizerId) === 1012 ? 'organic' : 'normal';
     let refillAttempted: boolean = false;
     let stop = false;
+    const applied: number[] = [];
+    try {
     for (const landId of landIds) {
         if (stop) break;
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -259,6 +277,7 @@ async function fertilize(landIds: number[], fertilizerId: number = NORMAL_FERTIL
                 })).finish();
                 await sendMsgAsync('gamepb.plantpb.PlantService', 'Fertilize', body);
                 successCount++;
+                applied.push(toNum(landId));
                 break;
             } catch (error: any) {
                 const code = getGatewayErrorCode(error);
@@ -287,6 +306,10 @@ async function fertilize(landIds: number[], fertilizerId: number = NORMAL_FERTIL
         }
         if (landIds.length > 1) await sleep(50);  // 50ms 间隔
     }
+    } finally {
+        // propagateErrors 中途抛错时，之前已经成功的施肥也要入账
+        recordFertilizeLedger(fertilizerId, applied);
+    }
     return successCount;
 }
 
@@ -313,11 +336,13 @@ async function fertilizeOrganicLoop(
     let successCount: number = 0;
     let idx: number = 0;
     let previousMatureTime: number = 0;
+    const applied: number[] = [];
     const operationLimit = Math.min(
         MAX_ORGANIC_FERTILIZE_OPERATIONS,
         ids.length * MAX_ORGANIC_FERTILIZE_ROUNDS,
     );
 
+    try {
     while (successCount < operationLimit) {
         // 催熟循环一轮最坏要跑 240 次 × 1~1.5 秒。循环期间成熟的作物必须立刻让路，
         // 否则它要等这轮催熟跑完（可能好几分钟）才被收获，成熟期全裸露在偷菜窗口里。
@@ -333,6 +358,7 @@ async function fertilizeOrganicLoop(
             })).finish();
             const { body: replyBody } = await sendMsgAsync('gamepb.plantpb.PlantService', 'Fertilize', body);
             successCount++;
+            applied.push(toNum(landId));
             if (ripenSize2) {
                 const reply = types.FertilizeReply.decode(replyBody);
                 const updatedLand = (reply.land || []).find((land: any) => toNum(land && land.id) === toNum(landId));
@@ -362,6 +388,10 @@ async function fertilizeOrganicLoop(
 
         idx = (idx + 1) % ids.length;
         await randomDelay(1000, 1500);
+    }
+    } finally {
+        // 整轮循环合并成一条流水；中途抛错时已成功的部分同样入账
+        recordFertilizeLedger(ORGANIC_FERTILIZER_ID, applied);
     }
 
     if (successCount >= operationLimit) {

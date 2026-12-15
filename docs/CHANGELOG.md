@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.56.0 | #369 | 2026-12-16 | 完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面 | — |
 | v3.55.7 | #368 | 2026-12-15 | 好友互动自动化的好友列表按 404 版式整齐统一显示 | — |
 | v3.55.6 | #367 | 2026-12-15 | 修复宠物装扮页在桌面端无法下滑，并全量排查同类裁剪页面 | — |
 | v3.55.5 | #366 | 2026-12-15 | 修复好友名单保存与选择体验，恢复川蜀纪行战令独立自动领取 | — |
@@ -337,6 +338,20 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-16 · v3.56.0（#369） · 完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面
+
+- 新增（沿用 qq-farm-bot-404 的实现）：侧栏「探索与成长」下新增「流水」页面，三个页签：
+  - 货币：金币、点券、钻石、金豆的逐笔变化。服务端推送不带原因，按「余额观测」记账（权威余额与上次比较，差值非零才记一笔），原因按推送到达时网关在途 / 2 秒内刚完成的请求推断，写操作优先于只读查询；首次观测差值标「登录校准（离线期间的变化）」，未登记方法按服务名给中文兜底，不把 `XxxService.Method` 露给用户。
+  - 农作物：买种子、种植、施肥（自动施肥 / 临熟催熟 / 手动施肥按服务端确认成功的地块记账，有机肥整轮合并成一条）、收获、出售。
+  - 牧场：所有确认生效的 operate 动作（上锁、赠送好友不计入）+ 每日福利罐头。
+  - 农作物与牧场统一「次数 / 经验 / 收入 / 支出」口径：农场经验=账号经验、货币=金币；牧场经验=1102、货币=金券 1007。
+- 后端：新增 `services/ledger-store.ts`（按天 NDJSON、30 天保留、游标分页）、`services/currency-ledger.ts`、`services/operation-ledger.ts`；写入点接入 `utils/network.ts`（ItemNotify / BasicNotify / RechargeInfoNotify、`rememberCompletedRequest`）、`core/worker.ts`（登录校准）、`services/pay.ts`（钻石余额刷新）、`farm/api.ts`、`farm/planting.ts`、`farm/scheduler.ts`、`warehouse.ts`、`ranch/actions.ts`、`ranch/daily-benefit.ts`；新增 `GET /api/currency-ledger`、`GET /api/operation-ledger?scene=farm|ranch`（参数走 `readCountOr` / `readEnumOr` 输入守卫）。
+- 前端：新增 `views/CurrencyLedger.vue`、`components/ledger/CurrencyLedgerPanel.vue`、`OperationLedgerPanel.vue`、`stores/currency-ledger.ts`、`stores/operation-ledger.ts`（并发守卫按本地约定改用 `createRequestGuard()`）、`utils/operation-ledger-view.ts`、`components/ui/SegmentedTabs.vue`，`number-format.ts` 导出 `formatWanAmount`，`style.css` 补 `.ui-card` / `.segmented*` 样式（变量映射到本地令牌）。
+- 适配差异：本地 `daily-benefit` 只认现网 `goods_id=2013`，测试夹具同步；分页测试的查询时刻固定到写入窗口内，避免跨零点运行时漏读「今天」分片。
+- 验证：core `tsc` 通过，新增 3 个测试文件 38 项 + 施肥回归 13 项全部通过，改动文件 eslint 0 错误；web `vue-tsc -b` 通过，504 项测试全部通过。
+
+---
 
 ### 2026-12-15 · v3.55.7（#368） · 好友互动自动化的好友列表按 404 版式整齐统一显示
 
