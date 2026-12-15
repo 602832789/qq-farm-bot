@@ -91,4 +91,33 @@ function getCachedState(): any {
     return cached?.dateKey === dateKey() ? cached : null;
 }
 
-module.exports = { read, claim, getCachedState };
+/** 报价签名：游戏日 + 商品 ID。跨天或换商品后旧确认单自动失效。 */
+function giftSignature(): string {
+    return `mallGift:${dateKey()}:${GOODS_ID}`;
+}
+
+/**
+ * evolution 版「每日礼包」状态：
+ * ready 今日可领 / claimed 今日已领 / unavailable 今日暂无 / unconfirmed 商城未返回完整条件。
+ */
+async function mallGiftView(): Promise<{ status: string, reward?: any, goodsId?: string }> {
+    let state: any;
+    try {
+        state = await read();
+    }
+    catch {
+        return { status: 'unconfirmed' };
+    }
+    if (state.claimed) return { status: 'claimed', goodsId: state.goodsId, reward: state.rewards?.[0] };
+    if (state.available) return { status: 'ready', goodsId: state.goodsId, reward: state.rewards?.[0] };
+    if (!state.hasGift) return { status: 'unavailable', goodsId: state.goodsId };
+    return { status: 'unconfirmed', goodsId: state.goodsId, reward: state.rewards?.[0] };
+}
+
+/** 今日礼包已领取时的游戏日（供 /api/status 的 ranchClaimedGiftDay）。 */
+function getClaimedGiftDay(): string {
+    const state = getCachedState();
+    return state?.claimed ? state.dateKey : '';
+}
+
+module.exports = { read, claim, getCachedState, giftSignature, mallGiftView, getClaimedGiftDay };

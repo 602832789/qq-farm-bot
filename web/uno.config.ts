@@ -36,7 +36,7 @@ export default defineConfig({
     'i-carbon-growth',
     'i-carbon-ticket',
     'i-carbon-chart-line-smooth',
-    'i-fas-coins',
+    'i-fas-coins', 'i-fas-robot', 'i-fas-horse', 'i-fas-egg', 'i-fas-box-open', 'i-fas-broom', 'i-fas-clipboard-check', 'i-fas-shopping-basket', 'i-fas-gift', 'i-fas-warehouse', 'i-fas-tractor', 'i-fas-store', 'i-fas-user-friends',
     'i-fas-gem',
     'i-fas-seedling',
     'i-fas-poop',

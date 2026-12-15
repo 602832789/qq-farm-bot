@@ -2533,6 +2533,29 @@ function syncStatus(force: boolean = false): void {
         fullStats.nextChecks.harvestRemainSec = Math.max(0, Math.ceil(getOwnFarmMaturityDelayMs() / 1000));
     }
 
+    // evolution 版牧场页需要的状态字段：牧场三条倒计时 / 今日收益 / 每日礼包领取日 / 状态修订号。
+    if (connected) {
+        try {
+            const routine = require('../services/ranch/daily').getRoutineChecks();
+            const row = (key: string) => ({
+                remainSec: Math.max(0, Math.ceil((Number(routine?.[key]?.nextAt) - nowMs) / 1000)),
+                enabled: routine?.[key]?.enabled !== false,
+            });
+            const farm = row('farm'); const help = row('help'); const steal = row('steal');
+            fullStats.ranchNextChecks = {
+                farmRemainSec: farm.remainSec, helpRemainSec: help.remainSec, stealRemainSec: steal.remainSec,
+                farmEnabled: farm.enabled, helpEnabled: help.enabled, stealEnabled: steal.enabled,
+            };
+            const ranchStats = require('../services/ranch/stats');
+            fullStats.ranchDailyEarnings = ranchStats.getDailyEarnings();
+            fullStats.ranchStateRevision = ranchStats.getRanchRevision();
+            fullStats.ranchClaimedGiftDay = require('../services/ranch/daily-benefit').getClaimedGiftDay();
+        }
+        catch {
+            // 牧场未解锁或尚未初始化时不下发这些字段，前端按「读取中」处理。
+        }
+    }
+
     fullStats.automation = getAutomation();
     fullStats.preferredSeed = getPreferredSeed();
     fullStats.levelProgress = expProgress;

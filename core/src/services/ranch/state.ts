@@ -108,6 +108,8 @@ function facilityDto(facility: any, level: number): any {
         } : null,
         ranch: facility.ranch ? {
             count: facility.ranch.animal_count, capacity: facility.ranch.capacity,
+            // evolution 版牧场操作台按「窝 / 棚」筛选可放养的栏舍。
+            husbandryType: facility.ranch.husbandry_type === 1 ? '窝' : '棚',
             shelves: facility.ranch.shelves.map((shelf: any) => ({ slot: shelf.slot_index, remaining: quantity(shelf.total_remain), canCollect: shelf.can_collect,
                 products: shelf.lots.map((lot: any) => ({ ...itemDto({ id: lot.item_id, count: lot.remain_num }), stolen: quantity(lot.stolen_num) })) })),
             hazards: facility.ranch.hazards.map((hazard: any) => ({ id: quantity(hazard.hazard_id), type: hazard.hazard_type })),
@@ -323,7 +325,7 @@ function analyticsPayload(): any {
 }
 
 async function getState(view = 'animals', shopId?: number, hostGid?: string): Promise<any> {
-    if (!['animals', 'facilities', 'bag', 'shop', 'market', 'tasks', 'friends', 'illustrated', 'activities', 'cans', 'analytics', 'overview', 'mall'].includes(view)) throw error('INVALID_ARGUMENT', '未知牧场页面');
+    if (!['animals', 'facilities', 'bag', 'shop', 'market', 'tasks', 'friends', 'illustrated', 'activities', 'cans', 'analytics', 'overview', 'mall', 'console'].includes(view)) throw error('INVALID_ARGUMENT', '未知牧场页面');
     if (view === 'analytics') return analyticsPayload();
     if (!isUnlocked()) return { unlocked: false, sceneId: 2, reason: '牧场尚未解锁，请先在游戏中完成开启条件' };
     return inScene(async (cells: any) => {
@@ -348,7 +350,22 @@ async function getState(view = 'animals', shopId?: number, hostGid?: string): Pr
         state.currencyStats = todayStats.currencies || {};
         state.currencyRun = stats.getRunCurrencies();
         state.nextChecks = require('./daily').getRoutineChecks();
-        if (view === 'overview') {
+        // evolution 版牧场页的今日收益（金券 / 松果 / 便便 / 经验，只记正向增加）。
+        if (view === 'overview' || view === 'console') state.dailyEarnings = stats.getDailyEarnings();
+        if (view === 'overview' || view === 'console' || view === 'tasks') {
+            try {
+                state.mallGift = await require('./daily-benefit').mallGiftView();
+            }
+            catch {
+                state.mallGift = { status: 'unconfirmed' };
+            }
+        }
+        // console：evolution 版「牧场操作台」一次进场读齐概览 + 背包 + 任务，省去三次切换场景。
+        if (view === 'console') {
+            state.bag = inventory(raw);
+            state.tasks = taskList(await rpc('tasks', { global_scene_id: 2 }));
+        }
+        if (view === 'overview' || view === 'console') {
             state.career = await ranchCareer(getUserState().gid);
             // 与农场首页同款升级预估：按当前动物生产/收获排期 + 本次运行历史均值推算。
             state.levelForecast = require('./level-forecast').getRanchLevelForecast(

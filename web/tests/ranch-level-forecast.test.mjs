@@ -15,7 +15,7 @@ const component = read('src/components/ranch/RanchLevelForecast.vue')
 
 test('牧场概览接入后端 levelForecast 并显示本次经验/时', () => {
   assert.match(overview, /import RanchLevelForecast from '@\/components\/ranch\/RanchLevelForecast\.vue'/, '必须引入牧场预估组件')
-  assert.match(overview, /<RanchLevelForecast v-if="isOnline"[\s\S]{0,120}:forecast="state\?\.levelForecast"/, '经验条下要渲染预估')
+  assert.match(overview, /<RanchLevelForecast v-if="isOnline"[^>]*:forecast="snapshot\.levelForecast"/, '统计卡下要渲染预估')
   assert.match(overview, /levelForecast\?\.historyRate/, '速率取自后端预估的历史均值')
   assert.match(overview, /本次经验\/时/, '与农场一样显示本次经验速率')
 })

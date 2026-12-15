@@ -73,7 +73,7 @@ const nextStealCheck = computed(() => countdown(
     </div>
     <dl>
       <div>
-        <dt><span class="i-carbon-sprout" />农场</dt>
+        <dt><span :class="ranch ? 'i-fas-horse' : 'i-carbon-sprout'" />{{ ranch ? '牧场' : '农场' }}</dt>
         <dd>{{ nextFarmCheck }}</dd>
       </div>
       <div>
@@ -81,12 +81,15 @@ const nextStealCheck = computed(() => countdown(
         <dd>{{ nextHelpCheck }}</dd>
       </div>
       <div>
-        <dt><span class="i-carbon-run" />偷菜</dt>
+        <dt><span class="i-carbon-run" />{{ ranch ? '偷产物' : '偷菜' }}</dt>
         <dd>{{ nextStealCheck }}</dd>
       </div>
     </dl>
-    <p v-if="checks?.stealRemainSec != null && connected" class="hint" title="偷菜按好友作物成熟时刻动态唤醒；未到成熟时间时显示下次探访倒计时">
+    <p v-if="!ranch && checks?.stealRemainSec != null && connected" class="hint" title="偷菜按好友作物成熟时刻动态唤醒；未到成熟时间时显示下次探访倒计时">
       <span class="i-carbon-information" />偷菜按好友成熟时刻动态唤醒
+    </p>
+    <p v-if="ranch && checks?.stealRemainSec != null && connected" class="hint" title="根据好友动物生产和货架的最近一次观察安排复查">
+      <span class="i-carbon-information" />偷产物按好友产物成熟时刻复查
     </p>
   </section>
 </template>

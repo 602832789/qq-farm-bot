@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 59,
+  "minor": 60,
   "patch": 0,
-  "build": 372,
-  "version": "3.59.0",
-  "updatedAt": "2026-12-15T23:00:33.926Z",
+  "build": 373,
+  "version": "3.60.0",
+  "updatedAt": "2026-12-15T23:55:50.806Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.60.0",
+      "build": 373,
+      "date": "2026-12-16",
+      "summary": "牧场概览页整体移植 evolution 版（前后端完整移植）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.59.0",
       "build": 372,

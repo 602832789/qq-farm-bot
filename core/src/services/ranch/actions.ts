@@ -22,6 +22,7 @@ const LABELS: Record<string, string> = {
     claimDailyShare: '领取每日首次分享礼包',
     buyCan: '购买牧场罐头', buyMall: '购买牧场商城商品', setItemLock: '设置物品锁定',
     release: '放生动物',
+    claimMallGift: '领取牧场每日礼包',
 };
 
 function selectedAnimals(raw: any, input: any, eligible: (animal: any) => boolean): any[] {
@@ -344,6 +345,20 @@ async function planAction(action: string, input: any, raw: any, produceTargets?:
 
 type GrassRecipient = { gid: string; name: string };
 
+/**
+ * 牧场每日礼包（evolution 版「每日礼包」页签）：读取与领取都走 daily-benefit，
+ * 报价签名 = 游戏日 + 商品 ID，确认时状态已变就拒绝。
+ */
+async function prepareMallGift(): Promise<any> {
+    const state = await require('./daily-benefit').read();
+    return { action: 'claimMallGift', label: '领取牧场每日礼包', costs: [], costItems: [], rewards: state.rewards || [], count: state.available ? 1 : 0,
+        expected: { signature: mallGiftSignature() }, skipped: !state.available, message: state.available ? '' : (state.reason || '今日暂无可领礼包') };
+}
+
+function mallGiftSignature(): string {
+    return require('./daily-benefit').giftSignature();
+}
+
 function inActionScene(action: string, input: any, run: (cells: any, recipient?: GrassRecipient) => Promise<any>): Promise<any> {
     if (action === 'addGrass' && input.hostGid !== undefined) {
         return require('./friends').withFriendVisit(input.hostGid, (entry: any, host: string) =>
@@ -354,6 +369,7 @@ function inActionScene(action: string, input: any, run: (cells: any, recipient?:
 
 async function prepareAction(action: string, input: any = {}, feedStage?: RanchFeedStage): Promise<any> {
     if (action === 'steal') return require('./friends').prepareSteal(input);
+    if (action === 'claimMallGift') return prepareMallGift();
     if (FRIEND_INTERACTIONS.has(action)) return require('./friends').prepareInteraction(action, input);
     return inActionScene(action, input, async (cells, recipient) => {
         const raw = action === 'claimIllustrated' ? null : { ...await loadRaw(cells), recipient };
@@ -393,6 +409,13 @@ async function operateCore(action: string, input: any = {}, feedStage?: RanchFee
         return { status: 'confirmed', refreshRequired: true, costs: [], rewards: [] };
     });
     if (action === 'steal') return require('./friends').steal(input);
+    if (action === 'claimMallGift') {
+        if (input.expected?.signature !== mallGiftSignature()) throw error('RANCH_OFFER_CHANGED', '每日礼包状态已变化，请重新确认');
+        const result = await require('./daily-benefit').claim();
+        if (result.skipped && !result.claimed) throw error('RANCH_RESULT_UNKNOWN', result.reason || '每日礼包领取结果未能确认，请刷新核对');
+        return { status: result.skipped ? 'skipped' : 'confirmed', snapshot: null, refreshRequired: true, costs: [], rewards: result.rewards || [],
+            completed: result.skipped ? 0 : 1, notice: result.skipped ? '今日礼包已领取' : undefined };
+    }
 
     async function run(action: string, input: any, before: any, produceTargets?: any[]): Promise<any> {
         const direct = input.direct === true && input.expected === undefined && DIRECT_ACTIONS.has(action);
@@ -634,6 +657,7 @@ async function operate(action: string, input: any = {}, feedStage?: RanchFeedSta
     if (result && result.status === 'confirmed' && action !== 'acknowledge') {
         try {
             require('./stats').recordAction(action);
+            require('./stats').bumpRanchRevision();
         }
         catch {
             // 统计失败不影响动作结果

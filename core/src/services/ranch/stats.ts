@@ -25,7 +25,25 @@ interface DailyStats {
     actions: Record<string, number>;
     /** 金券 1007 / 松果 1008 / 便便 7002 的当日基线与最新余额。 */
     currencies?: Record<string, CurrencyDay>;
+    /** 今日牧场收益（evolution 版口径）：只累加观测到的正向增加额。键：1007 金券 / 1008 松果 / 7002 便便 / 1102 牧场经验。 */
+    earnings?: Record<string, string>;
 }
+
+/** 参与今日收益累计的资源。 */
+const EARNING_KEYS = ['1007', '1008', '7002', '1102'] as const;
+/** 进程内的牧场状态修订号：每次成功执行牧场动作 +1，前端据此决定是否自动刷新面板。 */
+let ranchRevision = 0;
+
+/** 今日收益快照：{ day, amounts, revision, yesterday? }。 */
+interface DailyEarnings {
+    day: string;
+    amounts: Record<string, string>;
+    revision: number;
+    yesterday?: { day: string; amounts: Record<string, string>; revision: number } | null;
+}
+/** 跨天时保留上一份收益，供「昨日」展示。 */
+let yesterdayEarnings: { day: string; amounts: Record<string, string>; revision: number } | null = null;
+let earningsRevision = 0;
 
 function accountId(): string {
     const id = process.env.FARM_ACCOUNT_ID;
@@ -49,18 +67,68 @@ function read(id: string): DailyStats {
     if (!id) return empty;
     try {
         const data = JSON.parse(fs.readFileSync(fileFor(id), 'utf8'));
-        if (!data || typeof data !== 'object' || data.date !== dateKey() || typeof data.actions !== 'object')
+        if (!data || typeof data !== 'object' || typeof data.actions !== 'object')
             return empty;
+        if (data.date !== dateKey()) {
+            // 跨天：把上一天的收益留作「昨日」展示，其余按新的一天归零。
+            if (data.date === dateKey(Date.now() - 86400000) && data.earnings && typeof data.earnings === 'object')
+                yesterdayEarnings = { day: data.date, amounts: { ...data.earnings }, revision: earningsRevision };
+            return empty;
+        }
         return {
             date: data.date,
             actions: { ...data.actions },
             currencies: data.currencies && typeof data.currencies === 'object' ? { ...data.currencies } : {},
+            earnings: data.earnings && typeof data.earnings === 'object' ? { ...data.earnings } : {},
         };
     }
     catch {
         return empty;
     }
 }
+
+/** 牧场状态修订号：成功执行一次牧场动作 +1（手动与自动化都算）。 */
+function bumpRanchRevision(): void {
+    ranchRevision++;
+}
+
+function getRanchRevision(): number {
+    return ranchRevision;
+}
+
+/**
+ * 把一次观测到的正向增加额记入今日收益。
+ * 与 evolution 版一致：只累加观测到的增加，不记减少；基线由调用方维护。
+ */
+function addEarning(data: DailyStats, key: string, gain: number): void {
+    if (!(EARNING_KEYS as readonly string[]).includes(key) || !Number.isFinite(gain) || gain <= 0) return;
+    data.earnings = data.earnings || {};
+    data.earnings[key] = (BigInt(data.earnings[key] || '0') + BigInt(Math.floor(gain))).toString();
+    earningsRevision++;
+}
+
+function creditEarning(key: string, gain: number): void {
+    const id = accountId();
+    if (!id || !(EARNING_KEYS as readonly string[]).includes(key) || !Number.isFinite(gain) || gain <= 0) return;
+    const data = read(id);
+    addEarning(data, key, gain);
+    try {
+        writeJsonFileAtomic(fileFor(id), data);
+    }
+    catch {
+        // 统计失败不影响主流程
+    }
+}
+
+function getDailyEarnings(): DailyEarnings {
+    const id = accountId();
+    const data = id ? read(id) : null;
+    const amounts = Object.fromEntries(EARNING_KEYS.map(key => [key, String(data?.earnings?.[key] ?? '0')]));
+    const previous = dateKey(Date.now() - 86400000);
+    const yesterday = yesterdayEarnings?.day === previous ? yesterdayEarnings : null;
+    return { day: data?.date || dateKey(), amounts, revision: earningsRevision, yesterday };
+}
+
 
 /** 记录一次成功执行的牧场动作。 */
 function recordAction(action: string): void {
@@ -112,6 +180,8 @@ function recordCurrencies(balances: Record<string, number>): void {
     data.currencies = data.currencies || {};
     for (const [key, value] of entries) {
         const day = data.currencies[key] || { baseline: value, current: value };
+        // 今日收益只记正向增加（evolution 版口径），减少不计。
+        addEarning(data, key, value - day.current);
         day.current = value;
         data.currencies[key] = day;
     }
@@ -157,6 +227,8 @@ function recordExp(exp: number): void {
         expRun = { id, baseline: value, current: value, startedAt: now };
         return;
     }
+    if (value > expRun.current)
+        creditEarning('1102', value - expRun.current);
     expRun.current = Math.max(expRun.current, value);
 }
 
@@ -166,4 +238,4 @@ function getExpRun(): { baseline: number; current: number; delta: number; elapse
     return { baseline: expRun.baseline, current: expRun.current, delta: expRun.current - expRun.baseline, elapsedSec };
 }
 
-module.exports = { recordAction, recordCurrencies, getRunCurrencies, getToday, recordExp, getExpRun };
+module.exports = { recordAction, recordCurrencies, getRunCurrencies, getToday, recordExp, getExpRun, getDailyEarnings, creditEarning, bumpRanchRevision, getRanchRevision };
