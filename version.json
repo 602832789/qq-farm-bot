@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 56,
+  "minor": 57,
   "patch": 0,
-  "build": 369,
-  "version": "3.56.0",
-  "updatedAt": "2026-12-15T16:03:52.842Z",
+  "build": 370,
+  "version": "3.57.0",
+  "updatedAt": "2026-12-15T16:30:24.594Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.57.0",
+      "build": 370,
+      "date": "2026-12-16",
+      "summary": "接入上游 li：旅行图鉴进度奖励与自动化开关、文创藏品激活，扫码 403/-107 改为本机导入设备身份",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.56.0",
       "build": 369,

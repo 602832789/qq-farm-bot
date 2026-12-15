@@ -223,6 +223,8 @@ const INPUT_SURFACE = [
     ['activity-center/travel-routes.ts', 'dogId', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', 'dogById.has(dogId)']],
     ['activity-center/travel-routes.ts', 'foodCount', 'body', 'int', 'service', ['src/services/activity-center/travel.ts', 'num(input?.foodCount)']],
     ['activity-center/travel-routes.ts', 'toyCount', 'body', 'int', 'service', ['src/services/activity-center/travel.ts', 'num(input?.toyCount)']],
+    // 图鉴进度档位：服务层按 catalog.collection_rewards 的 target 白名单校验
+    ['activity-center/travel-routes.ts', 'target', 'body', 'int', 'service', ['src/services/activity-center/travel.ts', 'validTargets.has(target)']],
     ['activity-center/travel-routes.ts', 'companionUid', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '同游好友 uid 无效']],
     ['activity-center/travel-routes.ts', 'inviteCode', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '同游出发缺少邀请码']],
     ['activity-center/travel-routes.ts', 'uid', 'body', 'text', 'service', ['src/services/activity-center/travel.ts', '好友 uid 无效']],

@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.57.0 | #370 | 2026-12-16 | 接入上游 li：旅行图鉴进度奖励与自动化开关、文创藏品激活，扫码 403/-107 改为本机导入设备身份 | — |
 | v3.56.0 | #369 | 2026-12-16 | 完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面 | — |
 | v3.55.7 | #368 | 2026-12-15 | 好友互动自动化的好友列表按 404 版式整齐统一显示 | — |
 | v3.55.6 | #367 | 2026-12-15 | 修复宠物装扮页在桌面端无法下滑，并全量排查同类裁剪页面 | — |
@@ -338,6 +339,16 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-16 · v3.57.0（#370） · 接入上游 li：旅行图鉴进度奖励与自动化开关、文创藏品激活，扫码 403/-107 改为本机导入设备身份
+
+- 同步范围：上游 `muyuewang/qq-farm-bot-li` 自同步点（`3d1463b1`，本地对应 `524e46f3`）以来的 5 个提交：`518ffaff` 图鉴进度领取 + 文创藏品激活与自动化开关、`fbbf74c6` 四川图鉴进度奖励按解密抓包发档位序号、`264761db` 扫码回调 403/-107 设备身份改为本机导入；`67659905` / `1d313922` 是「构建产物迁出源码分支、改用独立 dist 分支分发」的基础设施，与本地「产物入库免构建」方式不同，未采纳（`system-update.ts` 的 `QQ_FARM_PREBUILT` / `launchDetachedControlJob`、`tools/dist-sync.cjs` / `publish-dist.cjs` / `pull-dist.cjs` / `service-control.mjs` 保持本地实现）。
+- 旅行：`CardBookService.ClaimBookProgressReward`（新增 proto `ClaimBookProgressRewardRequest/Reply`、`CardBookAlbum`，`GetCardBookReply.albums = 2`），请求按字节拼（`field_1` 显式发 0），`reward` 发档位序号 1..5；新路由 `POST /api/activity-center/travel/card/progress/claim`（`target` 走服务层 `catalog.collection_rewards` 白名单）；图鉴进度领取与文创藏品激活纳入旅行自动化并新增开关（`AutomationSettingsForm`）；宠物旅行面板显示图鉴进度、川蜀记忆页签同步更新。
+- 微信扫码：新增 `channels/device-identity.ts`（本机抓包设备身份导入与缓存）、`channels/callback-probe.ts`，`appstore` / `gameassist` 渠道带设备身份，`-107` 时提示先运行 `tools/wx-import-identity.cjs`；同时带入 `tools/wx-scan-diag.cjs`、`tools/wx-login-livecheck.cjs`、`tools/wx-scan-selfcheck.js` 诊断脚本。
+- 合并方式：以 `524e46f3` 为 base 逐文件 `git merge-file`，19 个本地有改动的文件中 18 个自动合并无冲突，仅 `system-update.ts` 冲突（保留本地）；新路由字段登记 `INPUT_SURFACE`。
+- 验证：core `tsc` 通过，1510 项测试全部通过，新引入的 lint 问题已修复（剩余 3 条为同步前既有）；web `vue-tsc -b` 通过，504 项测试全部通过，改动文件 eslint 0 错误。
+
+---
 
 ### 2026-12-16 · v3.56.0（#369） · 完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面
 

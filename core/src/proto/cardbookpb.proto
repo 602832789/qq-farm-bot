@@ -30,6 +30,14 @@ message GetCardBookRequest {
 message GetCardBookReply {
     // 只下发已拥有的卡；卡册 0 张时回包就是 0 字节（早前的抓包实测）。
     repeated CardBookCard cards = 1;
+    // 图册进度状态：albums[].claimed 是已领取的进度档位门槛（5/10/20/30/40）。
+    // 2026-12-15 抓包与同源客户端 AlbumSnapshot 对齐：field 2 = albums。
+    repeated CardBookAlbum albums = 2;
+}
+
+message CardBookAlbum {
+    int32 book = 1;
+    repeated uint32 claimed = 2;
 }
 
 message CardBookCard {
@@ -153,4 +161,26 @@ message ClearNewCardsRequest {
 
 message ClearNewCardsReply {
     repeated int64 card_ids = 1;
+}
+
+// ——— 图鉴进度奖励（CardBookService.ClaimBookProgressReward）———
+// 2026-12-15 抓包（gate-obt 15:06/15:08）：点「四川图鉴进度」的 5 种档（点券 200）后发出。
+// 请求体 4B 是 TSDK 加密（两次连接密文都是 e9f85060），用 cryptoWasm.decryptBuffer 还原为：
+//   08 00 10 01  → field_1 = 0，reward = 1（档位序号，1 = 门槛 5 种档）
+// 回包是明文 26B：{items:[{id:1002, count:200, ...}], album:{book:1, claimed:[1]}}
+// claimed 存的是**档位序号**，不是门槛 5。field_1 与回包 album.book 不是同一路语义，按客户端原样发 0。
+// 注意 field_1 显式发 0：proto3 编码会省略默认值，所以请求体在 travel.ts 里按字节拼。
+message ClaimBookProgressRewardRequest {
+    int32 field_1 = 1;  // 抓包解密固定 0
+    int64 reward = 2;   // 档位序号 1..5（对应门槛 5/10/20/30/40）
+}
+
+message ClaimBookProgressRewardReply {
+    repeated corepb.Item items = 1;
+    ClaimBookProgressAlbum album = 2;
+}
+
+message ClaimBookProgressAlbum {
+    int32 book = 1;
+    repeated uint32 claimed = 2;
 }
