@@ -534,7 +534,7 @@ onMounted(load)
     <!-- 资本模式：按作物成熟时间自动派出守护宠物，收获完成后自动召回。 -->
     <section v-else class="flex flex-col farm-card rounded-lg lg:min-h-0 lg:flex-1 lg:overflow-hidden">
       <div class="grid lg:grid-cols-[minmax(260px,0.75fr)_minmax(0,1.25fr)] lg:min-h-0 lg:flex-1">
-        <div class="flex flex-col justify-between border-b border-gray-200 p-5 lg:border-b-0 lg:border-r dark:border-gray-700 sm:p-6">
+        <div class="flex flex-col justify-between border-b border-gray-200 p-5 lg:overflow-y-auto lg:border-b-0 lg:border-r dark:border-gray-700 sm:p-6">
           <div>
             <div class="grid h-12 w-12 place-items-center rounded-lg bg-[color-mix(in_srgb,var(--theme-primary)_12%,transparent)] text-[var(--theme-primary)]">
               <span class="i-carbon-time text-2xl" />

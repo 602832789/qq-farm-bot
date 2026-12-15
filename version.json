@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 55,
-  "patch": 5,
-  "build": 366,
-  "version": "3.55.5",
-  "updatedAt": "2026-12-15T09:46:43.781Z",
+  "patch": 6,
+  "build": 367,
+  "version": "3.55.6",
+  "updatedAt": "2026-12-15T13:12:16.109Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.55.6",
+      "build": 367,
+      "date": "2026-12-15",
+      "summary": "修复宠物装扮页在桌面端无法下滑，并全量排查同类裁剪页面",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.55.5",
       "build": 366,

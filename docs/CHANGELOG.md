@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.55.6 | #367 | 2026-12-15 | 修复宠物装扮页在桌面端无法下滑，并全量排查同类裁剪页面 | — |
 | v3.55.5 | #366 | 2026-12-15 | 修复好友名单保存与选择体验，恢复川蜀纪行战令独立自动领取 | — |
 | v3.55.3 | #365 | 2026-12-15 | 补记：修复宠物旅行页在桌面端无法下滑（代码见 #363） | — |
 | v3.55.2 | #363 | 2026-12-15 | 常规更新 | — |
@@ -335,6 +336,17 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-15 · v3.55.6（#367） · 修复宠物装扮页在桌面端无法下滑，并全量排查同类裁剪页面
+
+- 现象：桌面端打开「宠物小屋 → 宠物装扮」，内容超过一屏后滚不动，下面的卡片被裁掉。
+- 原因：与 #363 的宠物旅行页相同。`components/commerce/PetShopPanel.vue` 来自上游 li，根容器 `.petshop-panel` 不自带纵向滚动（上游的父级布局自己会滚）；本地 `views/Pet.vue` 在桌面端是 `lg:overflow-hidden` 的裁剪布局，滚动必须由页内面板自己承担。
+- 修复：`.petshop-panel` 补 `min-width: 0` / `min-height: 0` / `flex: 1 1 auto` / `overflow-y: auto` / `overscroll-behavior: contain`；`Pet.vue` 资本模式页签的左栏（裁剪区内原本不可滚）加 `lg:overflow-y-auto`，矮窗口下说明与状态不被截断。
+- 全量排查：扫描 `web/src` 下所有根容器自带 `overflow-hidden` 的页面及其直接挂载的子面板。只有 `views/Pet.vue` 属于裁剪型页面，其下 `PetTravelPanel`（#363 已修）、`PetShopPanel`（本次修复）需要自带滚动，其余子项是固定高度的页头与弹层。活动中心各活动页外层 `ActivityShell` 虽然裁剪，但页面都走全局可滚动的 `.activity-content` 或自带 `overflow-y: auto`，未发现其他无法下滑的页面；`DecorPanel`（农场商城 → 场景装扮）挂在可滚动的 `.mall-page` 下，不受影响。
+- 回归锁：新增 `web/tests/clipped-page-scroll.test.mjs`，把「裁剪型页面根 → 直接子面板必须自带纵向滚动」做成全量扫描断言（修复前该测试能准确报出 `views/Pet.vue → <PetShopPanel>`），并单独锁定宠物装扮面板的滚动属性。以后再整份替换上游面板时会直接测试失败。
+- 验证：web `node --test` 497 pass / 0 fail；`npm run typecheck` 通过；改动文件 eslint 通过；`vite build` 1m17s，`web/dist` 已同步（含 1744 张作物贴图），3007 已直接下发新产物。
+
+---
 
 ### 2026-12-15 · v3.55.5（#366） · 修复好友名单保存与选择体验，恢复川蜀纪行战令独立自动领取
 

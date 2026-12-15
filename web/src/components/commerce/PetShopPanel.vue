@@ -170,6 +170,15 @@ onMounted(load)
 </template>
 
 <style scoped>
+.petshop-panel {
+  min-width: 0;
+  /* 本地布局：Pet.vue 在桌面端把整页设为 lg:overflow-hidden（上游父级自己滚动），
+     所以滚动必须由面板根容器承担，否则内容被裁掉无法下滑。 */
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .petshop-head {
   margin-bottom: 12px;
 }
