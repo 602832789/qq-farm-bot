@@ -47,7 +47,7 @@ interface WxScanChannel {
 
 // 渠道列表与顺序全部由后端注册表下发；这里只保留一份兜底，避免旧服务端接口缺失时无法扫码。
 const wxChannels = ref<WxScanChannel[]>([])
-const wxChannel = ref('gameassist')
+const wxChannel = ref('appstore')
 const wxActiveChannelCanRefresh = ref(true)
 const wxChannelOptions = computed(() => wxChannels.value.map(item => ({
   label: item.available ? item.label : `${item.label}(已失效)`,
@@ -78,10 +78,9 @@ async function loadWxChannels() {
   }
   catch {
     if (!wxChannels.value.length) {
+      // 登录方案已整体切换为 evolution 版：只剩应用宝一个渠道，手游助手 / 雷电已移除。
       wxChannels.value = [
         { id: 'appstore', label: '应用宝', description: '微信扫码 · 需小游戏权限', can_refresh: true, available: true },
-        { id: 'gameassist', label: '腾讯手游助手', description: '微信扫码 · 支持自动连回', can_refresh: true, available: true },
-        { id: 'ldplayer', label: '雷电模拟器', description: '微信扫码 · 一次性票据，掉线需重扫', can_refresh: false, available: true },
       ]
     }
   }

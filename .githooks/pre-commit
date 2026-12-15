@@ -23,9 +23,23 @@ esac
 [ -d "$(git rev-parse --git-path rebase-merge)" ] && exit 0
 [ -d "$(git rev-parse --git-path rebase-apply)" ] && exit 0
 
-# 版本文件已在暂存区（提交前手动跑过 version:bump）时不重复递增
+# 版本文件已在暂存区（提交前手动跑过 version:bump）时不重复递增，
+# 但仍要打标记：否则 commit-msg 不会改写标题，提交说明就丢了「vX.Y.Z · 第 N 次更新」前缀
+# （2026-12-15 ~ 12-16 的 #366 ~ #370 五次提交就是这样丢的）。
+# 只有 version / build 与 HEAD 不同才算「已手动递增」；仅回填 commit 等元数据时照常自动递增。
 if git diff --cached --name-only | grep -qx 'version.json'; then
-  exit 0
+  if [ -f scripts/version.mjs ] && git rev-parse --verify -q HEAD >/dev/null 2>&1 \
+     && ! node -e '
+       const { execSync } = require("node:child_process");
+       const staged = JSON.parse(execSync("git show :version.json", { encoding: "utf8" }));
+       let head = {};
+       try { head = JSON.parse(execSync("git show HEAD:version.json", { encoding: "utf8" })); } catch {}
+       process.exit(staged.version === head.version && Number(staged.build) === Number(head.build) ? 1 : 0);
+     '; then
+    touch "$(git rev-parse --git-path FARM_VERSION_PENDING)"
+    exit 0
+  fi
+  # 版本号没变：按正常流程继续自动递增
 fi
 
 # 空提交不递增

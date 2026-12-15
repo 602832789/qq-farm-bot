@@ -5,14 +5,14 @@
   "build": 370,
   "version": "3.57.0",
   "updatedAt": "2026-12-15T16:30:24.594Z",
-  "lastCommit": "—",
+  "lastCommit": "77d1814b",
   "history": [
     {
       "version": "3.57.0",
       "build": 370,
       "date": "2026-12-16",
       "summary": "接入上游 li：旅行图鉴进度奖励与自动化开关、文创藏品激活，扫码 403/-107 改为本机导入设备身份",
-      "commit": "—",
+      "commit": "77d1814b",
       "type": "minor"
     },
     {
@@ -20,7 +20,7 @@
       "build": 369,
       "date": "2026-12-16",
       "summary": "完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面",
-      "commit": "—",
+      "commit": "39033e68",
       "type": "minor"
     },
     {
@@ -28,7 +28,7 @@
       "build": 368,
       "date": "2026-12-15",
       "summary": "好友互动自动化的好友列表按 404 版式整齐统一显示",
-      "commit": "—",
+      "commit": "26a76119",
       "type": "patch"
     },
     {
@@ -36,7 +36,7 @@
       "build": 367,
       "date": "2026-12-15",
       "summary": "修复宠物装扮页在桌面端无法下滑，并全量排查同类裁剪页面",
-      "commit": "—",
+      "commit": "074d4f5b",
       "type": "patch"
     },
     {
@@ -44,7 +44,7 @@
       "build": 366,
       "date": "2026-12-15",
       "summary": "修复好友名单保存与选择体验，恢复川蜀纪行战令独立自动领取",
-      "commit": "—",
+      "commit": "af1a13ef",
       "type": "patch"
     },
     {
@@ -52,7 +52,7 @@
       "build": 365,
       "date": "2026-12-15",
       "summary": "补记：修复宠物旅行页在桌面端无法下滑（代码见 #363）",
-      "commit": "—",
+      "commit": "da0e6aa2",
       "type": "patch"
     },
     {
@@ -60,7 +60,7 @@
       "build": 363,
       "date": "2026-12-15",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "26841f64",
       "type": "patch"
     },
     {
@@ -68,7 +68,7 @@
       "build": 362,
       "date": "2026-12-15",
       "summary": "宠物旅行前端、后端、自动化与开关整体对齐上游 li 方案",
-      "commit": "—",
+      "commit": "bd4bf1c7",
       "type": "patch"
     },
     {
@@ -76,7 +76,7 @@
       "build": 361,
       "date": "2026-12-15",
       "summary": "同步上游 li/main：新增场景装扮与宠物装扮商店，旅行自动化降噪与川蜀地图详情修正",
-      "commit": "—",
+      "commit": "ddf31416",
       "type": "minor"
     },
     {
@@ -84,7 +84,7 @@
       "build": 360,
       "date": "2026-12-14",
       "summary": "恢复旧版设置页九页签结构，补回上游同步丢失的川蜀战令接线",
-      "commit": "—",
+      "commit": "8c9903f0",
       "type": "patch"
     },
     {
@@ -92,7 +92,7 @@
       "build": 359,
       "date": "2026-12-14",
       "summary": "同步上游 li/main：设置页重写吸收，新增 QQ 推送面板与版本监控全链路",
-      "commit": "—",
+      "commit": "1186ee25",
       "type": "minor"
     },
     {
@@ -100,7 +100,7 @@
       "build": 358,
       "date": "2026-12-12",
       "summary": "修复首屏日志被实时订阅清空与账号未就绪时数据不加载",
-      "commit": "—",
+      "commit": "68b0f09f",
       "type": "patch"
     },
     {
@@ -108,7 +108,7 @@
       "build": 357,
       "date": "2026-12-12",
       "summary": "川蜀纪行页切账号沿用旧季情数据修正并补回 v3.52.1 记录",
-      "commit": "—",
+      "commit": "3fef04db",
       "type": "patch"
     },
     {
@@ -116,7 +116,7 @@
       "build": 356,
       "date": "2026-12-12",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "c1ef3b36",
       "type": "patch"
     },
     {
@@ -124,7 +124,7 @@
       "build": 355,
       "date": "2026-12-12",
       "summary": "重新设计川蜀纪行活动页：战令改单轨奖励、奖励图标接素材、新增季情概览与筛选",
-      "commit": "—",
+      "commit": "fd751e52",
       "type": "minor"
     },
     {
@@ -132,7 +132,7 @@
       "build": 353,
       "date": "2026-12-12",
       "summary": "同步上游 li/main：宠物旅行选狗与结算重做、扫码 guid 激活链路、面板只读接口免排队",
-      "commit": "—",
+      "commit": "97fd08fb",
       "type": "patch"
     },
     {
@@ -140,7 +140,7 @@
       "build": 352,
       "date": "2026-12-12",
       "summary": "宠物旅行设置迁移与页面修复并新增川蜀纪行战令自动化",
-      "commit": "—",
+      "commit": "95e29ead",
       "type": "minor"
     },
     {
@@ -148,7 +148,7 @@
       "build": 351,
       "date": "2026-12-12",
       "summary": "活动开关严格跟随目录往期状态并补齐牧歌以薯换福匹配",
-      "commit": "—",
+      "commit": "4c8f5aaf",
       "type": "patch"
     },
     {
@@ -156,7 +156,7 @@
       "build": 350,
       "date": "2026-12-12",
       "summary": "活动开关过期判定改为读活动目录，不再逐个硬编码时间窗",
-      "commit": "—",
+      "commit": "78d8c42d",
       "type": "patch"
     },
     {
@@ -164,7 +164,7 @@
       "build": 339,
       "date": "2026-12-12",
       "summary": "一键开关不再写入过期活动配置键，修正死代码测试断言",
-      "commit": "—",
+      "commit": "3db54d33",
       "type": "patch"
     },
     {
@@ -172,7 +172,7 @@
       "build": 338,
       "date": "2026-12-12",
       "summary": "宠物旅行入口收进宠物页、旅行页补自动化总开关、清理过期活动残留",
-      "commit": "—",
+      "commit": "3d242009",
       "type": "patch"
     },
     {
@@ -180,7 +180,7 @@
       "build": 337,
       "date": "2026-12-12",
       "summary": "同步上游 li/main：微信扫码渠道抽象层（手游助手 / 雷电 / 应用宝停用）",
-      "commit": "—",
+      "commit": "750a2114",
       "type": "patch"
     },
     {
@@ -188,7 +188,7 @@
       "build": 336,
       "date": "2026-12-11",
       "summary": "推翻 v3.50.19 结论：pcyyb_oauth 回退 GET + query，guid 激活机制落地",
-      "commit": "—",
+      "commit": "c66b40f5",
       "type": "patch"
     },
     {
@@ -196,7 +196,7 @@
       "build": 335,
       "date": "2026-12-11",
       "summary": "修复微信扫码登录 403：OAuth 回调必须走 POST，凭据改从响应体读",
-      "commit": "—",
+      "commit": "d26c9ee9",
       "type": "patch"
     },
     {
@@ -204,7 +204,7 @@
       "build": 333,
       "date": "2026-12-11",
       "summary": "同步上游 li/main：宠物旅行自动化、明信片卡册、旅行看板独立成页",
-      "commit": "—",
+      "commit": "f3e5bae3",
       "type": "patch"
     },
     {
@@ -212,7 +212,7 @@
       "build": 332,
       "date": "2026-12-11",
       "summary": "同步上游 li/main：川蜀纪行（宠物旅行）、日志降噪与批处理、密友领奖等级修复、客户端 1.18.1.14",
-      "commit": "—",
+      "commit": "882e5f6f",
       "type": "patch"
     },
     {
@@ -220,7 +220,7 @@
       "build": 331,
       "date": "2026-12-09",
       "summary": "前后端功能对齐整体审计：密友申请已读从未调用、天气页道具跳转丢失预选",
-      "commit": "—",
+      "commit": "a90fa6f3",
       "type": "patch"
     },
     {
@@ -228,7 +228,7 @@
       "build": 330,
       "date": "2026-12-09",
       "summary": "全代码库 bug 审计（第二轮）：varint 溢出、空数组崩溃、热同步半更新、锁定状态可被截断",
-      "commit": "—",
+      "commit": "b9fb9e15",
       "type": "patch"
     },
     {
@@ -236,7 +236,7 @@
       "build": 329,
       "date": "2026-12-09",
       "summary": "修复土地详情页场景视图不显示蓝晶土地",
-      "commit": "—",
+      "commit": "43279f22",
       "type": "patch"
     },
     {
@@ -244,7 +244,7 @@
       "build": 328,
       "date": "2026-12-09",
       "summary": "全代码库 bug 审计：修复切账号后「禁止种植」黑名单串号",
-      "commit": "—",
+      "commit": "71419289",
       "type": "patch"
     },
     {
@@ -252,7 +252,7 @@
       "build": 327,
       "date": "2026-12-09",
       "summary": "清掉 web 侧 142 个历史 lint 错误",
-      "commit": "—",
+      "commit": "d0402a9e",
       "type": "patch"
     },
     {
@@ -260,7 +260,7 @@
       "build": 326,
       "date": "2026-12-09",
       "summary": "前后端对齐审计：设置页断链开关全部接回",
-      "commit": "—",
+      "commit": "6aee1f21",
       "type": "patch"
     },
     {
@@ -268,7 +268,7 @@
       "build": 325,
       "date": "2026-12-08",
       "summary": "以薯换福对齐上游开关 + 修复官方资源热同步的「降级覆盖」与测试隔离失效",
-      "commit": "—",
+      "commit": "0911330f",
       "type": "patch"
     },
     {
@@ -276,7 +276,7 @@
       "build": 323,
       "date": "2026-12-08",
       "summary": "提交后自动推送到 GitHub（钩子层机制，不靠人记）",
-      "commit": "—",
+      "commit": "befb1b58",
       "type": "patch"
     },
     {
@@ -284,7 +284,7 @@
       "build": 322,
       "date": "2026-12-08",
       "summary": "修复好友互动自动化与稀有商店在设置页没有入口（同步时误加进已不再挂载的组件）",
-      "commit": "—",
+      "commit": "0c88fb6d",
       "type": "patch"
     },
     {
@@ -292,7 +292,7 @@
       "build": 321,
       "date": "2026-12-08",
       "summary": "同步上游 li/main：补全冬至 / 小寒 / 腊八 / 大寒四个节令题库",
-      "commit": "—",
+      "commit": "cea8fe2b",
       "type": "patch"
     },
     {
@@ -300,7 +300,7 @@
       "build": 320,
       "date": "2026-12-08",
       "summary": "同步上游 li/main：好友互动自动化、稀有商店看广告改友好提示、运行中掉线误判修复",
-      "commit": "—",
+      "commit": "bc6e4f29",
       "type": "patch"
     },
     {
@@ -308,7 +308,7 @@
       "build": 319,
       "date": "2026-12-06",
       "summary": "同步上游 li/main：密友面板与协议、农场互动道具放置/清理、作物阶段贴图入库与分发、客户端 1.18.0.6",
-      "commit": "—",
+      "commit": "94af7f1b",
       "type": "patch"
     },
     {
@@ -316,7 +316,7 @@
       "build": 318,
       "date": "2026-12-05",
       "summary": "同步上游 li/main：稀有商店（协议/服务/自动购买/面板）、客户端 1.18.0.4 与双端 TSDK",
-      "commit": "—",
+      "commit": "06a62c9a",
       "type": "patch"
     },
     {
@@ -324,7 +324,7 @@
       "build": 317,
       "date": "2026-12-03",
       "summary": "同步上游 li/main：不跟进 dist 入库，改为修复 SPA fallback 的 MIME 白屏",
-      "commit": "—",
+      "commit": "030fa4c6",
       "type": "patch"
     },
     {
@@ -332,7 +332,7 @@
       "build": 316,
       "date": "2026-12-02",
       "summary": "同步上游 li/main：移植官方资源热同步（CDN 拉配置/图标写覆盖层并热重载）",
-      "commit": "—",
+      "commit": "9370d3da",
       "type": "minor"
     },
     {
@@ -340,7 +340,7 @@
       "build": 315,
       "date": "2026-12-02",
       "summary": "同步上游 li/main：偷好友只取列出地块（is_all=false）、停止中账号「重新登录」直接拉起",
-      "commit": "—",
+      "commit": "a6e378bb",
       "type": "patch"
     },
     {
@@ -348,7 +348,7 @@
       "build": 313,
       "date": "2026-12-01",
       "summary": "同步上游 li/main：口令码兑换、设置页重排、TSDK 与 1.17.1.14 客户端",
-      "commit": "—",
+      "commit": "1cc4fd1e",
       "type": "patch"
     },
     {
@@ -356,7 +356,7 @@
       "build": 312,
       "date": "2026-12-01",
       "summary": "文档：TSDK 版本基线更新到 v3.9.0.1796041765（QQ / 微信同源）",
-      "commit": "—",
+      "commit": "2598fb42",
       "type": "patch"
     },
     {
@@ -364,7 +364,7 @@
       "build": 311,
       "date": "2026-12-01",
       "summary": "同步上游 li/main：客户端 89 版静态配置（金魔方）、TSDK v3.9.0.1796041765、解包与配置对比工具",
-      "commit": "—",
+      "commit": "4ab689c1",
       "type": "patch"
     },
     {
@@ -372,7 +372,7 @@
       "build": 310,
       "date": "2026-12-01",
       "summary": "牧场首页今日统计图标按动作上色，与农场首页配色统一",
-      "commit": "—",
+      "commit": "553d0696",
       "type": "patch"
     },
     {
@@ -380,7 +380,7 @@
       "build": 309,
       "date": "2026-12-01",
       "summary": "同步上游 li/main：1034184 改为按本账号风控处理、图鉴自动领奖、邮箱推送渠道",
-      "commit": "—",
+      "commit": "e237c4c3",
       "type": "patch"
     },
     {
@@ -388,7 +388,7 @@
       "build": 308,
       "date": "2026-12-01",
       "summary": "按根因重做抢收链路：收获先发、长任务途中让位、到点秒级重试",
-      "commit": "—",
+      "commit": "1f56726d",
       "type": "patch"
     },
     {
@@ -396,7 +396,7 @@
       "build": 307,
       "date": "2026-11-30",
       "summary": "同步上游 muyuewang/qq-farm-bot-li：以薯换福分享标识机制（修复好友铺子 1034184）",
-      "commit": "—",
+      "commit": "24637c22",
       "type": "patch"
     },
     {
@@ -404,7 +404,7 @@
       "build": 306,
       "date": "2026-11-28",
       "summary": "活动调度盘查补强：断线时沿用最后一次窗口数据，避免销毁/重建抖动",
-      "commit": "—",
+      "commit": "38365b7b",
       "type": "patch"
     },
     {
@@ -412,7 +412,7 @@
       "build": 305,
       "date": "2026-11-28",
       "summary": "活动调度按活动拆分，活动结束/下架自动销毁调度器、恢复/换期自动重建",
-      "commit": "—",
+      "commit": "b491ec55",
       "type": "patch"
     },
     {
@@ -420,7 +420,7 @@
       "build": 303,
       "date": "2026-11-28",
       "summary": "修复首页日志首屏不显示、移动端日志不贴底、设置计数标签、推送弹窗与牧场活动页滚动",
-      "commit": "—",
+      "commit": "a7bbd1d5",
       "type": "patch"
     },
     {
@@ -428,7 +428,7 @@
       "build": 302,
       "date": "2026-11-28",
       "summary": "微信端客户端版本对齐 1.17.1.13_20261117（与 QQ 端统一）",
-      "commit": "—",
+      "commit": "acfc5b70",
       "type": "patch"
     },
     {
@@ -436,7 +436,7 @@
       "build": 301,
       "date": "2026-11-28",
       "summary": "跟进官方 1.17.1.13 客户端与 TSDK v3.9.0.1795769483",
-      "commit": "—",
+      "commit": "8eb4da08",
       "type": "patch"
     },
     {
@@ -444,7 +444,7 @@
       "build": 300,
       "date": "2026-11-28",
       "summary": "对照上游修复以薯换福好友报价扫描失败（「已扫描 1 个铺子，20 个查询失败」）",
-      "commit": "—",
+      "commit": "9f009028",
       "type": "patch"
     },
     {
@@ -452,7 +452,7 @@
       "build": 299,
       "date": "2026-11-27",
       "summary": "同步上游 `08e33107`（新活动自研手册 + 以薯换福文档更新）",
-      "commit": "—",
+      "commit": "f3c21150",
       "type": "patch"
     },
     {
@@ -460,7 +460,7 @@
       "build": 298,
       "date": "2026-11-27",
       "summary": "好友比价默认改成「2 小时 / 每轮 60 家」",
-      "commit": "—",
+      "commit": "564075ae",
       "type": "patch"
     },
     {
@@ -468,7 +468,7 @@
       "build": 297,
       "date": "2026-11-27",
       "summary": "修复牧场侧栏活动页无法下滑；好友比价改窗口轮换 + 限速",
-      "commit": "—",
+      "commit": "1e6a0dd1",
       "type": "patch"
     },
     {
@@ -476,7 +476,7 @@
       "build": 296,
       "date": "2026-11-27",
       "summary": "同步上游 `b391a153`（作物阶段贴图 / 变异效果 / 牧场成长节奏）",
-      "commit": "—",
+      "commit": "1863896b",
       "type": "patch"
     },
     {
@@ -484,7 +484,7 @@
       "build": 295,
       "date": "2026-11-27",
       "summary": "更新助手拉取改 HTTP/1.1 + 重试，失败原因按日志点名",
-      "commit": "—",
+      "commit": "450f064d",
       "type": "patch"
     },
     {
@@ -492,7 +492,7 @@
       "build": 293,
       "date": "2026-11-27",
       "summary": "移除侧栏品牌区关闭叉，修复牧场英文副标题换行导致的高度不一致",
-      "commit": "—",
+      "commit": "36ca2302",
       "type": "patch"
     },
     {
@@ -500,7 +500,7 @@
       "build": 292,
       "date": "2026-11-27",
       "summary": "恢复牧场今日统计「其他数据」（无数据隐藏），以薯换福新高价立即卖出开关",
-      "commit": "—",
+      "commit": "a87a136b",
       "type": "patch"
     },
     {
@@ -508,7 +508,7 @@
       "build": 291,
       "date": "2026-11-27",
       "summary": "牧场今日统计去除「出栏」（放生）瓦片",
-      "commit": "—",
+      "commit": "451351e3",
       "type": "patch"
     },
     {
@@ -516,7 +516,7 @@
       "build": 290,
       "date": "2026-11-27",
       "summary": "以薯换福好友比价改为全量扫描 + 报价累积不覆盖",
-      "commit": "—",
+      "commit": "8f18eb20",
       "type": "patch"
     },
     {
@@ -524,7 +524,7 @@
       "build": 289,
       "date": "2026-11-26",
       "summary": "牧场今日统计重排 15 项并加回「任务」瓦片",
-      "commit": "—",
+      "commit": "17a273eb",
       "type": "patch"
     },
     {
@@ -532,7 +532,7 @@
       "build": 288,
       "date": "2026-11-26",
       "summary": "同步上游 `cd30ca7→961f50e` 好友池缓存目录扫描修复",
-      "commit": "—",
+      "commit": "f1f71dcd",
       "type": "patch"
     },
     {
@@ -540,7 +540,7 @@
       "build": 287,
       "date": "2026-11-26",
       "summary": "移除 `core` 死依赖 `qrcode`，修复 `--frozen-lockfile` 构建失败",
-      "commit": "—",
+      "commit": "fed0ae53",
       "type": "patch"
     },
     {
@@ -548,7 +548,7 @@
       "build": 286,
       "date": "2026-11-26",
       "summary": "同步上游 `27ad69f→cd30ca7`，保留本地定制",
-      "commit": "—",
+      "commit": "f812325c",
       "type": "patch"
     },
     {
@@ -556,7 +556,7 @@
       "build": 285,
       "date": "2026-11-26",
       "summary": "库存图鉴改为「已解锁/总数」并统一图鉴命名",
-      "commit": "—",
+      "commit": "bc445968",
       "type": "patch"
     },
     {
@@ -564,7 +564,7 @@
       "build": 283,
       "date": "2026-11-26",
       "summary": "牧场今日统计去除「任务」项",
-      "commit": "—",
+      "commit": "01679c99",
       "type": "patch"
     },
     {
@@ -572,7 +572,7 @@
       "build": 282,
       "date": "2026-11-26",
       "summary": "牧场今日统计改为指定 15 项，兑换按钮统一，清理以薯换福面板说明",
-      "commit": "—",
+      "commit": "61527963",
       "type": "patch"
     },
     {
@@ -580,7 +580,7 @@
       "build": 281,
       "date": "2026-11-26",
       "summary": "修复以薯换福出售时间等配置保存后丢失，统一活动卡片背景色",
-      "commit": "—",
+      "commit": "7afb37d4",
       "type": "patch"
     },
     {
@@ -588,7 +588,7 @@
       "build": 280,
       "date": "2026-11-26",
       "summary": "以薯换福自动化开关移入活动设置页的活动卡片",
-      "commit": "—",
+      "commit": "6c3676b0",
       "type": "patch"
     },
     {
@@ -596,7 +596,7 @@
       "build": 279,
       "date": "2026-11-26",
       "summary": "修复「出售时间」默认值被归一化吞掉",
-      "commit": "—",
+      "commit": "b6f1a940",
       "type": "patch"
     },
     {
@@ -604,7 +604,7 @@
       "build": 278,
       "date": "2026-11-26",
       "summary": "以薯换福自动化按新版面板补齐配置项",
-      "commit": "—",
+      "commit": "9b3d1c3c",
       "type": "patch"
     },
     {
@@ -612,7 +612,7 @@
       "build": 277,
       "date": "2026-11-26",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "2bd807f0",
       "type": "patch"
     },
     {
@@ -620,7 +620,7 @@
       "build": 276,
       "date": "2026-11-26",
       "summary": "同步上游以薯换福自动卖薯修复与自定义开始时间",
-      "commit": "—",
+      "commit": "d7d70ca2",
       "type": "patch"
     },
     {
@@ -628,7 +628,7 @@
       "build": 275,
       "date": "2026-11-26",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "7b2629dc",
       "type": "patch"
     },
     {
@@ -636,7 +636,7 @@
       "build": 273,
       "date": "2026-11-26",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "221c428a",
       "type": "patch"
     },
     {
@@ -644,7 +644,7 @@
       "build": 272,
       "date": "2026-11-26",
       "summary": "以薯换福页面完全按 li 版重做",
-      "commit": "—",
+      "commit": "f3f17b07",
       "type": "patch"
     },
     {
@@ -652,7 +652,7 @@
       "build": 271,
       "date": "2026-11-26",
       "summary": "按 li 版设计稿重构以薯换福活动页，修复补种模块路径与面板版本号不同步",
-      "commit": "—",
+      "commit": "bfc808ee",
       "type": "patch"
     },
     {
@@ -660,7 +660,7 @@
       "build": 270,
       "date": "2026-11-26",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "c781071e",
       "type": "patch"
     },
     {
@@ -668,7 +668,7 @@
       "build": 269,
       "date": "2026-11-26",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "c0b858d1",
       "type": "patch"
     },
     {
@@ -692,7 +692,7 @@
       "build": 266,
       "date": "2026-11-25",
       "summary": "新增以薯换福收购记录与自动比价卖薯，补齐上一轮遗留项",
-      "commit": "—",
+      "commit": "0d2daeaa",
       "type": "minor"
     },
     {
@@ -700,7 +700,7 @@
       "build": 265,
       "date": "2026-11-25",
       "summary": "修复以薯换福兑换协议与自家铺子额度，补上提成领取",
-      "commit": "—",
+      "commit": "addde1e7",
       "type": "patch"
     },
     {
@@ -708,7 +708,7 @@
       "build": 263,
       "date": "2026-11-25",
       "summary": "新增以薯换福完整闭环：种植、出售、分享与兑换商店",
-      "commit": "—",
+      "commit": "9bdb593b",
       "type": "minor"
     },
     {
@@ -716,7 +716,7 @@
       "build": 262,
       "date": "2026-11-25",
       "summary": "手机端设置页入口改成等宽三列网格",
-      "commit": "—",
+      "commit": "bc8a7833",
       "type": "patch"
     },
     {
@@ -724,7 +724,7 @@
       "build": 261,
       "date": "2026-11-25",
       "summary": "修掉更新助手心跳的时间单位错位",
-      "commit": "—",
+      "commit": "4971209a",
       "type": "patch"
     },
     {
@@ -732,7 +732,7 @@
       "build": 260,
       "date": "2026-11-25",
       "summary": "补齐上游容器更新能力对照，修正摘要提取",
-      "commit": "—",
+      "commit": "b1908c92",
       "type": "patch"
     },
     {
@@ -740,7 +740,7 @@
       "build": 259,
       "date": "2026-11-25",
       "summary": "手机端日志区定高内滚，不再把首页撑成一条长条",
-      "commit": "—",
+      "commit": "d3eafaa1",
       "type": "patch"
     },
     {
@@ -748,7 +748,7 @@
       "build": 258,
       "date": "2026-11-25",
       "summary": "同步上游 #186 / #187 / #188：好友名单复查、牧场帮忙生产巡查、多渠道推送",
-      "commit": "—",
+      "commit": "011c4f28",
       "type": "patch"
     },
     {
@@ -756,7 +756,7 @@
       "build": 257,
       "date": "2026-11-24",
       "summary": "Docker 部署：面板内一键更新，容器里也能看到版本号",
-      "commit": "—",
+      "commit": "326b80ec",
       "type": "patch"
     },
     {
@@ -764,7 +764,7 @@
       "build": 256,
       "date": "2026-11-24",
       "summary": "Docker 部署：更新指引改对，重启后自动登录修复",
-      "commit": "—",
+      "commit": "55171e3f",
       "type": "patch"
     },
     {
@@ -772,7 +772,7 @@
       "build": 255,
       "date": "2026-11-24",
       "summary": "同步上游 #185：好友牧场一键帮忙生产",
-      "commit": "—",
+      "commit": "67e8d909",
       "type": "patch"
     },
     {
@@ -780,7 +780,7 @@
       "build": 253,
       "date": "2026-11-24",
       "summary": "牧场资产换便便并显示本次增量，农场首页日志卡片定高",
-      "commit": "—",
+      "commit": "45b5e03c",
       "type": "patch"
     },
     {
@@ -788,7 +788,7 @@
       "build": 252,
       "date": "2026-11-24",
       "summary": "同步上游 #184：新增统一日志组件与二级模块筛选",
-      "commit": "—",
+      "commit": "a679c12e",
       "type": "minor"
     },
     {
@@ -796,7 +796,7 @@
       "build": 251,
       "date": "2026-11-24",
       "summary": "回滚不再重建：整体替换产物并刷新时间戳",
-      "commit": "—",
+      "commit": "2e2a5485",
       "type": "patch"
     },
     {
@@ -804,7 +804,7 @@
       "build": 250,
       "date": "2026-11-24",
       "summary": "面板更新执行器改用稳定副本，修复回滚中断",
-      "commit": "—",
+      "commit": "fafd4c90",
       "type": "patch"
     },
     {
@@ -812,7 +812,7 @@
       "build": 239,
       "date": "2026-11-24",
       "summary": "面板一键在线更新与版本回滚",
-      "commit": "—",
+      "commit": "35b7e9fe",
       "type": "patch"
     },
     {
@@ -820,7 +820,7 @@
       "build": 238,
       "date": "2026-11-24",
       "summary": "同步上游：好友面板改为单好友展开",
-      "commit": "—",
+      "commit": "e686e1d1",
       "type": "patch"
     },
     {
@@ -828,7 +828,7 @@
       "build": 237,
       "date": "2026-11-24",
       "summary": "同步上游：好友牧场互动与好友列表展示",
-      "commit": "—",
+      "commit": "9f1b492f",
       "type": "patch"
     },
     {
@@ -836,7 +836,7 @@
       "build": 236,
       "date": "2026-11-24",
       "summary": "牧场今日统计瓦片顺序调整",
-      "commit": "—",
+      "commit": "7a1a630e",
       "type": "patch"
     },
     {
@@ -844,7 +844,7 @@
       "build": 235,
       "date": "2026-11-23",
       "summary": "采集器接轨与强制添加协议修正",
-      "commit": "—",
+      "commit": "53d285e4",
       "type": "minor"
     },
     {
@@ -852,7 +852,7 @@
       "build": 233,
       "date": "2026-11-23",
       "summary": "日志滚动、号池导入与今日统计修正",
-      "commit": "—",
+      "commit": "b52e9de6",
       "type": "patch"
     },
     {
@@ -860,7 +860,7 @@
       "build": 232,
       "date": "2026-11-23",
       "summary": "点券限时礼包查询与购买改走保命流量",
-      "commit": "—",
+      "commit": "dfd11652",
       "type": "patch"
     },
     {
@@ -868,7 +868,7 @@
       "build": 231,
       "date": "2026-11-23",
       "summary": "牧场统计与侧栏文案校正，修复宿主模式入站静默误判",
-      "commit": "—",
+      "commit": "b483421a",
       "type": "patch"
     },
     {
@@ -876,7 +876,7 @@
       "build": 230,
       "date": "2026-11-23",
       "summary": "新增好友申请号池与主动加好友，界面细节调整",
-      "commit": "—",
+      "commit": "7baf0b7b",
       "type": "minor"
     },
     {
@@ -884,7 +884,7 @@
       "build": 229,
       "date": "2026-11-23",
       "summary": "界面调整：设置三分页、手机端导航恢复、牧场今日统计扩充",
-      "commit": "—",
+      "commit": "4235c1a1",
       "type": "patch"
     },
     {
@@ -892,7 +892,7 @@
       "build": 228,
       "date": "2026-11-23",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "8849bebd",
       "type": "patch"
     },
     {
@@ -900,7 +900,7 @@
       "build": 227,
       "date": "2026-11-23",
       "summary": "连接宿主 P1：跨主进程接管、统一序号、推送补发与会话快照",
-      "commit": "—",
+      "commit": "a957a283",
       "type": "patch"
     },
     {
@@ -908,7 +908,7 @@
       "build": 226,
       "date": "2026-11-23",
       "summary": "连接宿主：把 WS / 心跳 / 签名 / ACE 从业务 worker 剥离（P0）",
-      "commit": "—",
+      "commit": "4e46093c",
       "type": "patch"
     },
     {
@@ -916,7 +916,7 @@
       "build": 225,
       "date": "2026-11-23",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "b320f85f",
       "type": "patch"
     },
     {
@@ -924,7 +924,7 @@
       "build": 223,
       "date": "2026-11-23",
       "summary": "QQ 账号一登就掉线：版本号分平台 + 场景切换保护",
-      "commit": "—",
+      "commit": "ab00f876",
       "type": "patch"
     },
     {
@@ -932,7 +932,7 @@
       "build": 222,
       "date": "2026-11-23",
       "summary": "常规更新",
-      "commit": "—",
+      "commit": "b22e95a8",
       "type": "patch"
     },
     {
@@ -940,7 +940,7 @@
       "build": 221,
       "date": "2026-11-23",
       "summary": "手机端总览复刻 App 卡片式界面",
-      "commit": "—",
+      "commit": "6023cb36",
       "type": "patch"
     },
     {
@@ -948,7 +948,7 @@
       "build": 220,
       "date": "2026-11-22",
       "summary": "补齐历史遗漏：TSDK 签名库、集市即时唤醒、只催熟模式",
-      "commit": "—",
+      "commit": "b3ca6146",
       "type": "patch"
     },
     {
@@ -956,7 +956,7 @@
       "build": 219,
       "date": "2026-11-22",
       "summary": "同步上游 liyang master（f4d68c2 → c45cd3f，牧场生涯与罐头时机）",
-      "commit": "—",
+      "commit": "7f7e6f48",
       "type": "patch"
     },
     {
@@ -964,7 +964,7 @@
       "build": 218,
       "date": "2026-11-22",
       "summary": "游戏客户端版本跟进到 1.17.0.6_20261117",
-      "commit": "—",
+      "commit": "4004469c",
       "type": "patch"
     },
     {
@@ -972,7 +972,7 @@
       "build": 217,
       "date": "2026-11-22",
       "summary": "同步上游 liyang master（ca9d038 → 最新，4 处打包兼容修复）",
-      "commit": "—",
+      "commit": "b9142a7a",
       "type": "patch"
     },
     {
@@ -980,7 +980,7 @@
       "build": 216,
       "date": "2026-11-21",
       "summary": "牧场首页头像与农场首页统一为正圆同尺寸",
-      "commit": "—",
+      "commit": "69934216",
       "type": "patch"
     },
     {
@@ -988,7 +988,7 @@
       "build": 215,
       "date": "2026-11-21",
       "summary": "修复牧场好友列表为空：friendpb.proto 缺字段",
-      "commit": "—",
+      "commit": "a470c141",
       "type": "patch"
     },
     {
@@ -996,7 +996,7 @@
       "build": 213,
       "date": "2026-11-21",
       "summary": "牧场好友读取失败兜底与可读错误、入口按钮组下移",
-      "commit": "—",
+      "commit": "71824b53",
       "type": "patch"
     },
     {
@@ -1004,7 +1004,7 @@
       "build": 212,
       "date": "2026-11-21",
       "summary": "农场首页与牧场首页的入口按钮组统一",
-      "commit": "—",
+      "commit": "5d07f725",
       "type": "patch"
     },
     {
@@ -1012,7 +1012,7 @@
       "build": 211,
       "date": "2026-11-21",
       "summary": "修复牧歌自动任务报 Cannot find module './automation-lock'",
-      "commit": "—",
+      "commit": "fc174e5b",
       "type": "patch"
     },
     {
@@ -1020,7 +1020,7 @@
       "build": 210,
       "date": "2026-11-21",
       "summary": "重启后自动登录账号、账号卡片登录动画可见",
-      "commit": "—",
+      "commit": "80087b78",
       "type": "patch"
     },
     {
@@ -1028,7 +1028,7 @@
       "build": 209,
       "date": "2026-11-21",
       "summary": "微信账号频繁掉线：登录/重连后增加 15 秒连接稳定期",
-      "commit": "—",
+      "commit": "bd27b4f3",
       "type": "patch"
     },
     {
@@ -1036,7 +1036,7 @@
       "build": 208,
       "date": "2026-11-21",
       "summary": "牧场库存图鉴改点数与清晰图标、账号卡片精简续期信息、恢复登录/重登动画",
-      "commit": "—",
+      "commit": "020dc6e6",
       "type": "patch"
     },
     {
@@ -1044,7 +1044,7 @@
       "build": 207,
       "date": "2026-11-21",
       "summary": "同步上游 liyang master（bd93d3f → ca9d038）",
-      "commit": "—",
+      "commit": "1ef5b85c",
       "type": "patch"
     },
     {
@@ -1052,7 +1052,7 @@
       "build": 206,
       "date": "2026-11-21",
       "summary": "侧栏与设置分类图标按文字高度对齐、牧歌初启页面恢复滚动",
-      "commit": "—",
+      "commit": "ce9d822e",
       "type": "patch"
     },
     {
@@ -1060,7 +1060,7 @@
       "build": 205,
       "date": "2026-11-20",
       "summary": "牧场首页库存四项与快捷入口、活动中心对齐 liyang、牧歌自动化换 BUGDey 版、账号管理恢复默认方案",
-      "commit": "—",
+      "commit": "cdcc4cfe",
       "type": "patch"
     },
     {
@@ -1068,7 +1068,7 @@
       "build": 203,
       "date": "2026-11-20",
       "summary": "牧场分析页换桌面副本版、牧歌初启自动化、侧栏图标与设置分类图标优化",
-      "commit": "—",
+      "commit": "dcc7fd59",
       "type": "patch"
     },
     {
@@ -1100,7 +1100,7 @@
       "build": 199,
       "date": "2026-11-19",
       "summary": "牧场页接入 liyang 版页面，自动化设置改用 BUGDey 的卡片布局",
-      "commit": "—",
+      "commit": "4ff832e6",
       "type": "minor"
     },
     {
@@ -1108,7 +1108,7 @@
       "build": 198,
       "date": "2026-11-19",
       "summary": "重新接入旧版界面与后端，恢复账号自动续期、今日统计与 2x2 催熟",
-      "commit": "—",
+      "commit": "29380ddf",
       "type": "minor"
     },
     {
@@ -1116,7 +1116,7 @@
       "build": 197,
       "date": "2026-11-19",
       "summary": "侧边栏改为场景化导航，牧场拆成 7 个独立子页",
-      "commit": "—",
+      "commit": "b88e7ba4",
       "type": "patch"
     },
     {
@@ -1124,7 +1124,7 @@
       "build": 196,
       "date": "2026-11-19",
       "summary": "以 liyangpengs 最新版为基底接入牧场新玩法与木革活动，保留本地全部闸门",
-      "commit": "—",
+      "commit": "c5498f29",
       "type": "minor"
     },
     {
@@ -1132,7 +1132,7 @@
       "build": 195,
       "date": "2026-11-17",
       "summary": "牧场顶部资产条改用牧场自身数据，不再借用农场资产",
-      "commit": "—",
+      "commit": "fffed60a",
       "type": "patch"
     },
     {
@@ -1140,7 +1140,7 @@
       "build": 193,
       "date": "2026-11-17",
       "summary": "牧场栏舍新增场景视图：动物形象、状态倒计时与就地操作",
-      "commit": "—",
+      "commit": "c12e2176",
       "type": "minor"
     },
     {
@@ -1148,7 +1148,7 @@
       "build": 192,
       "date": "2026-11-17",
       "summary": "牧场日志改用「牧场」标签，设置页隐藏已结束活动，牧场页补资产条",
-      "commit": "—",
+      "commit": "4cbc0f5c",
       "type": "patch"
     },
     {
@@ -1156,7 +1156,7 @@
       "build": 191,
       "date": "2026-11-17",
       "summary": "牧场页补全 10 个分区面板，菜单改名「我的牧场」并接入场景切换",
-      "commit": "—",
+      "commit": "ee0e4512",
       "type": "minor"
     },
     {
@@ -1164,7 +1164,7 @@
       "build": 190,
       "date": "2026-11-17",
       "summary": "修复 Docker 构建卡在 frozen-lockfile：锁文件恢复成本地依赖集",
-      "commit": "—",
+      "commit": "8f03f7f6",
       "type": "patch"
     },
     {
@@ -1172,7 +1172,7 @@
       "build": 189,
       "date": "2026-11-17",
       "summary": "修正牧场入口图标为图标集里真实存在的名字",
-      "commit": "—",
+      "commit": "d5f1f664",
       "type": "patch"
     },
     {
@@ -1180,7 +1180,7 @@
       "build": 188,
       "date": "2026-11-17",
       "summary": "同步上游牧场大版本：接入牧场后端与游戏数据，前端保留本地版本并新增牧场页",
-      "commit": "—",
+      "commit": "a4ace2d0",
       "type": "minor"
     },
     {
@@ -1188,7 +1188,7 @@
       "build": 187,
       "date": "2026-11-16",
       "summary": "部署脚本拦住「私密仓库 + 公共加速代理」，并禁止 pull 停在用户名提示",
-      "commit": "—",
+      "commit": "b892aefb",
       "type": "patch"
     },
     {
@@ -1196,7 +1196,7 @@
       "build": 186,
       "date": "2026-11-16",
       "summary": "适配私密仓库：README 改用 SSH，部署脚本认得出认证失败并给出两条认证出路",
-      "commit": "—",
+      "commit": "7b2e8044",
       "type": "patch"
     },
     {
@@ -1204,7 +1204,7 @@
       "build": 185,
       "date": "2026-11-16",
       "summary": "去除账号管理页 Code 自动监听，并让手动续期与重新登录计入「上次自动续期」",
-      "commit": "—",
+      "commit": "e96a2554",
       "type": "patch"
     },
     {
@@ -1212,7 +1212,7 @@
       "build": 183,
       "date": "2026-11-14",
       "summary": "调整账号卡片「上次自动续期」：整行跟随最近一次结果，成功绿失败红且只显示一个计数",
-      "commit": "—",
+      "commit": "dd5c99df",
       "type": "patch"
     },
     {
@@ -1220,7 +1220,7 @@
       "build": 182,
       "date": "2026-11-14",
       "summary": "修复自动出售全军覆没：背包回包的 Long 对象被输入守卫判成 0，并让汇总日志不再谎报成功",
-      "commit": "—",
+      "commit": "91c203d8",
       "type": "patch"
     },
     {
@@ -1228,7 +1228,7 @@
       "build": 181,
       "date": "2026-11-14",
       "summary": "补齐前后端接口契约对账闸门，115 个前端路径与 134 个调用全部对齐",
-      "commit": "—",
+      "commit": "86f202cf",
       "type": "patch"
     },
     {
@@ -1236,7 +1236,7 @@
       "build": 180,
       "date": "2026-11-14",
       "summary": "修复删号后旧账号缓存被新号继承，并让当日统计走统一数据目录",
-      "commit": "—",
+      "commit": "249246a7",
       "type": "patch"
     },
     {
@@ -1244,7 +1244,7 @@
       "build": 179,
       "date": "2026-11-14",
       "summary": "真实启动整个项目做全量路由扫描，修客户端错误被当成 500、测试写脏真实日志",
-      "commit": "—",
+      "commit": "b7c0746b",
       "type": "patch"
     },
     {
@@ -1252,7 +1252,7 @@
       "build": 178,
       "date": "2026-11-14",
       "summary": "测试不再往真实数据目录扔临时文件",
-      "commit": "—",
+      "commit": "6447deaf",
       "type": "patch"
     },
     {
@@ -1260,7 +1260,7 @@
       "build": 177,
       "date": "2026-11-14",
       "summary": "修复 Windows 上原子写偶发 EPERM 导致配置与当日状态丢失的问题",
-      "commit": "—",
+      "commit": "00d2ef0c",
       "type": "patch"
     },
     {
@@ -1268,7 +1268,7 @@
       "build": 176,
       "date": "2026-11-14",
       "summary": "修复单个 HTTP 请求可打死主进程的问题，并补上真实冒烟与前端逻辑测试",
-      "commit": "—",
+      "commit": "9e219316",
       "type": "patch"
     },
     {
@@ -1276,7 +1276,7 @@
       "build": 175,
       "date": "2026-11-14",
       "summary": "补齐剩余 5 个零测试模块的 67 条测试，并修掉两处同类边界问题",
-      "commit": "—",
+      "commit": "6b55b479",
       "type": "patch"
     },
     {
@@ -1284,7 +1284,7 @@
       "build": 173,
       "date": "2026-11-14",
       "summary": "为 8 个零测试的高风险模块补 123 条测试，并修复好友 GID 归一化放行 Infinity",
-      "commit": "—",
+      "commit": "483b8a5c",
       "type": "patch"
     },
     {
@@ -1292,7 +1292,7 @@
       "build": 172,
       "date": "2026-11-14",
       "summary": "修复请求参数以 Infinity 绕过校验，并把外部输入面收成清单闸门",
-      "commit": "—",
+      "commit": "da41c484",
       "type": "patch"
     },
     {
@@ -1300,7 +1300,7 @@
       "build": 171,
       "date": "2026-11-13",
       "summary": "参数与边界复查：间隔上限缺失、定时器延时溢出、Infinity 放行与管理端口校验",
-      "commit": "—",
+      "commit": "6eb2c5b7",
       "type": "patch"
     },
     {
@@ -1308,7 +1308,7 @@
       "build": 170,
       "date": "2026-11-13",
       "summary": "重构切号竞态：27 处手写序号计数器全部收口到统一请求守卫",
-      "commit": "—",
+      "commit": "7552e0dc",
       "type": "patch"
     },
     {
@@ -1316,7 +1316,7 @@
       "build": 169,
       "date": "2026-11-13",
       "summary": "新增防复发门禁：把「未处理 Promise」这类反复出现的问题变成写的时候就报错",
-      "commit": "—",
+      "commit": "9cce556e",
       "type": "minor"
     },
     {
@@ -1324,7 +1324,7 @@
       "build": 168,
       "date": "2026-11-13",
       "summary": "全仓完整性复查（第四轮，含前四轮回归）：修复进程致命拒绝、启动失败卡死与切号串数据",
-      "commit": "—",
+      "commit": "386f3721",
       "type": "patch"
     },
     {
@@ -1332,7 +1332,7 @@
       "build": 167,
       "date": "2026-11-13",
       "summary": "修复账号运行状态从不更新：补齐后端状态机，登录中 / 等待重登 / 停止中终于可见",
-      "commit": "—",
+      "commit": "7f64b7e0",
       "type": "patch"
     },
     {
@@ -1340,7 +1340,7 @@
       "build": 166,
       "date": "2026-11-13",
       "summary": "全仓完整性复查：修复「全部账号」日志排序失效、停机不清活动主循环与巡检周期被反复重置",
-      "commit": "—",
+      "commit": "a846f578",
       "type": "patch"
     },
     {
@@ -1348,7 +1348,7 @@
       "build": 165,
       "date": "2026-11-13",
       "summary": "全仓完整性复查：修复统计跨日错位、好友帮忙自锁与 2×2 预留组误释放",
-      "commit": "—",
+      "commit": "0011e634",
       "type": "patch"
     },
     {
@@ -1356,7 +1356,7 @@
       "build": 163,
       "date": "2026-11-13",
       "summary": "全仓完整性复查：修复凭证吊销闸门失效、续期窗口被推迟与续期异常打断主进程",
-      "commit": "—",
+      "commit": "2480649f",
       "type": "patch"
     },
     {
@@ -1364,7 +1364,7 @@
       "build": 162,
       "date": "2026-11-13",
       "summary": "Docker Hub 直连超时时，NapCat 镜像改用加速站或本地标签",
-      "commit": "—",
+      "commit": "767057c8",
       "type": "patch"
     },
     {
@@ -1372,7 +1372,7 @@
       "build": 161,
       "date": "2026-11-13",
       "summary": "QQ 取码链路收口：优先 getOpenAuth，NapCat 基础镜像补固定版本与离线导入路径",
-      "commit": "—",
+      "commit": "d55a172c",
       "type": "patch"
     },
     {
@@ -1380,7 +1380,7 @@
       "build": 160,
       "date": "2026-11-13",
       "summary": "移植 YYB-Go-Enhanced 完整保活方案：会话复用、错误分级与只滚令牌续期",
-      "commit": "—",
+      "commit": "7b5ebcdd",
       "type": "minor"
     },
     {
@@ -1388,7 +1388,7 @@
       "build": 159,
       "date": "2026-11-12",
       "summary": "掉线后无法自愈：补上 QQ 重登与登录失败兜底",
-      "commit": "—",
+      "commit": "20f3a03d",
       "type": "patch"
     },
     {
@@ -1396,7 +1396,7 @@
       "build": 158,
       "date": "2026-11-12",
       "summary": "全仓完整性复查：修复统计基线、登录初始化与若干判定缺陷",
-      "commit": "—",
+      "commit": "55f4dd37",
       "type": "patch"
     },
     {
@@ -1404,7 +1404,7 @@
       "build": 157,
       "date": "2026-11-12",
       "summary": "成熟唤醒与活动/好友成熟计划的时间基准修正",
-      "commit": "—",
+      "commit": "28ba06db",
       "type": "patch"
     },
     {
@@ -1412,7 +1412,7 @@
       "build": 156,
       "date": "2026-11-12",
       "summary": "自家农场成熟驱动唤醒与农场调度健壮性补强",
-      "commit": "—",
+      "commit": "c06e05cd",
       "type": "patch"
     },
     {
@@ -1420,7 +1420,7 @@
       "build": 155,
       "date": "2026-11-12",
       "summary": "全仓完整性检查：修复六处影响统计与农场自动化的缺陷",
-      "commit": "—",
+      "commit": "ff1b1a49",
       "type": "patch"
     },
     {
@@ -1428,7 +1428,7 @@
       "build": 153,
       "date": "2026-11-12",
       "summary": "修正调度器注释与清理帮忙间隔的无效配置读取",
-      "commit": "—",
+      "commit": "4715971e",
       "type": "patch"
     },
     {
@@ -1436,7 +1436,7 @@
       "build": 152,
       "date": "2026-11-12",
       "summary": "回滚 README 的 Docker 部署命令补全，恢复精简安装说明",
-      "commit": "—",
+      "commit": "43a8195d",
       "type": "patch"
     },
     {
@@ -1444,7 +1444,7 @@
       "build": 151,
       "date": "2026-11-12",
       "summary": "补全 README 的 Docker 部署命令集",
-      "commit": "—",
+      "commit": "27b615ad",
       "type": "patch"
     },
     {
@@ -1452,7 +1452,7 @@
       "build": 150,
       "date": "2026-11-12",
       "summary": "精简 README 的 Docker 部署章节，只保留正常安装说明",
-      "commit": "—",
+      "commit": "7f35ac32",
       "type": "patch"
     },
     {
@@ -1460,7 +1460,7 @@
       "build": 139,
       "date": "2026-11-12",
       "summary": "金豆今日数值改由后端同源统计，移除浏览器本地基线",
-      "commit": "—",
+      "commit": "8fe47a4c",
       "type": "patch"
     },
     {
@@ -1468,7 +1468,7 @@
       "build": 138,
       "date": "2026-11-12",
       "summary": "新增今日统计的金豆与点券今日数值卡片",
-      "commit": "—",
+      "commit": "541ae101",
       "type": "minor"
     },
     {
@@ -1476,7 +1476,7 @@
       "build": 137,
       "date": "2026-11-11",
       "summary": "新增一键更新 / 一键清理 / 一键重构三条固定流水线",
-      "commit": "—",
+      "commit": "7f490a25",
       "type": "minor"
     },
     {
@@ -1484,7 +1484,7 @@
       "build": 136,
       "date": "2026-11-11",
       "summary": "README 的「Docker 部署」只留通用步骤，删掉某台机器的实测数据",
-      "commit": "—",
+      "commit": "ae36e22c",
       "type": "patch"
     },
     {
@@ -1492,7 +1492,7 @@
       "build": 135,
       "date": "2026-11-11",
       "summary": "修掉 `--scan-volume` 下「让你再跑一遍自己」的自相矛盾提示",
-      "commit": "—",
+      "commit": "a94ef098",
       "type": "patch"
     },
     {
@@ -1500,7 +1500,7 @@
       "build": 133,
       "date": "2026-11-11",
       "summary": "新增 `--scan-volume`：把「Docker 之外那 27G」自动摊开，查出来是 fnOS 的 `@appmeta` / `@sysappmeta`",
-      "commit": "—",
+      "commit": "89b2cfe1",
       "type": "minor"
     },
     {
@@ -1508,7 +1508,7 @@
       "build": 132,
       "date": "2026-11-11",
       "summary": "磁盘对账汇总补上 `-x`：15G 虚报其实是 9.3G，另有 5.7G 是 overlay 视图重复算的",
-      "commit": "—",
+      "commit": "b0c8a94e",
       "type": "patch"
     },
     {
@@ -1516,7 +1516,7 @@
       "build": 131,
       "date": "2026-11-11",
       "summary": "NAS 空间诊断新增磁盘对账与健康检查明细，探针不再依赖 wget",
-      "commit": "—",
+      "commit": "09e2ef84",
       "type": "minor"
     },
     {
@@ -1524,7 +1524,7 @@
       "build": 130,
       "date": "2026-11-11",
       "summary": "`--report` 改为全量诊断并新增 `--prune-orphans`，纠正「构建缓存占大头」的误判",
-      "commit": "—",
+      "commit": "bc6c6d9c",
       "type": "minor"
     },
     {
@@ -1532,7 +1532,7 @@
       "build": 129,
       "date": "2026-11-11",
       "summary": "修复 NAS 反复构建后空间清不干净：`builder prune` 补上 `-a`，日志加体积上限",
-      "commit": "—",
+      "commit": "86028a76",
       "type": "patch"
     },
     {
@@ -1540,7 +1540,7 @@
       "build": 128,
       "date": "2026-11-11",
       "summary": "提交标题改为「版本号 · 第 N 次更新 · 更新内容」，原始说明下沉为正文",
-      "commit": "—",
+      "commit": "cc9a2e09",
       "type": "patch"
     },
     {

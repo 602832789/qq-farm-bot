@@ -80,3 +80,5 @@ core/runtime/
 # 本地素材包（体积大，不入库）
 /tools/img/
 /tools/json/
+# 本地登录方案替换前的源码备份（不入库）
+_wx-login-backup-*/

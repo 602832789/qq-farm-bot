@@ -20,7 +20,6 @@ export {};
 const store = require('../models/store');
 const { WxLoginService } = require('./wx-login/service');
 const { classifyProtocolError } = require('./wx-login/recovery-policy');
-const { listChannels } = require('./wx-login/channels/registry');
 
 const TARGET_APP_ID = 'wx5306c5978fdb76e4';
 const wxLogin = new WxLoginService();
@@ -56,15 +55,14 @@ function hasWxCredential(account: any): boolean {
  */
 function isRescanOnlyAccount(account: any): boolean {
     const provider = String(account?.wxLoginProvider || '').trim();
+    // 登录方案已整体切换为 evolution 版（应用宝单渠道）：旧的手游助手 / 雷电凭据不再续期，需重新扫码。
     if (!provider) return false;
-    const channel = listChannels().find((item: any) => item.id === provider);
-    return !!channel && !channel.can_refresh;
+    return provider !== 'appstore';
 }
 
 function rescanOnlyResult(account: any): CredentialRefreshResult | null {
     if (!isRescanOnlyAccount(account)) return null;
-    const channel = listChannels().find((item: any) => item.id === String(account.wxLoginProvider));
-    const error = `${channel.label}渠道是一次性票据，掉线后需重新扫码`;
+    const error = '该账号的扫码渠道已移除，请使用应用宝重新扫码';
     store.addOrUpdateAccount({
         id: String(account.id),
         wxCredentialLastAttemptAt: Date.now(),

@@ -9,8 +9,8 @@ const path = require('node:path');
 
 const workerSrc = fs.readFileSync(path.resolve(__dirname, '../src/core/worker.ts'), 'utf8');
 const travelAutoSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/travel-auto.ts'), 'utf8');
-const appstoreSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/wx-login/channels/appstore.ts'), 'utf8');
-const wsSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/wx-login/channels/ws.ts'), 'utf8');
+const appstoreSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/wx-login/qr-registration.ts'), 'utf8');
+const wsSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/wx-login/service.ts'), 'utf8');
 
 test('面板只读接口白名单存在，且 handleApiCall 按白名单分流', () => {
     assert.match(workerSrc, /const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set\(\[/);
@@ -66,13 +66,18 @@ test('川蜀纪行战令由独立活动开关和调度领取，不与常驻旅�
     assert.doesNotMatch(travelAutoSrc, /automation\.travel_auto_claim_pass === true/);
 });
 
-test('应用宝 guid 注册链路：subscribe 域名与 ws 客户端都在', () => {
+test('应用宝 guid 注册链路：subscribe 域名、长连接注册与 evolution 版 service 都在', () => {
     assert.match(appstoreSrc, /wss:\/\/yybadaccessuse\.3g\.qq\.com\/pcyyb\/subscribe/);
-    assert.match(appstoreSrc, /export function newAppStoreGuid\(/);
-    assert.match(appstoreSrc, /export async function registerAppStoreGuid\(/);
-    assert.match(appstoreSrc, /export const guidRegistrar/);
-    assert.match(wsSrc, /export function parseWsUrl\(/);
-    assert.match(wsSrc, /export function wsPing\(url: string, payload: string, timeoutMs: number\): Promise<Buffer>/);
+    assert.match(appstoreSrc, /export function registerQrSession\(/);
+    assert.match(appstoreSrc, /export function assertRegistration\(/);
+    // 注册是贯穿整个扫码流程的长连接：收到 PONG 后 resolve，不主动关闭，release() 才 terminate。
+    assert.match(appstoreSrc, /socket\.once\('pong', \(\) => \{[\s\S]{0,300}resolve\(\{/);
+    assert.match(appstoreSrc, /if \(socket && socket\.readyState !== WebSocket\.CLOSED\) socket\.terminate\(\);/);
+    // service：建码前注册、poll / 回调前校验、回调结束才释放。
+    assert.match(wsSrc, /export const WX_LOGIN_PROVIDER = 'appstore';/);
+    assert.match(wsSrc, /const registration = await registerQrSession\(\);/);
+    assert.match(wsSrc, /\}\)\.finally\(\(\) => session\.registration\?\.release\(\)\);/);
+    assert.match(wsSrc, /new Map<string, string>\(\[\['guid', guid\]\]\)/);
     // 域名勘误：HTTP 与 WS 不是同一主机，别把 use 写丢
     assert.ok(!appstoreSrc.includes('wss://yybadaccess.3g.qq.com'));
 });
