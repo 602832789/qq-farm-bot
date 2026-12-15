@@ -62,6 +62,8 @@ const WHITELIST = new Set<string>([
 
 /** Heartbeat / Login / Harvest / Steal 这类必发请求的兜底放行正则。 */
 const ESSENTIAL_RE = /(?:Heartbeat|Login|Harvest|Steal)$/;
+/** 好友相关接口：画像里单独计数，供概览页「好友请求」配额展示。 */
+const FRIEND_METHOD_RE = /^gamepb\.(?:friendpb\.FriendService|visitpb\.VisitService)\./;
 
 /** 施肥 HOT / 抢收竞速涉及的接口：单接口上限可放宽。 */
 const WATCHMODE_METHODS = new Set<string>([
@@ -103,12 +105,30 @@ let lastDropAt = 0;
 let lastDropKey = '';
 let lastHealthMode: FlowMode = 'healthy';
 
+/**
+ * 异常降速（移植自 evolution request-governor 的 slowdown）：
+ * 15 分钟窗口内 ≥12 次协议失败 → 普通巡查放缓 5-10 分钟。
+ * 不整号熔断；自己收获、到点抢收、施肥 HOT 和心跳继续按各自护栏运行。
+ * 心跳 / 登录 / ACE / 收获 / 偷菜这类保命请求的失败不计入（它们有自己的恢复逻辑）。
+ */
+const BREAKER_ERR_LIMIT = Math.max(1, Number(process.env.FARM_BREAKER_ERR_LIMIT) || 12);
+const BREAKER_WINDOW_MS = 15 * 60 * 1000;
+const SLOWDOWN_MIN_MS = 5 * 60 * 1000;
+const SLOWDOWN_MAX_MS = 10 * 60 * 1000;
+const SLOWDOWN_RECOMMENDED_DELAY_MS = 90 * 1000;
+const SLOWDOWN_EXEMPT_RE = /(?:Heartbeat|Login|AntiData|Harvest|Steal)$/;
+const errEvents: { at: number, key: string }[] = [];
+let slowdownUntil = 0;
+let slowdownCount = 0;
+let slowdownFailures: { method: string, count: number }[] = [];
+
 function methodKey(serviceName: string, methodName: string): string {
     return `${String(serviceName || '')}.${String(methodName || '')}`;
 }
 
 function prune(now: number): void {
     while (windowEvents.length > 0 && now - windowEvents[0].at > WINDOW_MS) windowEvents.shift();
+    while (errEvents.length > 0 && now - errEvents[0].at > BREAKER_WINDOW_MS) errEvents.shift();
 }
 
 function kindOfRequestClass(requestClass: any): EventKind {
@@ -270,17 +290,69 @@ function recordSent(
     if (kind === 'foreground') noteForegroundActivity(now);
 }
 
-/** 回包后补记结果：只用于画像，不影响预算判定。 */
-function recordOutcome(serviceName: string, methodName: string, ok: boolean): void {
-    if (ok) return;
+/** 回包后补记结果：用于画像与异常降速判定，不影响预算判定。 */
+function recordOutcome(serviceName: string, methodName: string, ok: boolean, now: number = Date.now()): { slowed?: boolean } {
+    if (ok) return {};
     const key = methodKey(serviceName, methodName);
     for (let i = windowEvents.length - 1; i >= 0; i -= 1) {
         const event = windowEvents[i];
         if (event.key === key && event.ok) {
             event.ok = false;
-            return;
+            break;
         }
     }
+    // 保命请求的失败由连接层自己恢复，不计入异常阈值。
+    if (SLOWDOWN_EXEMPT_RE.test(key) || WHITELIST.has(key)) return {};
+    prune(now);
+    errEvents.push({ at: now, key });
+    if (errEvents.length < BREAKER_ERR_LIMIT || now < slowdownUntil) return {};
+    const slowdownMs = SLOWDOWN_MIN_MS + Math.floor(Math.random() * (SLOWDOWN_MAX_MS - SLOWDOWN_MIN_MS));
+    const counts = new Map<string, number>();
+    for (const item of errEvents) counts.set(item.key, (counts.get(item.key) || 0) + 1);
+    slowdownFailures = [...counts.entries()]
+        .map(([method, count]) => ({ method, count }))
+        .sort((left, right) => right.count - left.count);
+    slowdownUntil = now + slowdownMs;
+    slowdownCount += 1;
+    errEvents.length = 0;
+    return { slowed: true };
+}
+
+function slowdownActive(now: number = Date.now()): boolean {
+    return now < slowdownUntil;
+}
+
+/** 降速期间普通巡查的最小间隔（毫秒）；未降速返回 0。 */
+function ordinarySlowdownFloorMs(kind: 'farm' | 'help' | 'steal' = 'farm'): number {
+    if (!slowdownActive()) return 0;
+    const base = Math.max(30_000, SLOWDOWN_RECOMMENDED_DELAY_MS);
+    if (kind === 'steal') return 0;
+    if (kind === 'help') return base + Math.floor(Math.random() * base * 0.5);
+    return Math.floor(base * 0.75) + Math.floor(Math.random() * base * 0.5);
+}
+
+function getBreakerState(now: number = Date.now()): {
+    active: boolean, until: number, count: number, mode: 'slowdown', hardBlocked: boolean,
+    recommendedDelayMs: number, remainSec: number, failures: { method: string, count: number }[],
+} {
+    return {
+        active: slowdownActive(now),
+        until: slowdownUntil,
+        count: slowdownCount,
+        mode: 'slowdown',
+        hardBlocked: false,
+        recommendedDelayMs: SLOWDOWN_RECOMMENDED_DELAY_MS,
+        remainSec: Math.max(0, Math.ceil((slowdownUntil - now) / 1000)),
+        failures: slowdownFailures.map(item => ({ ...item })),
+    };
+}
+
+/** 手动取消异常降速；返回取消前是否处于降速中。 */
+function clearBreaker(): boolean {
+    const wasActive = slowdownActive();
+    slowdownUntil = 0;
+    errEvents.length = 0;
+    return wasActive;
 }
 
 /**
@@ -343,16 +415,44 @@ function getRequestProfile(now: number = Date.now()) {
         .sort((left, right) => right.count - left.count)
         .slice(0, 12);
     const autoCount = countKind('auto');
+    const friendCount = windowEvents.filter(event => FRIEND_METHOD_RE.test(event.key)).length;
+    const mode = classifyHealth(null);
     return {
         windowMs: WINDOW_MS,
         windowCount: windowEvents.length,
         autoCount,
         foregroundCount: countKind('foreground'),
         criticalCount: countKind('critical'),
-        totalLimit: limitForMode(classifyHealth(null)),
+        totalLimit: limitForMode(mode),
         perMethodLimit: AUTO_METHOD_LIMIT,
         droppedTotal,
         top,
+        // ---- 以下字段供 evolution 版概览页「连接详情」使用 ----
+        policySupported: true,
+        enabled: true,
+        policy: {
+            total60s: AUTO_LIMIT_HEALTHY,
+            method60s: AUTO_METHOD_LIMIT,
+            friend60s: AUTO_METHOD_LIMIT,
+        },
+        rosterSize: 0,
+        effectiveTotalLimit: limitForMode(mode),
+        friendLimit: AUTO_METHOD_LIMIT,
+        effectiveFriendLimit: AUTO_METHOD_LIMIT,
+        friendCount,
+        rosterReads: {
+            farm: { count: 0, pending: 0, limit: 0, retryAt: 0 },
+            ranch: { count: 0, pending: 0, limit: 0, retryAt: 0 },
+        },
+        watchModeActive: watchModeActive(now),
+        watchModeBoost: WATCHMODE_BOOST,
+        slowdownActive: slowdownActive(now),
+        slowdownUntil,
+        slowdownCount,
+        // 兼容旧画像字段：本版不存在整号硬熔断。
+        breakerActive: false,
+        breakerUntil: 0,
+        breakerCount: slowdownCount,
     };
 }
 
@@ -365,6 +465,10 @@ function resetGovernor(): void {
     watchModeUntil = 0;
     lastForegroundAt = 0;
     lastHealthMode = 'healthy';
+    errEvents.length = 0;
+    slowdownUntil = 0;
+    slowdownCount = 0;
+    slowdownFailures = [];
 }
 
 module.exports = {
@@ -377,6 +481,9 @@ module.exports = {
     AUTO_METHOD_LIMIT,
     FOREGROUND_ACTIVE_MS,
     WHITELIST,
+    BREAKER_ERR_LIMIT,
+    BREAKER_WINDOW_MS,
+    SLOWDOWN_RECOMMENDED_DELAY_MS,
     checkRequest,
     recordSent,
     recordOutcome,
@@ -388,5 +495,9 @@ module.exports = {
     isForegroundActive,
     setWatchMode,
     watchModeActive,
+    getBreakerState,
+    clearBreaker,
+    slowdownActive,
+    ordinarySlowdownFloorMs,
     resetGovernor,
 };

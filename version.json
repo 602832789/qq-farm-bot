@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 58,
+  "minor": 59,
   "patch": 0,
-  "build": 371,
-  "version": "3.58.0",
-  "updatedAt": "2026-12-15T20:51:10.181Z",
+  "build": 372,
+  "version": "3.59.0",
+  "updatedAt": "2026-12-15T23:00:33.926Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.59.0",
+      "build": 372,
+      "date": "2026-12-16",
+      "summary": "农场概览页整体移植 evolution 版（前后端完整移植：风景头部 / 下次检查 / 资产库存 / 连接详情 / 农场收益 / 今日统计 / 今日事件 / 异常降速）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.58.0",
       "build": 371,

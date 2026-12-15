@@ -26,9 +26,10 @@ test('金豆豆（1005）退出资产卡，便便（7002）按纯数量格式化
 })
 
 test('四项数值下方显示「本次」增量，写法与农场首页资产卡一致', () => {
-  // 农场首页的参考写法：本次 +N / -N，正数补 +，负数自带负号，0 不显示。
-  assert.match(dashboard, /ov-tile__delta/)
-  assert.match(dashboard, /本次 \{\{ \(status\?\.runGoldGained \|\| 0\) > 0 \? '\+' : '' \}\}/)
+  // 农场首页的参考写法（资产卡 ResourceBalances）：本次 +N / -N，正数补 +，负数自带负号，0 不显示。
+  assert.match(dashboard, /import ResourceBalances from '@\/components\/overview\/ResourceBalances\.vue'/)
+  const balances = readFileSync(new URL('../src/components/overview/ResourceBalances.vue', import.meta.url), 'utf8')
+  assert.match(balances, /gain > 0 \? '\+' : ''\) \+ format\(gain\) : ''/)
 
   assert.match(source, /const runCurrencyMap = computed<Record<string, any>>\(\(\) => \(state\.value\?\.currencyRun \|\| \{\}\)\)/)
   assert.match(source, /deltaText: `\$\{delta > 0 \? '\+' : ''\}\$\{formatCount\(delta\)\}`/)

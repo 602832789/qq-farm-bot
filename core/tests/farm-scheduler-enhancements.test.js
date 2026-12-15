@@ -119,7 +119,7 @@ test('立刻补跑一分钟最多三次，且消费一次就清空', () => {
 const plannerSrc = bodyOf(worker, 'function planNextFarmRun(nowMs: number, farmMs: number): number {', '\nfunction resetUnifiedSchedule')
     .replace('function planNextFarmRun(nowMs: number, farmMs: number): number', 'function planNextFarmRun(nowMs, farmMs)');
 
-function makePlanner({ wakeReason = null, maturityDelayMs = 0, maturityAtSec = null, guard = null, guardReady = false } = {}) {
+function makePlanner({ wakeReason = null, maturityDelayMs = 0, maturityAtSec = null, guard = null, guardReady = false, slowdownFloorMs = 0 } = {}) {
     const sandbox = {
         consumeFarmWakeup: () => wakeReason,
         getOwnFarmMaturityDelayMs: () => maturityDelayMs,
@@ -127,6 +127,8 @@ function makePlanner({ wakeReason = null, maturityDelayMs = 0, maturityAtSec = n
         getOwnFarmMaturityAtSec: () => (maturityAtSec !== null ? maturityAtSec : (maturityDelayMs > 0 ? 1_000 : 0)),
         getConfigSnapshot: () => ({ capitalMode: guard }),
         capitalModeGuard: { hasGuardForMaturity: () => guardReady },
+        // 异常降速时 governor 给出的普通巡查最短间隔（evolution 式 slowdown）；默认未降速 = 0。
+        ordinarySlowdownFloorMs: () => slowdownFloorMs,
         logFileOnly: () => {},
         FARM_MATURITY_WAKE_BUFFER_MS: 1500,
         FARM_WAKEUP_IMMEDIATE_MS: 200,
@@ -141,6 +143,14 @@ function makePlanner({ wakeReason = null, maturityDelayMs = 0, maturityAtSec = n
 test('没有成熟计划时仍按常规 20~25 秒轮询', () => {
     const now = 1_000_000;
     assert.equal(makePlanner()(now, 22_000), now + 22_000);
+});
+
+test('异常降速时普通巡查不早于 governor 给的最短间隔，但成熟到点仍优先', () => {
+    const now = 1_000_000;
+    // 没有成熟计划：常规 22s 被降速下限 90s 抬高。
+    assert.equal(makePlanner({ slowdownFloorMs: 90_000 })(now, 22_000), now + 90_000);
+    // 有成熟计划（5s 后熟）：成熟到点动作保命，不被降速推迟。
+    assert.equal(makePlanner({ slowdownFloorMs: 90_000, maturityDelayMs: 5_000 })(now, 22_000), now + 6_500);
 });
 
 test('作物比常规轮询先熟时，到期线提前到成熟点 + 缓冲', () => {

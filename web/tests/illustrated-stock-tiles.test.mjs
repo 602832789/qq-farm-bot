@@ -5,13 +5,15 @@ import test from 'node:test'
 
 const dashboard = readFileSync(new URL('../src/views/Dashboard.vue', import.meta.url), 'utf8')
 const ranch = readFileSync(new URL('../src/views/RanchOverview.vue', import.meta.url), 'utf8')
+const balances = readFileSync(new URL('../src/components/overview/ResourceBalances.vue', import.meta.url), 'utf8')
 
 test('农场库存：作物图鉴 / 超变图鉴显示「已解锁 / 总条目」', () => {
-  assert.match(dashboard, /作物图鉴<\/span>/)
-  assert.match(dashboard, /超变图鉴<\/span>/)
+  assert.match(dashboard, /label: '作物图鉴', value: cropIllustratedFraction\.value/)
+  assert.match(dashboard, /label: '超变图鉴', value: mutantIllustratedFraction\.value/)
   assert.doesNotMatch(dashboard, /普通收藏点|典藏收藏点/, '旧标签不能再出现')
-  assert.match(dashboard, /\{\{ cropIllustratedFraction \}\}/)
-  assert.match(dashboard, /\{\{ mutantIllustratedFraction \}\}/)
+  assert.doesNotMatch(balances, /普通收藏点|典藏收藏点/, '资产卡库存区不再显示收藏点')
+  assert.match(dashboard, /:extras="inventoryExtras"/, '图鉴分数通过 extras 交给资产卡')
+  assert.match(balances, /\.\.\.\(props\.extras \|\| \[\]\)/, '库存区接在化肥之后')
 })
 
 test('农场图鉴分数按 items.unlocked 统计，数据来自 /api/illustrated', () => {

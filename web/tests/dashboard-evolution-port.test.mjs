@@ -1,0 +1,136 @@
+/**
+ * 概览页移植 evolution（2026-12）后的回归：新组件接线 + 新工具函数行为 + 新路由。
+ * 工具函数用仓库自带 typescript 转译后动态 import，验证「跑起来算得对不对」。
+ */
+import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(HERE, '..')
+const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
+
+async function loadTs(relativePath) {
+  const source = read(relativePath)
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, isolatedModules: true },
+  })
+  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+}
+
+const dashboard = read('src/views/Dashboard.vue')
+const countdowns = read('src/components/CheckCountdowns.vue')
+const profile = read('src/components/overview/RequestProfile.vue')
+const statusStore = read('src/stores/status.ts')
+const bagStore = read('src/stores/bag.ts')
+const routes = read('../core/src/controllers/admin/daily-event-routes.ts')
+const adminIndex = read('../core/src/controllers/admin/index.ts')
+const provider = read('../core/src/runtime/data-provider.ts')
+const uno = read('uno.config.ts')
+
+const observability = await loadTs('src/utils/automation-observability.ts')
+const duration = await loadTs('src/utils/duration.ts')
+
+test('概览页挂满 evolution 的五个区块组件，旧 ov-* 实现不再残留', () => {
+  for (const name of ['components/overview/FarmHeader', 'components/CheckCountdowns', 'components/overview/ResourceBalances', 'components/overview/RequestProfile', 'components/DailyEarnings'])
+    assert.match(dashboard, new RegExp(`import \\w+ from '@/${name.replace(/\//g, '\\/')}.vue'`), `缺少 ${name}`)
+  assert.match(dashboard, /<CheckCountdowns \/>/)
+  assert.match(dashboard, /<RequestProfile v-if="status" :profile="status\.requestProfile" \/>/)
+  assert.match(dashboard, /<DailyEarnings[\s\S]{0,160}:data="status\.farmDailyEarnings"/)
+  for (const legacy of ['class="ov-card"', 'class="ov-tiles"', 'class="ov-tile"', 'ov-presence', 'ov-avatar'])
+    assert.doesNotMatch(dashboard, new RegExp(legacy), `旧概览实现不应残留：${legacy}`)
+})
+
+test('异常降速横幅：读 status.slowdown，取消走 POST /api/breaker/clear', () => {
+  assert.match(dashboard, /snapshot\?\.slowdown\?\.active === true/)
+  assert.match(dashboard, /api\.post\('\/api\/breaker\/clear'/)
+  assert.match(dashboard, /data\.data\?\.cleared/)
+  assert.match(dashboard, /formatDuration\(slowdownRemainSec\)/)
+})
+
+test('今日事件：拉取、分类筛选、下载与偷菜日志接口齐全', () => {
+  assert.match(dashboard, /api\.get\('\/api\/daily-events'/)
+  assert.match(dashboard, /'\/api\/daily-events\/download'/)
+  assert.match(dashboard, /'\/api\/daily-events\/steal-download'/)
+  assert.match(dashboard, /getDailyEventCategory\(event\) === dailyEventCategory\.value/)
+  assert.match(dashboard, /dailyEventLimit\.value = dailyEventPageSize/, '切换分类后分页归零')
+  assert.match(dashboard, /createRequestGuard\(\{ accountId: \(\) => currentAccountId\.value \}\)/, '切号后丢弃晚到的事件回包')
+})
+
+test('下次检查倒计时按 nextChecks 四路显示，未登录 / 关闭 / 静默各有文案', () => {
+  for (const field of ['farmRemainSec', 'harvestRemainSec', 'helpRemainSec', 'stealRemainSec'])
+    assert.match(countdowns, new RegExp(field), `倒计时要读 ${field}`)
+  assert.match(countdowns, /automation\?\.farm/, '农场开关取 status.automation.farm')
+  for (const text of ['账号未登录', '--:--:--', '已关闭', '静默时段', '检查中...'])
+    assert.match(countdowns, new RegExp(text), `缺少文案 ${text}`)
+  assert.match(countdowns, /store\.currentStatusReady \? store\.status : null/, '倒计时要等当前账号状态就绪')
+  assert.match(countdowns, /store\.statusReceivedAt/, '按状态接收时刻本地推进倒计时')
+})
+
+test('连接详情：限流画像来自 status.requestProfile，显示异常降速提示', () => {
+  assert.match(profile, /profile\?\.policySupported/)
+  assert.match(profile, /label: '总请求'/)
+  assert.match(profile, /label: '好友请求'/)
+  assert.match(profile, /slowdownActive/)
+})
+
+test('status / bag store 补齐概览页依赖的字段', () => {
+  for (const field of ['accountLogs', 'statusReceivedAt', 'currentStatusReady', 'clearAccountScopedData', 'fetchAccountLogs'])
+    assert.match(statusStore, new RegExp(field), `status store 缺少 ${field}`)
+  assert.match(statusStore, /api\.get\('\/api\/account-logs', \{ params: \{ limit: 100 \} \}\)/)
+  assert.match(bagStore, /loadedAccountId/)
+  assert.match(bagStore, /库存读取失败/)
+})
+
+test('自动化事件分类：显式 category 优先，其次按事件类型回落', () => {
+  assert.equal(observability.getDailyEventCategory({ category: 'shop', type: 'harvest' }), 'shop')
+  assert.equal(observability.getDailyEventCategory({ type: 'harvest' }), 'farm')
+  assert.equal(observability.getDailyEventCategory({ type: 'steal' }), 'friend')
+  assert.equal(observability.getDailyEventCategory({ type: 'kickout' }), 'login')
+  assert.equal(observability.getDailyEventCategory({ type: 'unknown_x' }), 'system')
+  for (const key of ['farm', 'task', 'rewards', 'fertilizer', 'land', 'warehouse', 'shop', 'friend', 'activity', 'ranch'])
+    assert.ok(observability.AUTOMATION_CATEGORY_LABELS[key], `缺少分类 ${key}`)
+})
+
+test('运行日志筛选：模块 / 事件（逗号 OR）/ 级别 / 关键字逐项生效', () => {
+  const f = observability.matchesRuntimeLogFilter
+  const entry = { tag: '农场', msg: '收获作物 成功', meta: { module: 'farm', event: '收获作物' } }
+  assert.equal(f(entry, { module: 'farm', event: '', keyword: '', isWarn: '' }), true)
+  assert.equal(f(entry, { module: 'ranch', event: '', keyword: '', isWarn: '' }), false)
+  assert.equal(f(entry, { module: 'system', event: '', keyword: '', isWarn: '' }), false, '非系统 tag 不算 system')
+  assert.equal(f({ tag: '系统', msg: 'x', meta: {} }, { module: 'system', event: '', keyword: '', isWarn: '' }), true)
+  assert.equal(f(entry, { module: '', event: '收获作物,种植种子', keyword: '', isWarn: '' }), true)
+  assert.equal(f(entry, { module: '', event: '种植种子', keyword: '', isWarn: '' }), false)
+  assert.equal(f({ ...entry, isWarn: true }, { module: '', event: '', keyword: '', isWarn: 'warn' }), true)
+  assert.equal(f(entry, { module: '', event: '', keyword: '', isWarn: 'warn' }), false)
+  assert.equal(f(entry, { module: '', event: '', keyword: '收获 1001', isWarn: '' }), false)
+  assert.equal(f(entry, { module: '', event: '', keyword: '收获 成功', isWarn: '' }), true, '多词 AND')
+})
+
+test('formatDuration：秒数按 时:分:秒 展示，超过一天带天数', () => {
+  assert.equal(duration.formatDuration(0), '00:00:00')
+  assert.equal(duration.formatDuration(59), '00:00:59')
+  assert.equal(duration.formatDuration(61), '00:01:01')
+  assert.equal(duration.formatDuration(3661), '01:01:01')
+  assert.equal(duration.formatDuration(90061), '1天 01:01:01')
+})
+
+test('后端：今日事件与降速取消路由已挂载，data-provider 有对应包装', () => {
+  assert.match(routes, /app\.get\('\/api\/daily-events'/)
+  assert.match(routes, /app\.get\('\/api\/daily-events\/download'/)
+  assert.match(routes, /app\.get\('\/api\/daily-events\/steal-download'/)
+  assert.match(routes, /app\.post\('\/api\/breaker\/clear'/)
+  assert.match(routes, /readPersistedTodayEvents/, 'worker 不可用时回退读落盘事件')
+  assert.match(adminIndex, /mountDailyEventRoutes\(app, ctx\)/)
+  assert.match(provider, /getDailyEvents: \(accountRef: string\) => callWorkerApi\(resolveAccountRefId\(accountRef\), 'getDailyEvents'\)/)
+  assert.match(provider, /clearBreaker: \(accountRef: string\) => callWorkerApi\(resolveAccountRefId\(accountRef\), 'clearBreaker'\)/)
+})
+
+test('动态拼接的图标名已进 unocss safelist', () => {
+  for (const icon of ['i-carbon-crop-growth', 'i-carbon-rain-drop', 'i-carbon-cut', 'i-carbon-pest', 'i-carbon-clean', 'i-carbon-chemistry', 'i-carbon-tree', 'i-carbon-trash-can', 'i-carbon-run', 'i-carbon-task-complete', 'i-carbon-shopping-cart', 'i-carbon-circle-dash', 'i-carbon-growth', 'i-carbon-ticket', 'i-carbon-chart-line-smooth', 'i-fas-coins', 'i-fas-gem', 'i-fas-seedling', 'i-fas-poop'])
+    assert.match(uno, new RegExp(`'${icon.replace(/-/g, '\\-')}'`), `safelist 缺少 ${icon}`)
+})

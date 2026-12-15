@@ -185,6 +185,59 @@ let currentAccountId: string | null = null;
 let sessionStartedAt = Date.now();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
+// ---- 农场收益（移植自 evolution stats.js 的 earnings）：只累计在线期间观测到的「增加额」，不扣支出 ----
+// 与 sessionGoldGained（当前余额 − 当日基线，可为负）语义不同：这里回答「今天一共进了多少」。
+const earningsKeys = ['exp', 'gold', 'coupon', 'goldBean'] as const;
+type EarningsKey = typeof earningsKeys[number];
+type EarningsAmounts = Record<EarningsKey, number>;
+
+function amounts(input: any): EarningsAmounts {
+    const out: any = {};
+    for (const key of earningsKeys) {
+        const n = Number(input?.[key]);
+        out[key] = Number.isSafeInteger(n) && n > 0 ? n : 0;
+    }
+    return out as EarningsAmounts;
+}
+
+let daily: EarningsAmounts = amounts(null);
+let yesterday: { day: string, amounts: EarningsAmounts } | null = null;
+/** 上一次观测到的余额；-1 = 尚未观测。 */
+const earnPrev: Record<EarningsKey, number> = { exp: -1, gold: -1, coupon: -1, goldBean: -1 };
+
+function restoreEarnings(record: any, day: string): void {
+    daily = amounts(record?.date === day ? record.earnings : null);
+    const previous = new Date(Date.parse(`${day}T00:00:00+08:00`) - 86400000).toISOString().slice(0, 10);
+    const before = record?.date === previous ? { day: previous, amounts: record.earnings } : record?.yesterday;
+    yesterday = before?.day === previous && before.amounts
+        ? { day: previous, amounts: amounts(before.amounts) }
+        : null;
+}
+
+function earningsSnapshot(): { day: string, amounts: EarningsAmounts, yesterday: { day: string, amounts: EarningsAmounts } | null } {
+    return {
+        day: currentDateKey || getTodayKey(),
+        amounts: { ...daily },
+        yesterday: yesterday ? { day: yesterday.day, amounts: { ...yesterday.amounts } } : null,
+    };
+}
+
+/** 观测一次余额，把正增量累加进当日收益。 */
+function observeEarnings(values: Record<EarningsKey, number>): void {
+    for (const key of earningsKeys) {
+        const next = Number(values[key]);
+        if (!Number.isSafeInteger(next) || next < 0) continue;
+        const before = earnPrev[key];
+        earnPrev[key] = next;
+        if (before < 0 || before === next) continue;
+        const gain = Math.max(0, next - before);
+        if (gain && currentAccountId) {
+            daily[key] += gain;
+            scheduleSave();
+        }
+    }
+}
+
 function recordOperation(type: string, count: number = 1, scene: 'farm' | 'ranch' = 'farm'): void {
     checkAndResetDailyStats();
     const target = scene === 'ranch' ? ranchOperations : operations;
@@ -223,6 +276,8 @@ function checkAndResetDailyStats(): void {
         session.expGained = 0;
         session.couponGained = 0;
         session.goldBeanGained = 0;
+        // 收益流水：今天的归档为「昨日」，新的一天从 0 开始。
+        restoreEarnings({ date: currentDateKey, earnings: daily }, todayKey);
     }
     currentDateKey = todayKey;
 }
@@ -250,6 +305,8 @@ function doSave(): void {
         operations: { ...operations },
         ranchOperations: { ...ranchOperations },
         initialState: { ...initialState },
+        earnings: { ...daily },
+        yesterday,
         savedAt: Date.now(),
     };
     savePersistedStats(currentAccountId, data);
@@ -323,6 +380,15 @@ function initStatsWithPersistence(accountId: string, gold: number | null, exp: n
     }
 
     initStats(gold, exp, coupon, goldBean);
+
+    // 收益流水：同日重启继续累计；隔天则把存档里的今天当成昨天。
+    restoreEarnings(saved, todayKey);
+    // 登录回包里的余额就是收益的起点；未知（null）的字段留给首次有效观测。
+    earnPrev.exp = toBaseline(exp) ?? -1;
+    earnPrev.gold = toBaseline(gold) ?? -1;
+    earnPrev.coupon = toBaseline(coupon) ?? -1;
+    const beanBaseline = goldBean == null ? null : Number(goldBean);
+    earnPrev.goldBean = Number.isSafeInteger(beanBaseline) && (beanBaseline as number) >= 0 ? (beanBaseline as number) : -1;
 
     // 同日重启：用持久化里的当日基线覆盖刚设置的登录基线，
     // 金币/经验当日增量跨重启继续累计，不从头算。
@@ -433,6 +499,7 @@ function getStats(statusData: any, userState: any, connected: boolean, limits: a
     if (connected) {
         updateStats(currentGold, currentExp);
         recomputeSessionTotals(currentGold, currentExp, currentCoupon, currentGoldBean);
+        observeEarnings({ exp: currentExp, gold: currentGold, coupon: currentCoupon, goldBean: currentGoldBean });
     }
 
     const operationsSnapshot: OperationsMap = { ...operations };
@@ -452,6 +519,7 @@ function getStats(statusData: any, userState: any, connected: boolean, limits: a
         sessionElapsedSeconds: Math.max(0, (Date.now() - sessionStartedAt) / 1000),
         operations: operationsSnapshot,
         ranchOperations: { ...ranchOperations },
+        farmDailyEarnings: currentDateKey ? earningsSnapshot() : null,
         sessionExpGained: session.expGained,
         sessionGoldGained: session.goldGained,
         sessionCouponGained: session.couponGained,

@@ -3,38 +3,25 @@ import { readFileSync } from 'node:fs'
 
 import test from 'node:test'
 
-const source = readFileSync(new URL('../src/views/Dashboard.vue', import.meta.url), 'utf8')
+const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8')
+const source = read('../src/views/Dashboard.vue')
+const header = read('../src/components/overview/FarmHeader.vue')
 
-function block(selector) {
-  const start = source.indexOf(`${selector} {`)
-  assert.notEqual(start, -1, `样式块 ${selector} 不存在`)
-  const end = source.indexOf('}', start)
-  return source.slice(start, end)
-}
+// 2026-12 起概览页整体移植 evolution：账号头改为 FarmHeader（风景卡 + 状态指示 + 提示槽），
+// 旧的 ov-avatar / ov-presence 头像与状态行已退役；下面保留的是仍需成立的行为约束。
 
-test('状态行排布退回 f5c7d25 之前：允许换行、无等宽固定列', () => {
-  const presence = block('.ov-presence')
-  assert.match(presence, /display:\s*flex/)
-  assert.match(presence, /flex-wrap:\s*wrap/, '恢复原始的可换行排布')
-  assert.doesNotMatch(presence, /overflow:\s*hidden/, '不再用裁剪兜底')
-  assert.doesNotMatch(source, /ov-presence__digit/, '等宽固定宽度已移除')
-  assert.doesNotMatch(source, /ov-presence__uptime/, '离线占位段已移除')
-  assert.doesNotMatch(source, /ov-presence__platform/, '平台标签固定列已移除')
+test('账号头使用 FarmHeader，运行信息放在提示槽并允许换行', () => {
+  assert.match(source, /import FarmHeader from '@\/components\/overview\/FarmHeader\.vue'/)
+  assert.match(source, /<FarmHeader :title="displayName" :level="status\?\.status\?\.level" :state="accountState" :active="connected">/)
+  assert.match(source, /<template #hint>[\s\S]*?已运行 \{\{ formatDuration\(localUptime\) \}\}/)
+  assert.match(header, /<div class="flex flex-wrap items-center gap-x-2 gap-y-1\.5">/, '提示槽容器允许换行')
+  for (const legacy of ['ov-presence__digit', 'ov-presence__uptime', 'ov-presence__platform', 'class="ov-presence"'])
+    assert.doesNotMatch(source, new RegExp(legacy), `旧状态行实现不应残留：${legacy}`)
 })
 
 test('「已运行」与平台标签恢复按数据显隐', () => {
-  assert.match(source, /v-if="isOnline" class="ov-presence__item"><span class="i-carbon-time" \/>已运行/)
-  assert.match(source, /v-if="platformLabel" class="ov-presence__item">\{\{ platformLabel \}\}/)
-})
-
-test('PC 端已运行仍与在线图标同一行，只有手机端才换行', () => {
-  assert.match(source, /class="ov-presence__meta"/, '运行信息需要收成一组')
-  const base = block('.ov-presence__meta')
-  assert.match(base, /display:\s*inline-flex/)
-  assert.match(base, /flex-wrap:\s*nowrap/, '整组不能被拆散')
-  assert.doesNotMatch(base, /flex:\s*0 0 100%/, '基础规则不能强制换行，PC 端保持原排布')
-  const phone = source.slice(source.lastIndexOf('@media (max-width: 639px)'))
-  assert.match(phone, /\.ov-presence__meta\s*\{[\s\S]*?flex:\s*0 0 100%/, '639px 以下整组独占第二行')
+  assert.match(source, /<span v-if="connected" class="runtime inline-flex items-center gap-1\.5 whitespace-nowrap text-xs tabular-nums">\s*<span class="i-carbon-time" \/>已运行/)
+  assert.match(source, /<span v-if="platformLabel" class="runtime inline-flex items-center gap-1\.5 text-xs">\{\{ platformLabel \}\}<\/span>/)
 })
 
 test('已运行时长单调递增：不再用每秒自增 + 整包覆盖的双写', () => {
@@ -42,11 +29,13 @@ test('已运行时长单调递增：不再用每秒自增 + 整包覆盖的双�
   assert.match(source, /const localUptime = computed\(/, 'localUptime 应为 computed（锚点 + 本地时间差）')
   assert.match(source, /uptimeAnchorSec/, '需要有服务端锚点')
   assert.match(source, /uptimeAnchorAt/, '需要记录锚点接收时刻')
+  assert.match(source, /countdownNow\.value = Date\.now\(\)/, '每秒只更新本地时钟')
 })
 
 test('账号重启导致 uptime 归零时必须允许重新锚定', () => {
   assert.match(source, /rolledBack/, '需要区分抖动回退与重启归零')
   assert.match(source, /next \+ 60 < projected/, '大幅回退（重启）应重新锚定，而不是被单调保护挡住')
+  assert.match(source, /if \(!rolledBack && next \+ 0\.5 < projected\)\s*return/, '小幅抖动直接忽略')
 })
 
 test('平台标签缓存：账号列表刷新失败的瞬间不闪掉', () => {

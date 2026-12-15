@@ -1,84 +1,134 @@
 <script setup lang="ts">
 import { useIntervalFn } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import AccountCareerModal from '@/components/AccountCareerModal.vue'
+import AccountModal from '@/components/AccountModal.vue'
+import CheckCountdowns from '@/components/CheckCountdowns.vue'
+import DailyEarnings from '@/components/DailyEarnings.vue'
 import LevelForecast from '@/components/LevelForecast.vue'
+import FarmHeader from '@/components/overview/FarmHeader.vue'
+import RequestProfile from '@/components/overview/RequestProfile.vue'
+import ResourceBalances from '@/components/overview/ResourceBalances.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
 import RunLogCard from '@/components/RunLogCard.vue'
-import EmptyState from '@/components/ui/EmptyState.vue'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
 import { getPlatformLabel, useAccountStore } from '@/stores/account'
 import { useBagStore } from '@/stores/bag'
 import { useIllustratedStore } from '@/stores/illustrated'
 import { useStatusStore } from '@/stores/status'
-import { partitionOperations } from '@/utils/dashboard-operations'
+import { useToastStore } from '@/stores/toast'
+import { AUTOMATION_CATEGORY_LABELS, getDailyEventCategory } from '@/utils/automation-observability'
+import { formatDuration } from '@/utils/duration'
+import { createRequestGuard } from '@/utils/request-guard'
 
+/**
+ * 农场概览页：完整移植自 evolution `views/Dashboard.vue`（农场头部风景卡 / 下次检查倒计时 /
+ * 资产与库存 / 连接详情 / 运行日志 / 农场收益 / 今日统计 / 重点监控 / 今日事件），
+ * 数据面按本地版适配：
+ * - 账号状态用本地版 runtimeState / reloginAt / wxCanRecover，重新登录走 /api/accounts/:id/start，
+ *   重新扫码走本地版 AccountModal（evolution 为 AccountDialog）；
+ * - 运行日志用本地版 status store 的实时日志 + 账号日志合并；
+ * - 钻石余额来自本地版 /api/diamond；保留本地版独有的升级预估（LevelForecast）与个人页（生涯）入口。
+ */
 const statusStore = useStatusStore()
 const accountStore = useAccountStore()
 const bagStore = useBagStore()
-const illustratedStore = useIllustratedStore()
+const toastStore = useToastStore()
+
 const {
-  status,
-  diamondBalance,
+  status: rawStatus,
   realtimeConnected,
+  currentStatusReady,
+  diamondBalance,
 } = storeToRefs(statusStore)
+const status = computed(() => currentStatusReady.value ? rawStatus.value : null)
 const { currentAccountId, currentAccount } = storeToRefs(accountStore)
-const isOnline = computed(() => !!currentAccount.value?.running && status.value?.connection?.connected === true)
-const { dashboardItems } = storeToRefs(bagStore)
-const { data: illustratedData } = storeToRefs(illustratedStore)
-const lastBagFetchAt = ref(0)
+const reloginBusy = ref(false)
+const showReloginModal = ref(false)
 
-const displayName = computed(() => {
+// UI 操作代次：新扫码取代进行中的直接重登反馈（账号锁/后台代次各自独立处理），统一走请求守卫。
+const loginGuard = createRequestGuard()
+
+async function reloginFromHome() {
   const account = accountStore.currentAccount
-
-  // Try to use nickname from status (game server)
-  const gameName = status.value?.status?.name
-  if (gameName) {
-    // 如果有备注，显示为“昵称（备注）”
-    if (account?.name && account.name !== gameName) {
-      return `${gameName} (${account.name})`
+  if (!account || reloginBusy.value || showReloginModal.value)
+    return
+  reloginBusy.value = true
+  const flow = loginGuard.next()
+  const requestedAccountId = String(account.id)
+  try {
+    // 本地版：重新登录 = 重新启动账号进程（微信账号会先自动续期 Code）。
+    const { data } = await api.post(`/api/accounts/${requestedAccountId}/start`)
+    if (loginGuard.isStale(flow) || String(accountStore.currentAccount?.id ?? '') !== requestedAccountId)
+      return
+    if (data?.ok) {
+      toastStore.success('已提交登录')
+      void Promise.allSettled([statusStore.fetchStatus(requestedAccountId), accountStore.fetchAccounts()])
+      return
     }
-    return gameName
+    toastStore.error(getApiErrorMessage(data, '连接恢复尚未完成，请稍后重试'))
   }
-
-  // Check login status
-  if (!status.value?.connection?.connected) {
-    if (account) {
-      // 如果有备注和昵称，显示为“昵称（备注）”
-      if (account.name && account.nick && account.name !== account.nick) {
-        return `${account.nick} (${account.name})`
-      }
-      return account.name || account.nick || '未登录'
+  catch (error: any) {
+    if (!loginGuard.isStale(flow) && String(accountStore.currentAccount?.id ?? '') === requestedAccountId) {
+      if (error?.response?.data?.needsRescan === true)
+        showReloginModal.value = true
+      else
+        toastStore.error(getApiErrorMessage(error, '暂时无法恢复连接，请稍后重试'))
     }
-    return '未登录'
   }
+  finally {
+    if (!loginGuard.isStale(flow))
+      reloginBusy.value = false
+  }
+}
 
-  // Fallback to account name (usually ID) or '未命名'
-  if (account) {
-    // 如果有备注和昵称，显示为“昵称（备注）”
-    if (account.name && account.nick && account.name !== account.nick) {
-      return `${account.nick} (${account.name})`
-    }
-    return account.name || account.nick || '未命名'
-  }
-  return '未命名'
+// 显式重新扫码授权：直接为当前账号打开本地版账号弹窗（在线也可用）。
+// 取代进行中的直接重登：其迟到成功/失败都被忽略，旧 finally 不再动 busy。
+function rescanFromHome() {
+  const account = accountStore.currentAccount
+  if (!account || account.platform !== 'wx')
+    return
+  loginGuard.invalidate()
+  reloginBusy.value = false
+  showReloginModal.value = true
+}
+
+// 微信账号凭据已失效且无法免扫码恢复：提示重新扫码。
+const currentAccountNeedsRescan = computed(() => {
+  const account = currentAccount.value as any
+  return !!(account && account.platform === 'wx' && account.wxCanRecover === false
+    && account.running !== false && !connected.value)
 })
 
-// Exp Rate & Time to Level
-const expRate = computed(() => {
-  const gain = status.value?.sessionExpGained || 0
-  const uptime = status.value?.sessionElapsedSeconds ?? status.value?.uptime ?? 0
-  if (!uptime)
-    return '0/时'
-  const hours = uptime / 3600
-  const rate = hours > 0 ? (gain / hours) : 0
-  return `${Math.floor(rate)}/时`
-})
+// 扫码保存成功：刷新账号列表；仅当保存的就是当前账号时清它的旧状态
+// 显示缓存并等待新状态（打开 QR 或保存失败都不清，保留旧正常显示）
+async function onAccountSaved() {
+  showReloginModal.value = false
+  const savedId = String(accountStore.currentAccount?.id ?? '')
+  // 先清当前账号旧状态再刷新列表：授权已保存落盘，列表刷新失败也不得把
+  // 已保存当失败回滚显示（不重开 QR、不清别的账号）
+  statusStore.clearAccountScopedData()
+  bagStore.clearBag()
+  resetDashboardState()
+  try {
+    await accountStore.fetchAccounts()
+  }
+  catch { /* 账号列表刷新失败有界处理：缓存已清，等 realtime / 下次轮询补齐 */ }
+  if (savedId && savedId === String(currentAccountId.value))
+    await Promise.allSettled([statusStore.fetchStatus(savedId), refresh()])
+}
+const { dashboardItems } = storeToRefs(bagStore)
+const illustratedStore = useIllustratedStore()
+const { data: illustratedData } = storeToRefs(illustratedStore)
 
-// Fertilizer & Collection
-const fertilizerNormal = computed(() => dashboardItems.value.find((i: any) => Number(i.id) === 1011))
-const fertilizerOrganic = computed(() => dashboardItems.value.find((i: any) => Number(i.id) === 1012))
-// 库存里的图鉴改用「已解锁 / 总条目」口径，与图鉴页面完全一致：
+const lastBagFetchAt = ref(0)
+const currentAccountDisconnected = computed(() =>
+  currentStatusReady.value && !status.value?.connection?.connected,
+)
+
+// 库存里的图鉴用「已解锁 / 总条目」口径，与图鉴页面完全一致：
 // 作物图鉴对应 /api/illustrated 的 crop，超变图鉴对应 mutant。
 function illustratedFraction(book: any): string {
   const items: any[] = Array.isArray(book?.items) ? book.items : []
@@ -88,33 +138,39 @@ function illustratedFraction(book: any): string {
 }
 const cropIllustratedFraction = computed(() => illustratedFraction(illustratedData.value?.crop))
 const mutantIllustratedFraction = computed(() => illustratedFraction(illustratedData.value?.mutant))
+/** 资产卡库存区的额外条目：图鉴分数接在化肥之后。 */
+const inventoryExtras = computed(() => [
+  { label: '作物图鉴', value: cropIllustratedFraction.value },
+  { label: '超变图鉴', value: mutantIllustratedFraction.value },
+])
 
-function formatBucketTime(item: any) {
-  if (!item)
-    return '0.0h'
-  if (item.hoursText)
-    return item.hoursText.replace('小时', 'h')
-  const count = Number(item.count || 0)
-  return `${(count / 3600).toFixed(1)}h`
-}
+const displayName = computed(() => {
+  const account = currentAccount.value
+  const label = account?.name?.trim()
+  const name = String(status.value?.status?.name || account?.nick || '').trim()
+  if (label && name && name !== label)
+    return `${name} (${label})`
+  return name || label || (account ? '未命名' : '尚未选择账号')
+})
+const connected = computed(() => {
+  const account = currentAccount.value
+  if (!account || account.running === false)
+    return false
+  return status.value?.connection ? status.value.connection.connected === true : false
+})
+/** 平台标签缓存为 ref：账号列表刷新失败的瞬间不会闪掉。 */
+const platformLabel = ref('')
+watch(() => currentAccount.value?.platform, (platform) => {
+  const label = getPlatformLabel(platform)
+  if (label)
+    platformLabel.value = label
+}, { immediate: true })
 
-// Next Check Countdown —— 旧版四项：农场巡查 / 好友帮助 / 好友偷菜 / 奶茶自动化
-const nextFarmCheck = ref('--:--:--')
-const nextHelpCheck = ref('--:--:--')
-const nextStealCheck = ref('--:--:--')
-const countdownNow = ref(Date.now())
 /**
- * 「已运行」时长。
- *
- * 旧实现是一个 ref：每秒 `localUptime++`，同时每 10s 被整包 status 的
- * `uptime`（其实还是后端进程的 process.uptime）覆盖回去。两个来源来回
- * 覆盖，数字会忽进忽退，长度一变整行就换行错位，看起来就是「位置跳来跳去」。
- *
- * 现在改成「服务端锚点 + 本地时间差」的 computed：
- * - 单调递增，不会被覆盖回退；
- * - 每秒只按本地时钟算，不依赖推送节奏；
- * - 服务端值只作为锚点，且只接受明显推进的锚点，避免取整造成 ±1 抖动。
+ * 「已运行」时长：服务端锚点 + 本地时间差的 computed，天然单调递增，
+ * 不会被每 10s 的整包 status 与每秒自增来回覆盖。
  */
+const countdownNow = ref(Date.now())
 const uptimeAnchorSec = ref(0)
 const uptimeAnchorAt = ref(0)
 const localUptime = computed(() => {
@@ -123,111 +179,9 @@ const localUptime = computed(() => {
   const drift = Math.max(0, (countdownNow.value - uptimeAnchorAt.value) / 1000)
   return Math.floor(uptimeAnchorSec.value + drift)
 })
-const farmCountdownTotal = ref(1)
-const helpCountdownTotal = ref(1)
-const stealCountdownTotal = ref(1)
-let localNextFarmRemainSec = 0
-let localNextHelpRemainSec = 0
-let localNextStealRemainSec = 0
-let farmQuiet = false
-let friendQuiet = false
-let helpEnabled = true
-let stealEnabled = true
-
-function syncCountdownTotal(total: typeof farmCountdownTotal, remain: number, previousRemain: number) {
-  if (remain > previousRemain || total.value <= 1)
-    total.value = Math.max(1, remain)
-}
-
-function getCountdownProgress(remain: number, total: number) {
-  return Math.max(0, Math.min(100, (remain / Math.max(1, total)) * 100))
-}
-
-/** 环形进度：与桌面副本一致，用 conic-gradient 画圆环，外圈颜色按模块区分。 */
-function getCountdownRingStyle(remain: number, total: number, color: string) {
-  const progress = getCountdownProgress(remain, total)
-  return {
-    background: `conic-gradient(${color} ${progress}%, color-mix(in srgb, ${color} 14%, transparent) 0)`,
-  }
-}
-
-function updateCountdowns() {
-  countdownNow.value = Date.now()
-  if (!status.value?.connection?.connected) {
-    nextFarmCheck.value = '账号未登录'
-    nextHelpCheck.value = '账号未登录'
-    nextStealCheck.value = '账号未登录'
-    return
-  }
-
-  // 「已运行」不再在这里自增：它由 localUptime computed 依据
-  // countdownNow（本函数首行已更新）与服务端锚点算出，天然单调递增。
-  if (farmQuiet) {
-    nextFarmCheck.value = '静默中'
-  }
-  else if (localNextFarmRemainSec > 0) {
-    localNextFarmRemainSec--
-    nextFarmCheck.value = formatDuration(localNextFarmRemainSec)
-  }
-  else {
-    nextFarmCheck.value = '检查中...'
-  }
-
-  if (!helpEnabled) {
-    nextHelpCheck.value = '已关闭'
-  }
-  else if (friendQuiet) {
-    nextHelpCheck.value = '静默中'
-  }
-  else if (localNextHelpRemainSec > 0) {
-    localNextHelpRemainSec--
-    nextHelpCheck.value = formatDuration(localNextHelpRemainSec)
-  }
-  else {
-    nextHelpCheck.value = '检查中...'
-  }
-
-  if (!stealEnabled) {
-    nextStealCheck.value = '已关闭'
-  }
-  else if (friendQuiet) {
-    nextStealCheck.value = '静默中'
-  }
-  else if (localNextStealRemainSec > 0) {
-    localNextStealRemainSec--
-    nextStealCheck.value = formatDuration(localNextStealRemainSec)
-  }
-  else {
-    nextStealCheck.value = '检查中...'
-  }
-}
-
-watch(() => status.value?.nextChecks, (nextChecks) => {
-  countdownNow.value = Date.now()
-  if (nextChecks) {
-    const farmRemainSec = Number(nextChecks.farmRemainSec) || 0
-    const helpRemainSec = Number(nextChecks.helpRemainSec ?? nextChecks.friendRemainSec) || 0
-    const stealRemainSec = Number(nextChecks.stealRemainSec ?? nextChecks.friendRemainSec) || 0
-    syncCountdownTotal(farmCountdownTotal, farmRemainSec, localNextFarmRemainSec)
-    syncCountdownTotal(helpCountdownTotal, helpRemainSec, localNextHelpRemainSec)
-    syncCountdownTotal(stealCountdownTotal, stealRemainSec, localNextStealRemainSec)
-    localNextFarmRemainSec = farmRemainSec
-    localNextHelpRemainSec = helpRemainSec
-    localNextStealRemainSec = stealRemainSec
-    farmQuiet = !!nextChecks.farmQuiet
-    friendQuiet = !!(nextChecks.friendQuiet ?? nextChecks.helpQuiet ?? nextChecks.stealQuiet)
-    helpEnabled = nextChecks.helpEnabled !== false
-    stealEnabled = nextChecks.stealEnabled !== false
-    updateCountdowns()
-  }
-}, { immediate: true })
-
 /**
- * 服务端只作为锚点：明显推进才接受，避免整包推送到来时间与每秒自增互相覆盖。
- *
- * 但账号重启（或掉线后换新 worker）时 uptime 会归零，那也必须跟着归零，
- * 否则「已运行」会一直卡着重启前的数字。用「回退幅度」区分两种情况：
- * 小幅回退（< 60s）是取整/网络延迟造成的抖动，忽略；大幅回退视为重启，重新锚定。
+ * 服务端只作为锚点：明显推进才接受。小幅回退（< 60s）是取整/网络延迟抖动，忽略；
+ * 大幅回退视为账号重启（uptime 归零），重新锚定。
  */
 watch(() => status.value?.uptime, (uptime) => {
   const next = Number(uptime)
@@ -238,96 +192,152 @@ watch(() => status.value?.uptime, (uptime) => {
     ? uptimeAnchorSec.value + Math.max(0, (anchorAt - uptimeAnchorAt.value) / 1000)
     : 0
   const rolledBack = next + 60 < projected
-  // 允许 0.5s 的浮点/取整误差；不属于重启的小幅回退直接忽略，保证数字单调。
   if (!rolledBack && next + 0.5 < projected)
     return
   uptimeAnchorSec.value = next
   uptimeAnchorAt.value = anchorAt
 }, { immediate: true })
+const recoveryText = computed(() => {
+  const account = currentAccount.value as any
+  if (connected.value || !account || account.running === false)
+    return ''
+  if (account.runtimeState === 'logging_in')
+    return '登录中'
+  if (account.runtimeState === 'relogin_waiting') {
+    const at = Number(account.reloginAt || 0)
+    return at > 0
+      ? `等待重连 · 预计 ${new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}`
+      : '等待重连'
+  }
+  return ''
+})
+const accountState = computed(() => {
+  const account = currentAccount.value as any
+  if (!account)
+    return currentAccountId.value || accountStore.loading ? '加载账号中' : '暂无账号'
+  if (connected.value)
+    return '在线'
+  if (currentAccountNeedsRescan.value)
+    return '需要重新扫码'
+  if (account.running === false)
+    return '已停止'
+  if (recoveryText.value)
+    return account.runtimeState === 'logging_in' ? '登录中' : '等待重连'
+  return currentStatusReady.value ? '离线' : '检查中'
+})
 
-/** 切换账号时立刻清空，避免短暂显示上一个账号的运行时长。 */
-watch(currentAccountId, () => {
+const expRate = computed(() => {
+  const gain = status.value?.sessionExpGained || 0
+  const uptime = status.value?.sessionElapsedSeconds ?? status.value?.uptime ?? 0
+  if (!uptime)
+    return '0/小时'
+  const rate = gain / (uptime / 3600)
+  return `${Math.floor(rate)}/小时`
+})
+
+const timeToLevel = computed(() => {
+  const gain = status.value?.sessionExpGained || 0
+  const uptime = status.value?.sessionElapsedSeconds ?? status.value?.uptime ?? 0
+  const current = status.value?.levelProgress?.current || 0
+  const needed = status.value?.levelProgress?.needed || 0
+
+  if (!needed || !uptime || gain <= 0)
+    return ''
+
+  const ratePerHour = gain / (uptime / 3600)
+  if (ratePerHour <= 0)
+    return ''
+
+  const expNeeded = Math.max(0, needed - current)
+  const minsToLevel = expNeeded / (ratePerHour / 60)
+
+  if (minsToLevel < 60)
+    return `约 ${Math.ceil(minsToLevel)} 分钟后升级`
+  return `约 ${(minsToLevel / 60).toFixed(1)} 小时后升级`
+})
+
+const uptimeAnchorReset = () => {
   uptimeAnchorSec.value = 0
   uptimeAnchorAt.value = 0
-})
+}
+const slowdownActive = ref(false)
+const slowdownRemainSec = ref(0)
+const slowdownDelaySec = ref(0)
+const slowdownClearing = ref(false)
 
-/**
- * 平台标签缓存：账号列表刷新失败的瞬间 currentAccount 会变 undefined，
- * 直接绑 computed 会让「微信 / QQ」这两个字短暂消失，后面元素跟着左移。
- */
-const platformLabel = ref('')
-watch(() => accountStore.currentAccount?.platform, (platform) => {
-  const label = getPlatformLabel(platform)
-  if (label)
-    platformLabel.value = label
-}, { immediate: true })
+interface WatchlistRipe {
+  gid: number
+  name: string
+  ripeAt: number
+  remainSec: number
+  inWindow: boolean
+  matured?: boolean
+}
+const watchlistRipe = ref<WatchlistRipe[]>([])
+const watchlistWindowMinutes = ref(1)
+const lastRipeAtByGid = new Map<number, number>()
 
-/** 与旧版一致：状态就绪且连接在线时才展示真实倒计时。 */
-const checksReady = computed(() => !!status.value && !statusStore.error && status.value?.connection?.connected === true)
-
-const syncLabel = computed(() => {
-  if (!currentAccountId.value)
-    return '未选择账号'
-  if (statusStore.error)
-    return '同步失败'
-  if (!status.value)
-    return '正在同步'
-  if (!status.value?.connection?.connected)
-    return '账号未连接'
-  return realtimeConnected.value ? '实时同步中' : '轮询同步中'
-})
-
-interface DashboardCheck {
-  key: string
-  label: string
-  icon: string
-  time: string
-  progress: number
-  description?: string
+// 快照与计时器隔离。只对本轮仍在名单内的目标保留更早的有效成熟时间。
+function updateWatchlist(rows: WatchlistRipe[]) {
+  const now = Date.now()
+  const current = new Set(rows.map(row => row.gid))
+  for (const gid of lastRipeAtByGid.keys()) {
+    if (!current.has(gid))
+      lastRipeAtByGid.delete(gid)
+  }
+  watchlistRipe.value = rows.map((row) => {
+    const previous = lastRipeAtByGid.get(row.gid) || 0
+    const ripeAt = !row.matured && previous > now && row.ripeAt > previous ? previous : row.ripeAt
+    lastRipeAtByGid.set(row.gid, ripeAt)
+    return { ...row, ripeAt }
+  })
+  tickWatchlist(now)
 }
 
-const countdowns = computed((): DashboardCheck[] => [
-  {
-    key: 'farm',
-    label: '农场',
-    icon: 'i-carbon-sprout',
-    time: nextFarmCheck.value,
-    progress: getCountdownProgress(localNextFarmRemainSec, farmCountdownTotal.value),
-  },
-  {
-    key: 'help',
-    label: '帮助',
-    icon: 'i-carbon-user-multiple',
-    time: nextHelpCheck.value,
-    progress: helpEnabled ? getCountdownProgress(localNextHelpRemainSec, helpCountdownTotal.value) : 0,
-    description: helpEnabled ? '与偷菜同轮好友巡查' : '好友帮助已关闭',
-  },
-  {
-    key: 'steal',
-    label: '偷菜',
-    icon: 'i-carbon-run',
-    time: nextStealCheck.value,
-    progress: stealEnabled ? getCountdownProgress(localNextStealRemainSec, stealCountdownTotal.value) : 0,
-    description: stealEnabled ? '与帮助同轮好友巡查' : '好友偷菜已关闭',
-  },
-])
-
-function formatDuration(seconds: number) {
-  if (seconds <= 0)
-    return '00:00:00'
-  const d = Math.floor(seconds / 86400)
-  const h = Math.floor((seconds % 86400) / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = Math.floor(seconds % 60)
-
-  const pad = (n: number) => n.toString().padStart(2, '0')
-
-  if (d > 0)
-    return `${d}天 ${pad(h)}:${pad(m)}:${pad(s)}`
-  return `${pad(h)}:${pad(m)}:${pad(s)}`
+function tickWatchlist(now: number) {
+  for (const row of watchlistRipe.value) {
+    row.remainSec = Math.max(0, Math.ceil((row.ripeAt - now) / 1000))
+    row.inWindow = row.remainSec <= watchlistWindowMinutes.value * 60
+    row.matured = row.remainSec <= 0
+  }
 }
 
-// 动作统计元信息按老版本全量恢复（今日统计面板）。
+async function clearSlowdown() {
+  if (!currentAccountId.value || slowdownClearing.value)
+    return
+  slowdownClearing.value = true
+  try {
+    const { data } = await api.post('/api/breaker/clear', {}, {
+      headers: { 'x-account-id': currentAccountId.value },
+    })
+    if (data?.ok) {
+      if (data.data?.cleared) {
+        toastStore.success('异常降速已取消，恢复正常巡查节奏')
+        slowdownActive.value = false
+      }
+      else {
+        toastStore.info('当前没有生效中的异常降速')
+      }
+    }
+  }
+  catch (err: any) {
+    toastStore.warning(getApiErrorMessage(err, '取消失败'))
+  }
+  finally {
+    slowdownClearing.value = false
+  }
+}
+
+function resetDashboardState() {
+  lastBagFetchAt.value = 0
+  uptimeAnchorReset()
+  lastRipeAtByGid.clear()
+  slowdownActive.value = false
+  slowdownRemainSec.value = 0
+  slowdownDelaySec.value = 0
+  watchlistRipe.value = []
+}
+
 const OP_META: Record<string, { label: string, icon: string, color: string }> = {
   harvest: { label: '收获', icon: 'i-carbon-crop-growth', color: 'text-green-500' },
   water: { label: '浇水', icon: 'i-carbon-rain-drop', color: 'text-blue-400' },
@@ -336,6 +346,7 @@ const OP_META: Record<string, { label: string, icon: string, color: string }> = 
   farming: { label: '一键务农', icon: 'i-carbon-clean', color: 'text-teal-500' },
   fertilize: { label: '施肥', icon: 'i-carbon-chemistry', color: 'text-emerald-500' },
   plant: { label: '种植', icon: 'i-carbon-tree', color: 'text-lime-500' },
+  remove: { label: '铲除', icon: 'i-carbon-trash-can', color: 'text-stone-500' },
   steal: { label: '偷菜', icon: 'i-carbon-run', color: 'text-orange-500' },
   helpWater: { label: '帮浇水', icon: 'i-carbon-rain-drop', color: 'text-blue-300' },
   goldenBugClear: { label: '清黄金虫', icon: 'i-carbon-clean', color: 'text-amber-500' },
@@ -348,26 +359,38 @@ const OP_META: Record<string, { label: string, icon: string, color: string }> = 
 }
 
 const filteredOperations = computed(() => {
-  const ops = status.value?.operations || {}
+  const operations = status.value?.operations || {}
   const result: Record<string, number> = {}
-  for (const key of Object.keys(ops)) {
-    if (key !== 'upgrade' && key !== 'levelUp') {
-      result[key] = ops[key]
-    }
+
+  for (const key of Object.keys(operations)) {
+    if (key !== 'upgrade' && key !== 'levelUp')
+      result[key] = operations[key]
   }
+
   return result
 })
 
-// 老版本今日统计：主动作按次数排序展示，无记录的收进折叠区。
-const operationGroups = computed(() => partitionOperations(filteredOperations.value))
+function updateRuntimeCounters() {
+  countdownNow.value = Date.now()
+  // 「已运行」由 localUptime computed 依据本地时钟与服务端锚点算出，这里不再自增。
+  if (!connected.value)
+    return
+  tickWatchlist(Date.now())
+  if (slowdownActive.value && slowdownRemainSec.value > 0) {
+    slowdownRemainSec.value--
+    if (slowdownRemainSec.value <= 0)
+      slowdownActive.value = false
+  }
+}
 
-// 当日新增金币/经验/金豆/点券：四项都由后端按当日基线算好下发，跨重启与跨天均已处理。
-// 金币、金豆、点券是净值（消费会扣减），消费高于收益时为负数，不能 clamp 到 0；
-// 负数按资产「本次运行金币」的负向色展示。经验只增不减，仍保持非负。
-const todayGoldGained = computed(() => Number(status.value?.sessionGoldGained) || 0)
-const todayExpGained = computed(() => Math.max(0, Number(status.value?.sessionExpGained) || 0))
-const todayGoldBeanGained = computed(() => Number(status.value?.sessionGoldBeanGained) || 0)
-const todayCouponGained = computed(() => Number(status.value?.sessionCouponGained) || 0)
+watch(status, (snapshot) => {
+  slowdownActive.value = connected.value && snapshot?.slowdown?.active === true
+  slowdownRemainSec.value = snapshot?.slowdown?.remainSec || 0
+  slowdownDelaySec.value = snapshot?.slowdown?.recommendedDelaySec || 0
+  const wakeMin = Number(snapshot?.watchlistWakeBeforeMinutes)
+  watchlistWindowMinutes.value = wakeMin > 0 ? wakeMin : 1
+  updateWatchlist(connected.value && Array.isArray(snapshot?.watchlistRipe) ? snapshot.watchlistRipe : [])
+}, { immediate: true })
 
 function getOpName(key: string | number) {
   return OP_META[String(key)]?.label || String(key)
@@ -381,163 +404,224 @@ function getOpColor(key: string | number) {
   return OP_META[String(key)]?.color || 'text-gray-400'
 }
 
-const accountAvatar = computed(() => {
-  const account = accountStore.currentAccount
-  if (!account)
-    return ''
-  const live = String(status.value?.accountId || '') === String(account.id || '')
-    ? String(status.value?.status?.avatarUrl || '').trim()
-    : ''
-  return live || String(account.avatar || '').trim()
-})
-const failedAccountAvatar = ref('')
-
-watch(accountAvatar, () => {
-  failedAccountAvatar.value = ''
-})
-
-function handleAccountAvatarError(event: Event) {
-  failedAccountAvatar.value = (event.currentTarget as HTMLImageElement | null)?.getAttribute('src') || ''
-}
-
-function formatPlainNumber(value: unknown) {
-  const num = Number(value)
-  return Number.isFinite(num) ? num.toLocaleString('zh-CN') : '0'
-}
-
-function getExpPercent(p: any) {
-  if (!p || !p.needed)
+function getExpPercent(progress: any) {
+  if (!progress || !progress.needed)
     return 0
-  return Math.min(100, Math.max(0, (p.current / p.needed) * 100))
+  return Math.min(100, Math.max(0, (progress.current / progress.needed) * 100))
 }
 
-function formatAssetAmount(value: unknown) {
-  const amount = Number(value)
-  return Number.isFinite(amount) ? Math.max(0, Math.trunc(amount)).toLocaleString('zh-CN') : '0'
+/** 资产卡的数据面：本地版钻石余额来自独立接口，合并进余额对象。 */
+const balances = computed(() => ({ ...(status.value?.status || {}), diamond: diamondBalance.value }))
+
+interface DailyEvent {
+  id?: string
+  at: number
+  level: 'info' | 'warn' | 'error'
+  type: string
+  message: string
+  count?: number
+  category?: string
 }
 
-/** 大额资产紧凑显示：≥1万以万为单位，≥1亿以亿为单位（仅金币/金豆豆使用）。 */
-function formatCompactAsset(value: unknown) {
-  const amount = Number(value)
-  if (!Number.isFinite(amount))
-    return '0'
-  const n = Math.max(0, Math.trunc(amount))
-  const unitValue = (divisor: number) => {
-    const v = n / divisor
-    return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+const dailyEvents = ref<DailyEvent[]>([])
+const dailyEventsGuard = createRequestGuard({ accountId: () => currentAccountId.value })
+const dailyEventCategory = ref('')
+const dailyEventCategories = [{ label: '全部分类', value: '' }, ...Object.entries(AUTOMATION_CATEGORY_LABELS).map(([value, label]) => ({ label, value }))]
+const dailyEventPageSize = 50
+const dailyEventLimit = ref(dailyEventPageSize)
+const filteredDailyEvents = computed(() => dailyEvents.value.filter(event => !dailyEventCategory.value || getDailyEventCategory(event) === dailyEventCategory.value).reverse())
+const visibleDailyEvents = computed(() => filteredDailyEvents.value.slice(0, dailyEventLimit.value))
+watch(dailyEventCategory, () => {
+  dailyEventLimit.value = dailyEventPageSize
+})
+watch(currentAccountId, () => {
+  dailyEventCategory.value = ''
+  dailyEventLimit.value = dailyEventPageSize
+  dailyEvents.value = []
+  dailyEventsGuard.invalidate()
+})
+const downloadingDailyEvents = ref(false)
+const downloadingStealEvents = ref(false)
+
+async function fetchDailyEvents() {
+  if (!currentAccountId.value)
+    return
+  const requestedId = String(currentAccountId.value)
+  const ticket = dailyEventsGuard.next()
+  try {
+    const { data } = await api.get('/api/daily-events', { headers: { 'x-account-id': requestedId } })
+    if (!dailyEventsGuard.isStale(ticket) && data?.ok)
+      dailyEvents.value = data.data?.events || []
   }
-  if (n >= 1e8)
-    return `${unitValue(1e8)}亿`
-  if (n >= 1e4)
-    return `${unitValue(1e4)}万`
-  return n.toLocaleString('zh-CN')
+  catch { /* 事件日志拉取失败不影响面板 */ }
+}
+
+async function downloadDailyEventFile(endpoint: string, fallbackName: string, successMessage: string) {
+  const requestedId = String(currentAccountId.value)
+  const response = await api.get(endpoint, {
+    headers: { 'x-account-id': requestedId },
+    responseType: 'blob',
+  })
+  const disposition = String(response.headers?.['content-disposition'] || '')
+  const matchedName = disposition.match(/filename="?([\w.-]+)"?/i)?.[1]
+  const blob = response.data instanceof Blob
+    ? response.data
+    : new Blob([response.data], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = matchedName || fallbackName
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+  toastStore.success(successMessage)
+}
+
+async function downloadDailyEventLog() {
+  if (!currentAccountId.value || downloadingDailyEvents.value)
+    return
+
+  downloadingDailyEvents.value = true
+  try {
+    await downloadDailyEventFile(
+      '/api/daily-events/download',
+      `farm-events-${new Date().toISOString().slice(0, 10)}.txt`,
+      '今日事件日志已下载（内容已脱敏）',
+    )
+  }
+  catch (error: any) {
+    toastStore.error(`下载失败: ${getApiErrorMessage(error, '请求失败')}`)
+  }
+  finally {
+    downloadingDailyEvents.value = false
+  }
+}
+
+async function downloadStealEventLog() {
+  if (!currentAccountId.value || downloadingStealEvents.value)
+    return
+
+  downloadingStealEvents.value = true
+  try {
+    await downloadDailyEventFile(
+      '/api/daily-events/steal-download',
+      `farm-steal-events-${new Date().toISOString().slice(0, 10)}.txt`,
+      '偷菜/被偷日志已下载（保留好友昵称）',
+    )
+  }
+  catch (error: any) {
+    toastStore.error(`下载失败: ${getApiErrorMessage(error, '请求失败')}`)
+  }
+  finally {
+    downloadingStealEvents.value = false
+  }
+}
+
+const EVENT_LEVEL_STYLE: Record<string, string> = {
+  info: 'text-gray-600 dark:text-gray-300',
+  warn: 'text-amber-600 dark:text-amber-400',
+  error: 'text-red-600 dark:text-red-400',
+}
+const EVENT_TYPE_LABELS: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(AUTOMATION_CATEGORY_LABELS).map(([key, label]) => [`auto_${key}`, label])),
+  harvest: '收菜',
+  plant: '播种',
+  steal: '偷菜',
+  farming: '务农',
+  kickout: '被踢',
+  breaker: '熔断',
+  slowdown: '安全降速',
+  reconnect_failed: '重连失败',
+  harvest_failed: '收菜异常',
+  plant_failed: '播种异常',
+  farming_failed: '务农异常',
+}
+
+function formatEventTime(ts: number) {
+  const d = new Date(ts)
+  const pad = (v: number) => String(v).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
 async function refreshBag(force = false) {
-  if (!currentAccountId.value)
+  if (!currentAccountId.value || !currentAccount.value?.running || !currentStatusReady.value || !status.value?.connection?.connected)
     return
-  if (!currentAccount.value?.running)
-    return
-  if (!status.value?.connection?.connected)
-    return
-
   const now = Date.now()
   if (!force && now - lastBagFetchAt.value < 2500)
     return
+
   lastBagFetchAt.value = now
   await bagStore.fetchBag(currentAccountId.value)
 }
 
 // 图鉴解锁数每天变化很小，10 秒一次的 refresh 里按 60 秒节流，避免反复打两个重接口。
 let lastIllustratedFetchAt = 0
-async function refreshIllustrated(force = false) {
+async function refreshIllustrated() {
   const id = currentAccountId.value
   if (!id || !currentAccount.value?.running || !status.value?.connection?.connected)
     return
   const now = Date.now()
-  if (!force && now - lastIllustratedFetchAt < 60000)
+  if (now - lastIllustratedFetchAt < 60000)
     return
   lastIllustratedFetchAt = now
   await illustratedStore.fetch(String(id))
 }
 
-async function refreshDiamond() {
-  if (!currentAccountId.value || !currentAccount.value?.running)
-    return
-  if (!status.value?.connection?.connected)
-    return
-  await statusStore.fetchDiamond(currentAccountId.value)
-}
-
 async function refresh() {
-  if (currentAccountId.value) {
-    const acc = currentAccount.value
-    // 首屏时序：currentAccountId 是从持久化存储恢复的，进页面立刻就有值，
-    // 而 accounts 要等 fetchAccounts() 返回才有内容。原来这里 !acc 直接 return，
-    // 账号列表到位后又没有任何东西再触发 refresh，于是状态 / 背包 / 图鉴 / 钻石全空着，
-    // 表现为「首次打开部分数据不显示」。账号未就绪时先拉状态，
-    // 其余依赖 currentAccount.running 的数据交给 watch(currentAccount.id) 补齐。
-    if (!acc) {
-      if (!realtimeConnected.value)
-        await statusStore.fetchStatus(currentAccountId.value)
-      return
-    }
-
-    // 首次加载、断线兜底时走 HTTP；连接正常时优先走 WS 实时推送
-    if (!realtimeConnected.value) {
-      await statusStore.fetchStatus(currentAccountId.value)
-    }
-
-    // 日志由 RunLogPanel 自己按筛选条件拉取并轮询，这里只管状态与背包。
-    // 仅在账号已运行且连接就绪后拉背包，避免启动阶段触发500
-    await refreshBag()
-    await refreshIllustrated()
+  const id = currentAccountId.value
+  if (!id)
+    return
+  const acc = currentAccount.value
+  // 首屏时序：currentAccountId 从持久化存储恢复、进页面立刻有值，而 accounts 要等
+  // fetchAccounts() 返回才有内容。账号未就绪时先拉状态，其余依赖 running 的数据交给
+  // watch(currentAccount.id) 补齐，否则首屏状态一直空着。
+  if (!acc) {
+    if (!realtimeConnected.value)
+      await statusStore.fetchStatus(id)
+    return
   }
+  // 全局状态由侧栏订阅和轮询；运行日志由统一日志组件自己拉取，这里只管库存与事件。
+  await Promise.allSettled([
+    refreshBag(),
+    refreshIllustrated(),
+    fetchDailyEvents(),
+    statusStore.fetchDiamond(id),
+  ])
 }
 
-watch(currentAccountId, async () => {
-  diamondBalance.value = 0
-  await refresh()
-  await refreshDiamond()
+watch(currentAccountId, () => {
+  statusStore.clearAccountScopedData()
+  bagStore.clearBag()
+  resetDashboardState()
+  lastIllustratedFetchAt = 0
+  loginGuard.invalidate()
+  reloginBusy.value = false
+  showReloginModal.value = false
 })
 
-/**
- * 账号列表到位后补一次刷新。
- *
- * currentAccountId 是从持久化存储恢复的，进页面时就已经有值，
- * 所以 watch(currentAccountId) 不会触发；而 currentAccount 依赖 accounts，
- * 首屏那一刻必然还是 undefined。没有这个 watch，首屏的背包 / 图鉴 / 钻石
- * 会一直停在空状态，直到用户手动切一次账号。
- */
+watch(() => status.value?.connection?.connected, (connectedNow) => {
+  if (connectedNow) {
+    refreshBag(true)
+    void refreshIllustrated()
+  }
+})
+
+// 账号列表到位后补一次刷新：首屏 currentAccount 必然 undefined，没有这个 watch
+// 背包 / 图鉴 / 钻石会一直停在空状态，直到用户手动切一次账号。
 watch(() => currentAccount.value?.id, async (id, prev) => {
   if (!id || id === prev)
     return
   await refresh()
-  await refreshDiamond()
 })
 
-watch(() => status.value?.connection?.connected, (connected) => {
-  if (connected) {
-    refreshBag(true)
-    refreshDiamond()
-  }
-})
-
-function operationsEqual(next: Record<string, unknown> | null | undefined, prev: Record<string, unknown> | null | undefined) {
-  const nextOperations = next || {}
-  const prevOperations = prev || {}
-  const nextKeys = Object.keys(nextOperations)
-  const prevKeys = Object.keys(prevOperations)
-  return nextKeys.length === prevKeys.length && nextKeys.every(key => nextOperations[key] === prevOperations[key])
-}
-
-watch(() => status.value?.operations, (next, prev) => {
-  if (!realtimeConnected.value || operationsEqual(next, prev))
+watch(() => JSON.stringify(status.value?.operations || {}), (next, prev) => {
+  if (!realtimeConnected.value || next === prev)
     return
   refreshBag()
 })
 
-// 个人页（角色生涯）：入口只在首页头像，右上角账号菜单保持切换账号用途。
+// 个人页（角色生涯）：本地版独有入口，挂在头部状态行。
 const showCareerModal = ref(false)
 const careerLoading = ref(false)
 const careerError = ref('')
@@ -578,130 +662,106 @@ watch(currentAccountId, () => {
 
 onMounted(async () => {
   await refresh()
-  await refreshDiamond()
 })
 
-// Auto refresh fallback every 10s (WS 断开时回退 HTTP)
+onBeforeUnmount(() => {
+  dailyEventsGuard.invalidate()
+  loginGuard.invalidate()
+})
+
+// Auto refresh fallback every 10s (WS 断开或启用筛选时回退 HTTP)
 useIntervalFn(refresh, 10000)
 // Countdown timer (every 1s)
-useIntervalFn(updateCountdowns, 1000)
+useIntervalFn(updateRuntimeCounters, 1000)
 </script>
 
 <template>
-  <div class="page-stack flex flex-col gap-5">
-    <!-- Overview -->
-    <div class="overview-grid">
-      <!-- 账号：身份、在线状态与等级进度 -->
-      <section class="ov-card ov-account">
-        <div class="ov-account__head">
+  <div class="dashboard-content flex flex-col gap-4">
+    <div
+      v-if="slowdownActive"
+      class="flex flex-wrap items-center justify-between gap-3 border border-amber-300 rounded-lg bg-amber-50 px-4 py-3 dark:border-amber-700 dark:bg-amber-900/20"
+    >
+      <div class="flex items-center gap-2 text-sm text-amber-800 dark:text-amber-200">
+        <div class="i-carbon-warning-alt text-lg" />
+        <span>
+          请求异常降速中：普通巡查放缓到约 {{ slowdownDelaySec }} 秒级，自己收获、重点在线监控和成熟到点动作保持运行；约
+          <span class="font-bold font-mono">{{ formatDuration(slowdownRemainSec) }}</span>
+          后恢复常规节奏
+        </span>
+      </div>
+      <button
+        class="rounded bg-amber-500 px-3 py-1.5 text-xs text-white transition hover:bg-amber-600 disabled:opacity-50"
+        :disabled="slowdownClearing"
+        @click="clearSlowdown"
+      >
+        {{ slowdownClearing ? '取消中…' : '取消降速' }}
+      </button>
+    </div>
+    <div class="dashboard-cards grid gap-4">
+      <FarmHeader :title="displayName" :level="status?.status?.level" :state="accountState" :active="connected">
+        <template #hint>
+          <span v-if="connected" class="runtime inline-flex items-center gap-1.5 whitespace-nowrap text-xs tabular-nums">
+            <span class="i-carbon-time" />已运行 {{ formatDuration(localUptime) }}
+          </span>
+          <span v-if="platformLabel" class="runtime inline-flex items-center gap-1.5 text-xs">{{ platformLabel }}</span>
           <button
+            v-if="currentAccount"
             type="button"
-            class="ov-avatar"
-            :class="{ 'is-online': isOnline }"
-            :disabled="!currentAccountId"
-            aria-label="查看角色生涯"
-            title="查看角色生涯"
+            class="runtime inline-flex items-center gap-1.5 text-xs transition hover:text-[var(--theme-primary)]"
+            title="查看角色生涯记录"
             @click="openCareer"
           >
-            <img v-if="accountAvatar && accountAvatar !== failedAccountAvatar" :key="accountAvatar" :src="accountAvatar" alt="" @error="handleAccountAvatarError">
-            <span v-else class="i-carbon-user-avatar" />
-            <i class="ov-avatar__dot" />
+            <span class="i-carbon-user-avatar" />生涯记录
           </button>
-          <div class="ov-account__info min-w-0 flex-1">
-            <div class="ov-account__name-row">
-              <strong class="ov-account__name" :title="displayName">{{ displayName }}</strong>
-              <span class="ov-level">Lv.{{ status?.status?.level || 0 }}</span>
-            </div>
-            <div class="ov-presence">
-              <span class="ov-presence__state" :class="isOnline ? 'is-online' : 'is-offline'">{{ isOnline ? '在线' : '离线' }}</span>
-              <!-- 运行信息收成一组：PC 端与「在线」同行，手机端整组落到下一行，避免逐项各自换行走位。 -->
-              <span class="ov-presence__meta">
-                <span v-if="isOnline" class="ov-presence__item"><span class="i-carbon-time" />已运行 {{ formatDuration(localUptime) }}</span>
-                <span v-if="platformLabel" class="ov-presence__item">{{ platformLabel }}</span>
-              </span>
-            </div>
+        </template>
+        <div v-if="connected && status?.levelProgress?.needed" class="experience mt-4 max-w-sm">
+          <div class="flex flex-wrap items-baseline justify-between gap-1 text-xs">
+            <span>升级进度</span>
+            <strong class="tabular-nums">{{ status.levelProgress.current }} / {{ status.levelProgress.needed }}</strong>
+          </div>
+          <progress class="level-track" :value="getExpPercent(status.levelProgress)" max="100" aria-label="升级进度" />
+          <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            <span>经验 {{ expRate }}</span>
+            <span v-if="timeToLevel" title="按本次运行的经验获取速度估算，未计入尚未收获的作物">{{ timeToLevel }}</span>
+            <LevelForecast v-if="connected" class="forecast" :forecast="status?.levelForecast" />
           </div>
         </div>
-
-        <div class="ov-exp">
-          <div class="ov-exp__labels">
-            <span>经验</span>
-            <span class="ov-exp__value">
-              {{ formatPlainNumber(status?.levelProgress?.current) }} / {{ status?.levelProgress?.needed ? formatPlainNumber(status.levelProgress.needed) : '?' }}
-              <b>{{ Math.floor(getExpPercent(status?.levelProgress)) }}%</b>
-            </span>
-          </div>
-          <div class="ov-exp__track">
-            <div class="ov-exp__bar" :style="{ width: `${getExpPercent(status?.levelProgress)}%` }" />
-          </div>
-        </div>
-
-        <div class="ov-account__foot">
-          <span>本次经验/时 <b>{{ expRate }}</b></span>
-          <LevelForecast v-if="isOnline" class="ov-forecast" :forecast="status?.levelForecast" />
-        </div>
-      </section>
-
-      <!-- 资产 -->
-      <section class="ov-card">
-        <h3 class="ov-card__title">
-          资产
-        </h3>
-        <div class="ov-tiles">
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-coins text-yellow-500" />金币</span>
-            <strong class="ov-tile__value">{{ formatCompactAsset(status?.status?.gold) }}</strong>
-            <small v-if="(status?.runGoldGained || 0) !== 0" class="ov-tile__delta" :class="(status?.runGoldGained || 0) > 0 ? 'is-up' : 'is-down'">
-              本次 {{ (status?.runGoldGained || 0) > 0 ? '+' : '' }}{{ formatPlainNumber(status?.runGoldGained) }}
-            </small>
-          </div>
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-ticket-alt text-emerald-500" />点券</span>
-            <strong class="ov-tile__value">{{ formatAssetAmount(status?.status?.coupon) }}</strong>
-            <small v-if="(status?.runCouponGained || 0) !== 0" class="ov-tile__delta" :class="(status?.runCouponGained || 0) > 0 ? 'is-up' : 'is-down'">
-              本次 {{ (status?.runCouponGained || 0) > 0 ? '+' : '' }}{{ formatPlainNumber(status?.runCouponGained) }}
-            </small>
-          </div>
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-seedling text-amber-500" />金豆豆</span>
-            <strong class="ov-tile__value">{{ formatCompactAsset(status?.status?.goldBean) }}</strong>
-          </div>
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-gem text-cyan-500" />钻石</span>
-            <strong class="ov-tile__value">{{ formatAssetAmount(diamondBalance) }}</strong>
-          </div>
-        </div>
-      </section>
-
-      <!-- 库存：化肥容器与收藏点 -->
-      <section class="ov-card">
-        <h3 class="ov-card__title">
-          库存
-        </h3>
-        <div class="ov-tiles">
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-flask text-emerald-500" />普通化肥</span>
-            <strong class="ov-tile__value">{{ formatBucketTime(fertilizerNormal) }}</strong>
-          </div>
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-vial text-emerald-500" />有机化肥</span>
-            <strong class="ov-tile__value">{{ formatBucketTime(fertilizerOrganic) }}</strong>
-          </div>
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-bookmark text-violet-400" />作物图鉴</span>
-            <strong class="ov-tile__value">{{ cropIllustratedFraction }}</strong>
-          </div>
-          <div class="ov-tile">
-            <span class="ov-tile__label"><span class="i-fas-gem text-violet-400" />超变图鉴</span>
-            <strong class="ov-tile__value">{{ mutantIllustratedFraction }}</strong>
-          </div>
-        </div>
-      </section>
+        <p v-else-if="currentAccountNeedsRescan" class="mt-3 text-sm">
+          微信授权已失效，请重新扫码。
+        </p>
+        <p v-else-if="!currentAccountId" class="mt-3 text-sm">
+          从右上角添加农场账号。
+        </p>
+        <p v-else-if="recoveryText" class="mt-3 break-words text-sm" role="status">
+          {{ recoveryText }}。可在「设置 → 账号管理」调整自动登录与重连。
+        </p>
+        <p v-else-if="currentAccountDisconnected" class="mt-3 text-sm">
+          {{ currentAccount?.running ? '连接暂时中断，等待恢复。' : '账号未运行，可在设置中启动。' }}
+        </p>
+        <p v-if="connected && currentAccountNeedsRescan" class="mt-2 text-sm">
+          当前连接仍在线，请更新下次登录所需的授权。
+        </p>
+        <template v-if="currentAccount?.platform === 'wx'" #actions>
+          <button type="button" class="farm-action" :disabled="reloginBusy || showReloginModal" title="重新启动账号进程；微信账号会先自动续期授权" @click="reloginFromHome">
+            <span class="i-carbon-renew" />{{ reloginBusy ? '登录中…' : '重新登录' }}
+          </button>
+          <button type="button" class="farm-action" :class="{ primary: currentAccountNeedsRescan }" :disabled="showReloginModal" title="直接用微信扫码为当前账号更换授权" @click="rescanFromHome">
+            <span class="i-carbon-qr-code" />重新扫码授权
+          </button>
+        </template>
+      </FarmHeader>
+      <CheckCountdowns />
     </div>
 
-    <!-- Main Content Flex -->
-    <div class="flex flex-1 flex-col items-stretch gap-6 md:flex-row">
-      <!-- 运行日志：与牧场首页共用同一外壳，桌面端定高铺满、不留白；手机端高度由面板媒体查询定死 -->
+    <ResourceBalances
+      :balances="balances" :gold-gained="status?.sessionGoldGained" :coupon-gained="status?.sessionCouponGained"
+      :items="dashboardItems" :extras="inventoryExtras" :ready="!!currentAccountId && bagStore.loadedAccountId === currentAccountId"
+      :inventory-error="bagStore.error"
+    />
+    <RequestProfile v-if="status" :profile="status.requestProfile" />
+
+    <!-- 运行日志：与牧场首页共用同一外壳（统一日志组件），桌面端定高铺满、不留白；手机端高度由面板媒体查询定死 -->
+    <div class="flex flex-1 flex-col items-stretch gap-4 md:flex-row">
       <RunLogCard
         default-module="farm"
         :max-logs="200"
@@ -709,662 +769,199 @@ useIntervalFn(updateCountdowns, 1000)
       />
 
       <!-- Right Column Stack -->
-      <div class="min-w-0 flex flex-col gap-6 md:w-1/4 md:self-start">
-        <!-- 下次检查倒计时：桌面副本的三环布局（农场 / 帮助 / 偷菜） -->
-        <section class="farm-card rounded-2xl bg-white p-5 shadow-md dark:bg-gray-800">
-          <h3 class="mb-3 flex items-center justify-between gap-2 text-lg font-display font-medium">
-            <span class="flex items-center gap-2"><span class="i-carbon-hourglass" /> <span>下次检查倒计时</span></span>
-            <span class="dashboard-sync" :class="{ 'is-online': checksReady }">
-              <span class="dashboard-sync-dot" />{{ syncLabel }}
-            </span>
-          </h3>
-          <div class="grid grid-cols-3 gap-2">
-            <div
-              v-for="check in countdowns"
-              :key="check.key"
-              class="min-w-0 flex flex-col items-center text-center"
-            >
-              <div
-                class="h-18 w-18 flex items-center justify-center rounded-full p-1"
-                :style="getCountdownRingStyle(check.progress, 100, check.key === 'farm' ? '#22c55e' : check.key === 'help' ? '#3b82f6' : '#f97316')"
-              >
-                <div class="h-full w-full flex flex-col items-center justify-center rounded-full bg-white dark:bg-gray-800">
-                  <span :class="check.icon" class="text-xl" :style="{ color: check.key === 'farm' ? '#22c55e' : check.key === 'help' ? '#3b82f6' : '#f97316' }" aria-hidden="true" />
-                  <span class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ check.label }}</span>
-                </div>
-              </div>
-              <div class="mt-1.5 w-full truncate text-sm font-mono font-bold 2xl:text-base" :title="checksReady ? check.time : syncLabel">
-                {{ checksReady ? check.time : '—' }}
-              </div>
-            </div>
-          </div>
-        </section>
+      <div class="min-w-0 flex flex-col gap-4">
+        <DailyEarnings
+          v-if="currentStatusReady && status?.farmDailyEarnings"
+          :data="status.farmDailyEarnings"
+          class="ui-card rounded-2xl p-4"
+        />
 
-        <!-- Operations Grid -->
-        <div class="farm-card rounded-2xl bg-white p-5 shadow-md dark:bg-gray-800">
-          <h3 class="mb-3 flex items-center justify-between gap-2 text-lg font-display font-medium">
-            <span class="flex items-center gap-2"><span class="i-carbon-chart-column" /> <span>今日统计</span></span>
-            <span class="text-xs text-gray-400 font-normal">{{ operationGroups.active.length }} 项有记录</span>
+        <div class="ui-card flex-1 rounded-2xl p-4">
+          <h3 class="mb-3 flex items-center gap-2 text-lg font-medium">
+            <div class="i-carbon-chart-column" />
+            <span>今日统计</span>
           </h3>
-          <EmptyState
-            v-if="!status?.connection?.connected"
-            bare
-            title="账号未登录"
-            description="启动账号后显示今日收获与互动统计"
-            icon="i-carbon-connection-signal-off"
-          />
-          <div v-else-if="!operationGroups.active.length && todayGoldGained === 0 && todayExpGained === 0 && todayGoldBeanGained === 0 && todayCouponGained === 0" class="flex flex-col items-center justify-center gap-1 py-6 text-center">
-            <span class="i-carbon-sprout text-3xl text-gray-300 dark:text-gray-600" />
-            <strong class="text-sm text-gray-700 dark:text-gray-200">等待第一份收获</strong>
-            <p class="text-xs text-gray-400">
-              本轮巡查完成后，主动作统计会在这里更新。
-            </p>
+          <div v-if="currentAccountDisconnected" class="ui-subtle-panel flex flex-col items-center justify-center gap-4 rounded-lg p-10 text-center text-gray-500">
+            <div class="i-carbon-connection-signal-off text-4xl text-gray-400" />
+            <div class="flex flex-col">
+              <div class="text-lg text-gray-700 font-medium dark:text-gray-300">
+                账号未登录
+              </div>
+              <div class="mt-1 text-sm text-gray-400">
+                请先运行账号或检查网络连接。
+              </div>
+            </div>
           </div>
-          <template v-else>
-            <div class="grid grid-cols-2 mb-2 gap-2 2xl:gap-3" role="region" aria-label="今日金币、经验、金豆与点券增量">
-              <div class="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 transition-transform hover:scale-105 dark:bg-gray-700/30">
-                <div class="flex items-center gap-2">
-                  <img src="/game-config/resource-icons/gold.png" alt="金币" class="h-5 w-5 object-contain 2xl:h-6 2xl:w-6" aria-hidden="true">
-                  <div class="text-xs text-gray-500 2xl:text-sm">
-                    金币
-                  </div>
-                </div>
-                <div class="ov-today-gold text-sm font-bold 2xl:text-base" :class="{ 'is-down': todayGoldGained < 0 }">
-                  {{ todayGoldGained }}
-                </div>
-              </div>
-              <div class="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 transition-transform hover:scale-105 dark:bg-gray-700/30">
-                <div class="flex items-center gap-2">
-                  <span class="i-carbon-star-filled text-base text-sky-500 2xl:text-lg" aria-hidden="true" />
-                  <div class="text-xs text-gray-500 2xl:text-sm">
-                    经验
-                  </div>
-                </div>
-                <div class="text-sm font-bold 2xl:text-base">
-                  {{ todayExpGained }}
+          <div v-else-if="!Object.keys(filteredOperations).length" class="ui-subtle-panel flex flex-col items-center justify-center gap-3 rounded-lg p-8 text-center">
+            <div class="i-carbon-chart-column text-3xl text-gray-300" />
+            <div class="text-sm text-gray-600 font-medium dark:text-gray-300">
+              暂无主动作统计
+            </div>
+            <div class="text-xs text-gray-400">
+              通常是刚启动、刚切换账号，或本轮巡查尚未完成。
+            </div>
+          </div>
+          <div v-else class="grid grid-cols-2 gap-2 2xl:gap-3">
+            <div
+              v-for="(val, key) in filteredOperations"
+              :key="key"
+              class="ui-subtle-panel flex items-center justify-between rounded-lg px-3 py-2"
+            >
+              <div class="flex items-center gap-2">
+                <div class="text-base 2xl:text-lg" :class="[getOpIcon(key), getOpColor(key)]" />
+                <div class="text-xs text-gray-500 2xl:text-sm">
+                  {{ getOpName(key) }}
                 </div>
               </div>
-              <div class="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 transition-transform hover:scale-105 dark:bg-gray-700/30">
-                <div class="flex items-center gap-2">
-                  <img src="/game-config/resource-icons/gold-bean.png" alt="金豆" class="h-5 w-5 object-contain 2xl:h-6 2xl:w-6" aria-hidden="true">
-                  <div class="text-xs text-gray-500 2xl:text-sm">
-                    金豆
-                  </div>
-                </div>
-                <div class="ov-today-value text-sm font-bold 2xl:text-base" :class="{ 'is-down': todayGoldBeanGained < 0 }">
-                  {{ todayGoldBeanGained }}
-                </div>
-              </div>
-              <div class="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 transition-transform hover:scale-105 dark:bg-gray-700/30">
-                <div class="flex items-center gap-2">
-                  <img src="/game-config/resource-icons/coupon.png" alt="点券" class="h-5 w-5 object-contain 2xl:h-6 2xl:w-6" aria-hidden="true">
-                  <div class="text-xs text-gray-500 2xl:text-sm">
-                    点券
-                  </div>
-                </div>
-                <div class="ov-today-value text-sm font-bold 2xl:text-base" :class="{ 'is-down': todayCouponGained < 0 }">
-                  {{ todayCouponGained }}
-                </div>
+              <div class="text-sm font-bold 2xl:text-base">
+                {{ val }}
               </div>
             </div>
-            <div v-if="!operationGroups.active.length" class="flex flex-col items-center justify-center gap-1 py-4 text-center">
-              <span class="i-carbon-sprout text-2xl text-gray-300 dark:text-gray-600" />
-              <p class="text-xs text-gray-400">
-                本轮巡查完成后，主动作统计会在这里更新。
-              </p>
-            </div>
-            <div v-else class="grid grid-cols-2 gap-2 2xl:gap-3" role="region" aria-label="今日动作统计，可滚动查看">
-              <div
-                v-for="[key, val] in operationGroups.active"
-                :key="key"
-                class="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 transition-transform hover:scale-105 dark:bg-gray-700/30"
-              >
-                <div class="flex items-center gap-2">
-                  <span class="select-none text-base 2xl:text-lg" :class="[getOpIcon(key), getOpColor(key)]" />
-                  <div class="text-xs text-gray-500 2xl:text-sm">
-                    {{ getOpName(key) }}
-                  </div>
-                </div>
-                <div class="text-sm font-bold 2xl:text-base">
-                  {{ val }}
-                </div>
-              </div>
-            </div>
-            <details v-if="operationGroups.inactive.length" class="mt-3">
-              <summary class="flex cursor-pointer list-none items-center justify-between text-xs text-gray-400">
-                <span>其余 {{ operationGroups.inactive.length }} 项暂无记录</span>
-                <span class="i-carbon-chevron-down" aria-hidden="true" />
-              </summary>
-              <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-400">
-                <span v-for="[key, val] in operationGroups.inactive" :key="key">{{ getOpName(key) }} <b>{{ val }}</b></span>
-              </div>
-            </details>
-          </template>
+          </div>
         </div>
       </div>
     </div>
 
-    <Teleport to="body">
-      <AccountCareerModal
-        :show="showCareerModal"
-        :account="currentAccount"
-        :profile="careerProfile"
-        :items="careerItems"
-        :loading="careerLoading"
-        :error="careerError"
-        @close="showCareerModal = false"
-        @refresh="loadCareer"
-      />
-    </Teleport>
+    <div class="flex flex-col gap-4">
+      <div v-if="watchlistRipe.length" class="ui-card min-w-0 rounded-2xl p-4">
+        <h3 class="mb-3 flex items-center gap-2 text-lg font-medium">
+          <div class="i-carbon-star-filled text-yellow-500" />
+          <span>重点监控</span>
+          <span class="ml-auto text-xs text-gray-400 font-normal">在线时敏捷监控；其余按已知成熟时间执行</span>
+        </h3>
+        <div class="space-y-1.5">
+          <div
+            v-for="item in watchlistRipe"
+            :key="item.gid"
+            class="ui-subtle-panel flex items-center justify-between rounded-lg px-3 py-2"
+          >
+            <div class="min-w-0 flex items-center gap-2">
+              <span class="truncate text-sm text-gray-700 dark:text-gray-200">{{ item.name }}</span>
+              <span
+                v-if="item.inWindow"
+                class="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                :title="`已进入 ${watchlistWindowMinutes} 分钟自然成熟布控窗口；按成熟时刻执行，不进行施肥趋势追踪`"
+              >成熟观察</span>
+            </div>
+            <div class="text-sm font-bold font-mono" :class="item.inWindow ? 'text-emerald-500' : 'text-gray-500'">
+              {{ item.remainSec > 0 ? formatDuration(item.remainSec) : '已成熟，抢收中' }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ui-card min-w-0 rounded-2xl p-4">
+        <h3 class="mb-3 flex items-center gap-2 text-lg font-medium">
+          <div class="i-carbon-list-checked" />
+          <span>今日事件</span>
+          <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <span class="text-xs text-gray-400 font-normal">动作与重要事件 · 当天最近 500 条</span>
+            <BaseSelect v-model="dailyEventCategory" :options="dailyEventCategories" class="w-28" />
+            <BaseButton
+              variant="secondary"
+              size="sm"
+              :loading="downloadingDailyEvents"
+              :disabled="!currentAccountId"
+              title="下载可分享的脱敏日志"
+              @click="downloadDailyEventLog"
+            >
+              <div class="i-carbon-download mr-1" />
+              下载日志
+            </BaseButton>
+            <BaseButton
+              variant="secondary"
+              size="sm"
+              :loading="downloadingStealEvents"
+              :disabled="!currentAccountId"
+              title="仅导出偷菜和被偷事件，并保留好友昵称"
+              @click="downloadStealEventLog"
+            >
+              <div class="i-carbon-download mr-1" />
+              偷菜/被偷日志
+            </BaseButton>
+          </div>
+        </h3>
+        <div v-if="!visibleDailyEvents.length" class="ui-subtle-panel rounded-lg p-6 text-center text-sm text-gray-400">
+          {{ dailyEvents.length ? '该分类暂无已执行动作' : '今天还没有记录到事件' }}
+        </div>
+        <div v-else class="max-h-80 overflow-y-auto pr-1 space-y-1.5">
+          <div
+            v-for="(ev, index) in visibleDailyEvents"
+            :key="ev.id || `${ev.at}-${ev.type}-${index}`"
+            class="ui-subtle-panel flex flex-wrap items-start gap-2 rounded-lg px-3 py-1.5"
+          >
+            <span class="shrink-0 text-xs text-gray-400 font-mono">{{ formatEventTime(ev.at) }}</span>
+            <span
+              v-if="EVENT_TYPE_LABELS[ev.type] || ev.level !== 'info'"
+              class="max-w-full break-all rounded px-1.5 py-0.5 text-xs"
+              :class="ev.level === 'error' ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' : ev.level === 'warn' ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300' : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'"
+            >{{ EVENT_TYPE_LABELS[ev.type] || ev.type }}</span>
+            <span class="min-w-0 grow basis-40 break-words text-xs" :class="EVENT_LEVEL_STYLE[ev.level] || EVENT_LEVEL_STYLE.info">
+              {{ ev.message }}<span v-if="ev.count && ev.count > 1" class="ml-1 text-gray-400">×{{ ev.count }}</span>
+            </span>
+          </div>
+        </div>
+        <BaseButton
+          v-if="visibleDailyEvents.length < filteredDailyEvents.length"
+          type="button"
+          variant="secondary"
+          class="mt-2"
+          @click="dailyEventLimit += dailyEventPageSize"
+        >
+          加载更多（{{ visibleDailyEvents.length }}/{{ filteredDailyEvents.length }}）
+        </BaseButton>
+      </div>
+    </div>
   </div>
+
+  <AccountModal
+    :show="showReloginModal"
+    :edit-data="currentAccount"
+    @close="showReloginModal = false"
+    @saved="onAccountSaved"
+  />
+  <AccountCareerModal
+    :show="showCareerModal"
+    :account="currentAccount"
+    :profile="careerProfile"
+    :items="careerItems"
+    :loading="careerLoading"
+    :error="careerError"
+    @refresh="loadCareer"
+    @close="showCareerModal = false"
+  />
 </template>
 
 <style scoped>
-/* 自动巡查：沿用旧版 dashboard-check 结构与间距 */
-.dashboard-panel-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
+.dashboard-content {
+  container: dashboard / inline-size;
 }
-
-.dashboard-panel-heading h2 {
-  color: var(--ui-ink);
-  font-size: 16px;
-  font-weight: var(--fw-600);
+.experience,
+.runtime {
+  color: color-mix(in srgb, var(--theme-text) 85%, var(--muted-text));
 }
-
-.dashboard-sync {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 7px;
-  border-radius: 4px;
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
-  font-size: 12px;
-  line-height: 16px;
+.forecast {
+  font-size: 0.78rem;
 }
-
-.dashboard-sync.is-online {
-  color: var(--theme-primary);
-  background: color-mix(in srgb, var(--theme-primary) 12%, transparent);
-}
-
-.dashboard-sync-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 999px;
-  background: currentColor;
-}
-
-.dashboard-check {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 0;
-  border-top: 1px solid var(--ui-border);
-}
-
-.dashboard-panel-heading + .dashboard-check {
-  margin-top: 10px;
-  border-top: 0;
-}
-
-.dashboard-check:last-child {
-  padding-bottom: 0;
-}
-
-.dashboard-check-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  color: var(--theme-primary);
-  background: color-mix(in srgb, var(--theme-primary) 14%, var(--ui-surface));
-  font-size: 22px;
-}
-
-.dashboard-check--help .dashboard-check-icon {
-  color: #3c8fb5;
-  background: color-mix(in srgb, #3c8fb5 14%, var(--ui-surface));
-}
-
-.dashboard-check--steal .dashboard-check-icon {
-  color: #b8862f;
-  background: color-mix(in srgb, #b8862f 16%, var(--ui-surface));
-}
-
-.dashboard-check--milk-tea .dashboard-check-icon {
-  color: #b06a3c;
-  background: color-mix(in srgb, #b06a3c 16%, var(--ui-surface));
-}
-
-.dashboard-check-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.dashboard-check-info h3 {
-  color: var(--ui-ink);
-  font-size: 13px;
-  font-weight: var(--fw-600);
-}
-
-.dashboard-check-info p {
-  margin-top: 4px;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.dashboard-check-time {
-  max-width: 47%;
-  color: var(--ui-ink);
-  text-align: right;
-  font-size: 17px;
-  font-weight: var(--fw-700);
-  letter-spacing: 0;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.dashboard-check-progress {
-  width: 78px;
-  height: 3px;
-  margin: 8px 0 0 auto;
-  overflow: hidden;
-  border-radius: 10px;
-  background: var(--ui-surface-soft);
-}
-
-.dashboard-check-progress span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--theme-primary);
-  transition: width 0.3s linear;
-}
-
-.overview-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-}
-
-@media (min-width: 768px) {
-  .overview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ov-account {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (min-width: 1280px) {
-  .overview-grid {
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .ov-account {
-    grid-column: auto;
-  }
-}
-
-.ov-card {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 14px;
-  padding: 20px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface);
-  box-shadow:
-    inset 0 1px 0 var(--glass-highlight),
-    var(--ui-shadow-sm);
-}
-
-.ov-card__title {
-  margin: 0;
-  color: var(--ui-muted);
-  font-size: 13px;
-  font-weight: var(--fw-600);
-  line-height: 1.4;
-}
-
-/* 账号 */
-.ov-account__head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-/* 与右上角账号菜单、个人页弹窗的头像统一：正圆 + 一圈细描边。 */
-.ov-avatar {
-  position: relative;
-  width: 52px;
-  height: 52px;
-  display: grid;
-  flex: none;
-  place-items: center;
-  appearance: none;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  color: var(--ui-subtle);
-  background: var(--ui-surface-soft);
-  font-size: 26px;
-  cursor: pointer;
-  box-shadow: 0 0 0 1px var(--ui-border);
-  transition: box-shadow 0.16s ease;
-}
-
-.ov-avatar:hover:not(:disabled) {
-  box-shadow:
-    0 0 0 1px var(--ui-border),
-    0 0 0 3px color-mix(in srgb, var(--theme-primary) 45%, transparent);
-}
-
-.ov-avatar:focus-visible {
-  outline: 2px solid var(--theme-primary);
-  outline-offset: 2px;
-}
-
-.ov-avatar:disabled {
-  cursor: default;
-}
-
-.ov-avatar img {
+.level-track {
   width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  object-fit: cover;
-}
-
-/* 正圆头像没有方角，状态点贴到右下 45° 的圆周上。 */
-.ov-avatar__dot {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 14px;
-  height: 14px;
-  border: 3px solid var(--ui-surface-strong);
-  border-radius: 999px;
-  background: var(--ui-subtle);
-}
-
-.ov-avatar.is-online .ov-avatar__dot {
-  background: #3fa765;
-}
-
-.ov-account__name-row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.ov-account__name {
-  min-width: 0;
+  height: 0.5rem;
+  display: block;
+  margin-top: 0.5rem;
+  border-radius: 1rem;
   overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 18px;
-  font-weight: var(--fw-700);
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  appearance: none;
+  background: var(--surface-border);
 }
-
-.ov-level {
-  flex: none;
-  padding: 1px 8px;
-  border-radius: 999px;
-  color: var(--ui-blue);
-  background: var(--ui-blue-soft);
-  font-size: 12px;
-  font-weight: var(--fw-700);
-  line-height: 20px;
-  font-variant-numeric: tabular-nums;
+.level-track::-webkit-progress-bar {
+  background: transparent;
 }
-
-.ov-presence {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  margin-top: 5px;
-  color: var(--ui-muted);
-  font-size: 12px;
+.level-track::-webkit-progress-value {
+  background: var(--theme-gradient);
+  border-radius: 1rem;
 }
-
-/* PC 端默认与「在线」同处一行，整组不拆散；换行只由窄屏媒体查询触发。 */
-.ov-presence__meta {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: nowrap;
-  gap: 4px 10px;
-  min-width: 0;
-}
-
-.ov-presence__state {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 9px 1px 7px;
-  border-radius: 999px;
-  font-weight: var(--fw-600);
-  line-height: 20px;
-}
-
-.ov-presence__state::before {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  content: '';
-}
-
-.ov-presence__state.is-online {
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-}
-
-.ov-presence__state.is-offline {
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
-}
-
-.ov-presence__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-exp__labels {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 7px;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.ov-exp__value {
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-exp__value b {
-  margin-left: 6px;
-  color: var(--ui-ink);
-  font-weight: var(--fw-700);
-}
-
-.ov-exp__track {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ui-surface-soft);
-}
-
-.ov-exp__bar {
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #5c9fd0, #4b86c5);
-  transition: width 0.5s ease;
-}
-
-.ov-account__foot {
-  display: grid;
-  gap: 4px;
-  margin-top: auto;
-  padding-top: 12px;
-  border-top: 1px dashed var(--ui-border-strong);
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.ov-account__foot b {
-  color: var(--ui-ink);
-  font-weight: var(--fw-600);
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-forecast {
-  margin-top: 0 !important;
-}
-
-/* 资产 / 库存数据格 */
-.ov-tiles {
-  display: grid;
-  flex: 1;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.ov-tile {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  justify-content: flex-start;
-  gap: 4px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--ui-surface-soft);
-}
-
-.ov-tile__label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow: hidden;
-  color: var(--ui-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.ov-tile__label > span {
-  flex: none;
-  font-size: 13px;
-}
-
-.ov-tile__value {
-  overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 20px;
-  font-weight: var(--fw-700);
-  line-height: 1.25;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ov-tile__delta {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-tile__delta.is-up {
-  color: var(--ui-primary);
-}
-
-.ov-tile__delta.is-down {
-  color: var(--ui-danger);
-}
-
-/* 今日统计金币净增为负时，与资产「本次运行金币」用同一个负向色。 */
-.ov-today-gold.is-down {
-  color: var(--ui-danger);
-}
-
-/* 金豆 / 点券净增为负时沿用同一个负向色，四张卡片配色保持一致。 */
-.ov-today-value.is-down {
-  color: var(--ui-danger);
-}
-
-@media (max-width: 520px) {
-  .ov-card {
-    padding: 16px;
-  }
-
-  .ov-tile {
-    padding: 10px 12px;
-  }
-
-  .ov-tile__value {
-    font-size: clamp(15px, 4.5vw, 18px);
-  }
-}
-
-@media (max-width: 639px) {
-  /* 手机端文字是三行（名称 / 在线 / 已运行），实测高 71.8px；
-     PC 端两行 51.3px 对应 52px 头像，PC 端保持原样。
-     这里只在手机端把头像等比放大到 72px，与三行文字等高，仍是正圆。 */
-  .ov-account__head {
-    --ov-avatar-size: 72px;
-    gap: 10px;
-  }
-
-  .ov-avatar {
-    width: var(--ov-avatar-size);
-    height: var(--ov-avatar-size);
-    font-size: 34px;
-  }
-
-  /* 圆周变大，在线点同步内移，仍落在右下 45° 圆周上。 */
-  .ov-avatar__dot {
-    right: 3px;
-    bottom: 3px;
-  }
-
-  .ov-account__info {
-    min-height: var(--ov-avatar-size);
-  }
-
-  /* 头像变宽后文字区变窄：收紧间距、禁止「已运行」被挤成第四行，
-     让文字块高度稳定在 72px，头像与文字始终等高。 */
-  .ov-presence {
-    column-gap: 6px;
-  }
-
-  .ov-presence__item {
-    white-space: nowrap;
-  }
-
-  /* 手机端：「在线」占第一行，「已运行 + 平台标签」整组落到下面一行；
-     PC 端不触发，仍与在线图标同处一行。字号略缩，保证跨天时长也能完整一行显示。 */
-  .ov-presence__meta {
-    flex: 0 0 100%;
-    column-gap: 6px;
-    overflow: hidden;
-    font-size: 11px;
-  }
+.level-track::-moz-progress-bar {
+  background: var(--theme-gradient);
+  border-radius: 1rem;
 }
 </style>

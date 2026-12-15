@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.59.0 | #372 | 2026-12-16 | 农场概览页整体移植 evolution 版（前后端完整移植：风景头部 / 下次检查 / 资产库存 / 连接详情 / 农场收益 / 今日统计 / 今日事件 / 异常降速） | — |
 | v3.58.0 | #371 | 2026-12-16 | 修复提交标题丢版本号（pre-commit 钩子）并回填历史提交哈希；补记：登录方案整体移植 evolution 版（代码见 43b37fac） | — |
 | v3.57.0 | #370 | 2026-12-16 | 接入上游 li：旅行图鉴进度奖励与自动化开关、文创藏品激活，扫码 403/-107 改为本机导入设备身份 | `01badc94` |
 | v3.56.0 | #369 | 2026-12-16 | 完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面 | `4fd4baed` |
@@ -340,6 +341,25 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-16 · v3.59.0（#372） · 农场概览页整体移植 evolution 版（前后端完整移植：风景头部 / 下次检查 / 资产库存 / 连接详情 / 农场收益 / 今日统计 / 今日事件 / 异常降速）
+
+- 背景：按用户要求把 evolution（`Xb-Fishing/qq-farm-evolution` v2.3.93）的概览页完整移植到本地版，替换原「农场概览」；要求页面显示正常、数据正常、功能正常。这是六项移植（概览 / 牧场 / 重点监控 / 宠物游历 / 收获关联 / 程序更新）的第一项。
+- 前端（`web/src/views/Dashboard.vue` 整体重写 + 新组件）：
+  - 新增 `components/overview/{FarmHeader,FarmLandscape,ResourceBalances,RequestProfile}.vue`、`components/CheckCountdowns.vue`、`components/DailyEarnings.vue`、`utils/{duration,automation-observability}.ts`（均取自 evolution，`RequestProfile` / `CheckCountdowns` 按本地版字段适配）。
+  - 页面结构：异常降速横幅 → 风景头部卡（状态 / 已运行 / 平台 / 升级进度与经验速率 / 生涯记录 / 重新登录 / 重新扫码）→ 下次检查倒计时（农场 / 最近收获 / 帮助 / 偷菜）→ 资产与库存（金币 / 点券 / 钻石 / 金豆 + 普通化肥 / 有机化肥 / 作物图鉴 / 超变图鉴）→ 连接详情（请求画像）→ 运行日志 → 农场收益（今日 / 昨日）→ 今日统计 → 重点监控（待 #616 接后端）→ 今日事件（分类筛选 / 下载日志 / 偷菜被偷日志 / 加载更多）。
+  - 运行日志继续用本地版统一组件 `RunLogCard`（与牧场共用），不引入 evolution 的内联日志实现；「已运行」沿用「服务端锚点 + 本地时钟」单调递增算法，账号重启归零可重新锚定；首屏时序修复（账号未就绪先拉状态、账号到位后补刷）保留；并发回包改用 `createRequestGuard()`。
+  - 库存区保留本地版的「作物图鉴 / 超变图鉴 = 已解锁/总条目」口径（60 秒节流拉 `/api/illustrated`），收藏点不再显示。
+  - `uno.config.ts` safelist 补齐动态拼接的 19 个图标；`style.css` 新增 `.ui-subtle-panel`。
+  - 个人页（角色生涯）入口改为头部「生涯记录」按钮；旧的 `ov-*` 概览实现与头像样式全部移除。
+- 后端（3007 core）：
+  - 新增 `services/daily-events.ts`：worker 日志钩子识别自动化动作（farm / task / rewards / fertilizer / land / warehouse / shop / friend / activity / ranch 十类），30 秒同文案去重累加，按账号落盘 `daily-events-<id>.json`，当天最多 500 条；踢下线记为事件；下载文本脱敏（URL / gid / openid / uin / wxid / code / token）。
+  - 新增 `controllers/admin/daily-event-routes.ts`：`GET /api/daily-events`、`GET /api/daily-events/download`、`GET /api/daily-events/steal-download`、`POST /api/breaker/clear`；worker 不在线时回退读落盘文件。
+  - `utils/request-governor.ts` 新增 evolution 式「异常降速」：15 分钟内 ≥12 次协议失败（心跳 / 登录 / 收获 / 偷菜等保命请求不计入）→ 普通巡查放缓到 5–10 分钟，自己收获 / 重点监控 / 成熟到点动作不受影响，可手动取消；`planNextFarmRun` 与好友巡查接入降速下限。
+  - `services/stats.ts` 新增 `farmDailyEarnings`（只累计在线期间观测到的经验 / 金币 / 点券 / 金豆增加额，含昨日，持久化并在跨天 / 重启后恢复）；`session*Gained` 净值口径不变。
+  - `worker.ts` 状态补 `slowdown` / `breaker` / `requestProfile` / `nextChecks.harvestRemainSec`；`data-provider.ts` 补 `getDailyEvents` / `clearBreaker`。
+- 验证：`vue-tsc -b` 通过；web 测试 499/499（新增 `dashboard-evolution-port` / `farm-earnings`，退役 `today-stats-*` / `dashboard-avatar-mobile` 四个旧结构断言）；core 测试 1513/1513（新增 `daily-events` 9 项）；3007 实测：页面在 1440 / 390 宽度下无横向溢出、43 个图标全部渲染、无控制台报错，四个新接口均 200。
+- 待办：账号 1 存量授权已失效，需用应用宝重新扫码后才能看到在线态数据；重点监控卡的数据字段（`watchlistRipe`）随第 3 项移植接通。
 
 ### 2026-12-16 · v3.58.0（#371） · 修复提交标题丢版本号（pre-commit 钩子）并回填历史提交哈希；补记：登录方案整体移植 evolution 版（代码见 43b37fac）
 

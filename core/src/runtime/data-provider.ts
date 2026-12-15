@@ -163,6 +163,9 @@ function createDataProvider(options: DataProviderOptions) {
         getFriendsCache: (accountRef: string, withStatus = false) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendsCache', withStatus),
         clearFriendsCache: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'clearFriendsCache'),
         getInteractRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getInteractRecords'),
+        // 当日事件 / 异常降速（evolution 概览页）。Worker 不在时路由层回退读落盘事件。
+        getDailyEvents: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getDailyEvents'),
+        clearBreaker: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'clearBreaker'),
         getFriendLands: (accountRef: string, gid: number) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendLands', gid, true),
         getFriendInteractionItems: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'getFriendInteractionItems', true)

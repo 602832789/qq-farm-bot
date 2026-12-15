@@ -49,7 +49,7 @@ const { loadProto } = require('../utils/proto');
 const { formatDurationZh } = require('../utils/net-diagnosis-text');
 const { runWithRequestClass } = require('../utils/request-context');
 const { setLogHook, log, logWarn, logFileOnly, toNum, getSystemDateKey, formatSystemDateTime24 } = require('../utils/utils');
-const { getRequestProfile, isForegroundActive } = require('../utils/request-governor');
+const { getRequestProfile, isForegroundActive, getBreakerState, ordinarySlowdownFloorMs } = require('../utils/request-governor');
 
 // Extend CONFIG with the unified friend-task interval used by this worker.
 interface WorkerRuntimeConfig {
@@ -143,6 +143,13 @@ function exitWorker(code: number = 0): void {
 
 // 捕获日志发送给主进程
 setLogHook((tag: string, msg: string, isWarn: boolean, meta: any) => {
+    // 当日事件：从运行日志里识别已确认的自动化动作（收获/种植/施肥/领奖…）。
+    // 只读 meta，不改日志；失败不影响原日志推送。
+    try {
+        require('../services/daily-events').observeAutomationLog(
+            process.env.FARM_ACCOUNT_ID || '', tag, msg, isWarn, meta,
+        );
+    } catch { /* 事件记录失败不影响主流程 */ }
     sendToMaster({
         type: 'log',
         data: {
@@ -428,7 +435,10 @@ function planNextFarmRun(nowMs: number, farmMs: number): number {
     if (maturityDelayMs <= 0 && getOwnFarmMaturityAtSec() > 0) {
         return nowMs + FARM_HARVEST_RETRY_MS;
     }
-    return Math.max(nowMs + 1000, Math.min(nowMs + farmMs, maturityAt));
+    // 异常降速期间只放慢「常规巡查」，成熟到点的收获不受影响。
+    const slowdownFloor = ordinarySlowdownFloorMs('farm');
+    const regularAt = nowMs + Math.max(farmMs, slowdownFloor);
+    return Math.max(nowMs + 1000, Math.min(regularAt, maturityAt));
 }
 
 function resetUnifiedSchedule(options: { preserveSteal?: boolean } = {}): void {
@@ -648,7 +658,8 @@ async function runFriendTick(auto: any): Promise<void> {
     } finally {
         // 账号已经重启/停跑时不要再把旧轮次的到期时间写回去。
         if (generation === runtimeGeneration) {
-            nextFriendRunAt = Date.now() + helpMs;
+            // 异常降速期间帮忙巡查多等一段；放虫放草与偷菜链路不受影响。
+            nextFriendRunAt = Date.now() + helpMs + ordinarySlowdownFloorMs('help');
             friendTaskRunning = false;
             initialFriendCheckDone = true;
             scheduleUnifiedNextTick();
@@ -1612,6 +1623,10 @@ function onKickout(payload: any): void {
     const reasonCode = Number(payload?.reasonCode) || 0;
     const diagnostics = payload?.diagnostics || null;
     log('系统', `检测到踢下线，准备自动停止账号。原因: ${reason} (${reasonCode})`, { reasonCode, diagnostics });
+    try {
+        require('../services/daily-events').recordEvent(
+            process.env.FARM_ACCOUNT_ID || '', 'warn', 'kickout', `被踢下线：${reason} (${reasonCode})`);
+    } catch { /* 事件记录失败不影响停机流程 */ }
     saveStats();
     quiesceBot(`踢下线: ${reason}`);
     sendToMaster({ type: 'account_kicked', reason, reasonCode, diagnostics });
@@ -1699,6 +1714,21 @@ async function handleApiCall(msg: any): Promise<void> {
         if (method === 'applyRuntimeConfigSnapshot') {
             const appliedRevision = applyRuntimeConfig((args && args[0]) || {}, true);
             result = { appliedRevision };
+        } else if (method === 'getDailyEvents') {
+            // 当日事件只读本地落盘，不要求账号在线（被踢/断线后仍可查看与下载）。
+            result = require('../services/daily-events').getTodayEvents(process.env.FARM_ACCOUNT_ID || '');
+        } else if (method === 'clearBreaker') {
+            const cleared = require('../utils/request-governor').clearBreaker();
+            if (cleared) {
+                resetUnifiedSchedule({ preserveSteal: true });
+                scheduleUnifiedNextTick();
+                log('系统', '异常降速已手动取消，恢复正常巡查', {
+                    module: 'system', event: '降速取消', result: 'ok',
+                });
+                require('../services/daily-events').recordEvent(
+                    process.env.FARM_ACCOUNT_ID || '', 'info', 'slowdown', '异常降速已手动取消');
+            }
+            result = { cleared };
         } else {
             if (!isRunning || shutdownStarted || !loginReady) {
                 throw new Error('账号未连接');
@@ -2498,6 +2528,10 @@ function syncStatus(force: boolean = false): void {
         friendEnabled: automation.friend !== false,
         milkTea: getMilkTeaAutoCheckStatus(),
     };
+    // 自家最近一块成熟作物的倒计时（evolution 概览页「最近收获」）；没有成熟计划时不下发。
+    if (connected && getOwnFarmMaturityAtSec() > 0) {
+        fullStats.nextChecks.harvestRemainSec = Math.max(0, Math.ceil(getOwnFarmMaturityDelayMs() / 1000));
+    }
 
     fullStats.automation = getAutomation();
     fullStats.preferredSeed = getPreferredSeed();
@@ -2505,6 +2539,19 @@ function syncStatus(force: boolean = false): void {
     fullStats.levelForecast = require('../services/level-forecast').getLevelForecast(
         userState, expProgress, fullStats, fullStats.automation, farmQuiet,
     );
+    // ---- evolution 概览页需要的通信治理字段 ----
+    // 异常降速：15 分钟内协议失败过多 → 普通巡查放缓；面板可手动取消（/api/breaker/clear）。
+    const slowdownNow = getBreakerState(nowMs);
+    fullStats.slowdown = slowdownNow.active
+        ? {
+            active: true,
+            remainSec: slowdownNow.remainSec,
+            recommendedDelaySec: Math.ceil(slowdownNow.recommendedDelayMs / 1000),
+        }
+        : { active: false, remainSec: 0, recommendedDelaySec: 0 };
+    // 兼容旧面板字段：本版不存在整号硬熔断。
+    fullStats.breaker = { active: false, remainSec: 0 };
+    fullStats.requestProfile = getRequestProfile(nowMs);
     fullStats.configRevision = appliedConfigRevision;
     const hash = JSON.stringify(fullStats);
     const now = Date.now();

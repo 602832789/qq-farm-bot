@@ -1396,6 +1396,13 @@ select:focus-visible {
   box-shadow: var(--ui-shadow-sm);
 }
 
+/* 概览页（移植 evolution）：今日统计 / 今日事件行的浅底分组面板。 */
+.ui-subtle-panel {
+  border: 1px solid var(--surface-border);
+  border-radius: var(--ui-radius-card);
+  background: color-mix(in srgb, var(--surface-2) 86%, transparent);
+}
+
 .segmented {
   display: inline-flex;
   max-width: 100%;

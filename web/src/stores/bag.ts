@@ -8,6 +8,10 @@ export const useBagStore = defineStore('bag', () => {
   const originalItems = ref<any[]>([])
   const systemItems = ref<any[]>([])
   const loading = ref(false)
+  /** 最近一次成功拉取所属的账号；概览页据此判断库存是否属于当前账号。 */
+  const loadedAccountId = ref('')
+  /** 最近一次拉取失败的提示；成功后清空。 */
+  const error = ref('')
   let pendingFetch: Promise<void> | null = null
   let pendingAccountId = ''
 
@@ -15,6 +19,7 @@ export const useBagStore = defineStore('bag', () => {
     allItems.value = []
     originalItems.value = []
     systemItems.value = []
+    loadedAccountId.value = ''
   }
 
   const items = computed(() => allItems.value)
@@ -45,11 +50,14 @@ export const useBagStore = defineStore('bag', () => {
           allItems.value = Array.isArray(res.data.data.items) ? res.data.data.items : []
           originalItems.value = Array.isArray(res.data.data.originalItems) ? res.data.data.originalItems : []
           systemItems.value = Array.isArray(res.data.data.systemItems) ? res.data.data.systemItems : []
+          loadedAccountId.value = requestedId
+          error.value = ''
         }
         else if (res.data && res.data.ok === false && res.data.error) {
           allItems.value = []
           originalItems.value = []
           systemItems.value = []
+          error.value = getApiErrorMessage(res.data, '库存读取失败')
         }
       }
       catch (e) {
@@ -59,6 +67,7 @@ export const useBagStore = defineStore('bag', () => {
           allItems.value = []
           originalItems.value = []
           systemItems.value = []
+          error.value = getApiErrorMessage(e, '库存读取失败')
         }
         console.error(e)
       }
@@ -113,6 +122,8 @@ export const useBagStore = defineStore('bag', () => {
     originalItems,
     systemItems,
     dashboardItems,
+    loadedAccountId,
+    error,
     loading,
     fetchBag,
     clearBag,

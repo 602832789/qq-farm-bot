@@ -65,6 +65,47 @@ export const useStatusStore = defineStore('status', () => {
   const serverWebBuildId = ref('')
   const tokenRef = useStorage('admin_token', '')
 
+  // ---- evolution 概览页需要的状态面 ----
+  /** 当前账号的账号级日志（启动/停止/登录等操作流水），与运行日志合并显示。 */
+  const accountLogs = ref<any[]>([])
+  /** 最近一次收到当前账号状态的时间；倒计时组件据此本地推进秒数。 */
+  const statusReceivedAt = ref(0)
+  /** 状态快照是否已经属于当前选中的账号（切换账号后、首个快照到达前为 false）。 */
+  const currentStatusReady = computed(() => {
+    const snapshot = status.value
+    if (!snapshot || typeof snapshot !== 'object')
+      return false
+    const owner = String(snapshot.accountId || '')
+    const current = String(accountStore.currentAccountId || '')
+    return !owner || !current || owner === current
+  })
+
+  function clearAccountScopedData() {
+    statusGuard.invalidate()
+    logsGuard.invalidate()
+    status.value = null
+    logs.value = []
+    accountLogs.value = []
+    loading.value = false
+    error.value = ''
+    statusReceivedAt.value = 0
+  }
+
+  async function fetchAccountLogs(accountId: string) {
+    if (!accountId)
+      return
+    try {
+      const { data } = await api.get('/api/account-logs', { params: { limit: 100 } })
+      // 账号日志不区分账号（全局操作流水）；切号后晚到的响应直接丢弃即可。
+      if (String(accountStore.currentAccountId || '') !== String(accountId))
+        return
+      accountLogs.value = Array.isArray(data) ? data : []
+    }
+    catch {
+      // 账号日志拉取失败不影响运行日志显示。
+    }
+  }
+
   const currentAccountConnected = computed(() => {
     const accountId = String(accountStore.currentAccountId || '')
     return !!accountId
@@ -180,6 +221,7 @@ export const useStatusStore = defineStore('status', () => {
       statusGuard.invalidate()
       loading.value = false
       status.value = next
+      statusReceivedAt.value = Date.now()
       error.value = ''
     }
   }
@@ -369,6 +411,7 @@ export const useStatusStore = defineStore('status', () => {
         return
       if (data.ok) {
         status.value = normalizeStatusPayload(data.data)
+        statusReceivedAt.value = Date.now()
         error.value = ''
       }
       else {
@@ -476,6 +519,11 @@ export const useStatusStore = defineStore('status', () => {
   return {
     status,
     logs,
+    accountLogs,
+    statusReceivedAt,
+    currentStatusReady,
+    clearAccountScopedData,
+    fetchAccountLogs,
     dailyGifts,
     dailyGiftsLoading,
     dailyGiftsError,
