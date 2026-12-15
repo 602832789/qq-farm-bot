@@ -54,15 +54,16 @@ test('结算：本轮已领过就不再拿旧状态卡住出发，出发撞 1049
     assert.match(travelAutoSrc, /if \(trip\.autoSettled\)/);
 });
 
-test('川蜀纪行战令领取未被上游同步覆盖掉（上游并入 travel_auto_claim_pass）', () => {
-    // 上游 1a33b5b2 起战令领取并入常驻旅行循环：travel_auto_claim_pass === true 时读 + 领。
-    assert.match(travelAutoSrc, /if \(automation\.travel_auto_claim_pass === true\)/);
-    assert.match(travelAutoSrc, /'claim-pass'/);
-    assert.match(travelAutoSrc, /读取川蜀纪行战令/);
-    assert.match(travelAutoSrc, /领取川蜀纪行战令/);
-    // 依赖注入链路里 claimTravelPass 必须挂上（tick 构造处）
+test('川蜀纪行战令由独立活动开关和调度领取，不与常驻旅行自动化耦合', () => {
+    assert.match(travelAutoSrc, /function isChuanshuAutomationEnabled\(automation: any = \{\}\)/);
+    assert.match(travelAutoSrc, /automation\?\.chuanshu_auto_claim_pass === true/);
+    assert.match(travelAutoSrc, /async function runChuanshuPassAutomation\(automation: any, deps: any\)/);
+    assert.match(travelAutoSrc, /const claimable = Array\.isArray\(pass\?\.claimable\) \? pass\.claimable : \[\]/);
+    assert.match(travelAutoSrc, /const result = await claimTravelPass\(\)/);
+    assert.match(travelAutoSrc, /key: 'chuanshu'/);
+    assert.match(travelAutoSrc, /activityIds: \['2026122500', '2026122501'\]/);
     assert.match(travelAutoSrc, /claimTravelPass: \(\) => service\.claimTravelPass\(\)/);
-    assert.match(travelAutoSrc, /'travel_auto_claim_pass'/);
+    assert.doesNotMatch(travelAutoSrc, /automation\.travel_auto_claim_pass === true/);
 });
 
 test('应用宝 guid 注册链路：subscribe 域名与 ws 客户端都在', () => {

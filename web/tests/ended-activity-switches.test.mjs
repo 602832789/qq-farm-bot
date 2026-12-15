@@ -11,8 +11,8 @@ import test from 'node:test'
 //   2. 四个活动（快乐不独享 / 奶茶 / 牧歌 / 以薯换福）都挂上了隐藏条件；
 //   3. 快乐不独享与奶茶保留硬编码兜底；牧歌、以薯换福按目录严格隐藏。
 //
-// 川蜀纪行已随上游 li 移除独立开关：战令领取并入宠物旅行自动化（travel_auto_claim_pass），
-// 设置页不再有川蜀独立卡片与 chuanshuEnded 判定。
+// 川蜀纪行战令自动领取为活动模块中的独立开关，与宠物旅行常驻自动化解耦；
+// 活动是否结束不在此组件内遮蔽该开关，调度器按活动目录状态决定是否执行。
 
 const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8')
 const settings = read('../src/components/settings/AccountFeatureSettings.vue')
@@ -75,7 +75,8 @@ test('「已开 N 项」只统计仍然可见的开关', () => {
 test('往期活动的介绍标签与面板共用可见性，不读取隐藏开关残留值', () => {
   assert.match(settings, /!mugeEnded\.value && mugeSettings\.some[^}]*&& '牧歌初启'/)
   assert.match(settings, /!yishuEnded\.value && \[[^\]]+\][\s\S]*?&& '以薯换福'/)
-  assert.doesNotMatch(settings, /chuanshuEnded|chuanshu_auto_claim_pass/, '川蜀独立开关已并入旅行自动化')
+  assert.match(settings, /chuanshu_auto_claim_pass/, '川蜀战令保留独立自动领取开关')
+  assert.match(settings, /自动领取川蜀纪行战令/)
   assert.doesNotMatch(settings, /automation\.value\.automation\.travel_auto_enabled && '宠物旅行'/)
 })
 

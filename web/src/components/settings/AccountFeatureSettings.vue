@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FertilizerTimeUnit } from '@/utils/fertilizer-time'
-import { NCheckbox, NCheckboxGroup } from 'naive-ui/es/checkbox'
+import { NCheckbox } from 'naive-ui/es/checkbox'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import MilkTeaActivityPanel from '@/components/settings/MilkTeaActivityPanel.vue'
@@ -84,6 +84,23 @@ const selectedFriendGids = computed<string[]>(() => {
 function onFriendGidsChange(value: Array<string | number>) {
   automation.value.automation.close_friend_auto_gids = value.map(item => String(item))
 }
+const friendFilter = ref('')
+const filteredFriendChoices = computed(() => {
+  const keyword = friendFilter.value.trim().toLowerCase()
+  return friendChoices.value.filter(option => option.label.toLowerCase().includes(keyword))
+})
+function selectedFriends(ids: string[]) {
+  const choices = new Map(friendChoices.value.map(option => [option.value, option]))
+  // 名单未加载 / 好友已不在当前列表时仍显示 ID，不因搜索或刷新丢掉选择。
+  return ids.map(value => choices.get(value) || { value, label: `ID:${value}` })
+}
+const selectedInteractionFriends = computed(() => selectedFriends(selectedFriendGids.value))
+function toggleInteractionFriend(gid: string, checked: boolean) {
+  const next = selectedFriendGids.value.filter(value => value !== gid)
+  if (checked)
+    next.push(gid)
+  onFriendGidsChange(next)
+}
 /** 头像加载失败后就一直用首字占位，避免每轮渲染都去重试坏链。 */
 const travelAvatarErrors = ref<Set<string>>(new Set())
 function markTravelAvatarError(uid: string) {
@@ -101,6 +118,8 @@ const travelAcceptUids = computed<string[]>({
   get: () => Array.isArray(automation.value.automation.travel_auto_accept_uids) ? automation.value.automation.travel_auto_accept_uids : [],
   set: (value) => { automation.value.automation.travel_auto_accept_uids = [...value] },
 })
+const selectedInviteFriends = computed(() => selectedFriends(travelInviteUids.value))
+const selectedAcceptFriends = computed(() => selectedFriends(travelAcceptUids.value))
 const travelFriendChoices = computed(() => (friendStore.friends || []).map((friend: any) => {
   const gid = String(friend.gid)
   const name = String(friend.name || '').trim() || `GID:${gid}`
@@ -363,6 +382,7 @@ function milkTeaOptionEffective(option: { requires?: string }) {
 const activityKeys = computed(() => [
   'star_solar_claim',
   'star_solar_quiz_claim',
+  'chuanshu_auto_claim_pass',
   ...mugeSettings.map(setting => setting.key),
   ...(showMilkTeaActivity.value ? milkTeaSettings.value.filter(milkTeaOptionEffective).map(setting => setting.key) : []),
   'share_reward_share',
@@ -480,6 +500,7 @@ function summaryTags(key: ModuleKey) {
   }
   if (key === 'events') {
     return [
+      (automation.value.automation.chuanshu_auto_claim_pass && '川蜀战令自动领取'),
       (automation.value.automation.star_solar_claim || automation.value.automation.star_solar_quiz_claim) && '节令小札',
       !mugeEnded.value && mugeSettings.some(setting => automation.value.automation[setting.key]) && '牧歌初启',
       showMilkTeaActivity.value && milkTeaSettings.value.some(setting => milkTeaOptionEffective(setting) && automation.value.automation[setting.key]) && '奶茶热销中',
@@ -935,17 +956,36 @@ function cancel() {
                     <p v-else-if="!friendsLoading && !friendChoices.length" class="text-xs text-gray-500 dark:text-gray-400">
                       暂无好友数据，请先让该账号登录游戏后点「刷新好友列表」。
                     </p>
-                    <div v-else class="max-h-64 overflow-y-auto">
-                      <NCheckboxGroup :value="selectedFriendGids" @update:value="onFriendGidsChange as any">
-                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                          <NCheckbox
-                            v-for="option in friendChoices"
-                            :key="option.value"
-                            :value="option.value"
-                            :label="option.label"
-                          />
-                        </div>
-                      </NCheckboxGroup>
+                    <BaseInput v-model="friendFilter" placeholder="搜索好友昵称或 ID" clearable />
+                    <div class="rounded-lg bg-gray-50 p-2 text-xs space-y-2 dark:bg-gray-900/30">
+                      <div>已选好友（{{ selectedInteractionFriends.length }}）</div>
+                      <div class="flex flex-wrap gap-2">
+                        <button
+                          v-for="option in selectedInteractionFriends"
+                          :key="option.value"
+                          type="button"
+                          class="border border-gray-200 rounded px-2 py-1 dark:border-gray-700"
+                          :title="`移除 ${option.label}`"
+                          @click="toggleInteractionFriend(option.value, false)"
+                        >
+                          {{ option.label }} ×
+                        </button>
+                        <span v-if="!selectedInteractionFriends.length" class="text-gray-500">尚未选择好友</span>
+                      </div>
+                    </div>
+                    <div class="max-h-64 overflow-y-auto">
+                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                        <NCheckbox
+                          v-for="option in filteredFriendChoices"
+                          :key="option.value"
+                          :checked="selectedFriendGids.includes(option.value)"
+                          :label="option.label"
+                          @update:checked="(checked: boolean) => toggleInteractionFriend(option.value, checked)"
+                        />
+                      </div>
+                      <p v-if="!filteredFriendChoices.length && friendChoices.length" class="text-xs text-gray-500">
+                        没有匹配「{{ friendFilter }}」的好友
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -1092,7 +1132,6 @@ function cancel() {
                   <BaseSwitch v-model="automation.automation.travel_auto_enabled" label="开启宠物旅行自动化" />
                   <BaseSwitch v-model="automation.automation.travel_auto_claim_letter" label="自动领取信件奖励" />
                   <BaseSwitch v-model="automation.automation.travel_auto_claim_settle" label="自动领取游历结算 / 日记奖励" />
-                  <BaseSwitch v-model="automation.automation.travel_auto_claim_pass" label="自动领取川蜀纪行战令" />
                   <BaseSwitch v-model="automation.automation.travel_auto_claim_initial" label="自动领取初始道具（见面礼）" />
                   <BaseSwitch v-model="automation.automation.travel_auto_claim_card" label="自动收取好友赠送的明信片" />
                 </div>
@@ -1132,6 +1171,34 @@ function cancel() {
                           刷新好友
                         </BaseButton>
                       </div>
+                    </div>
+
+                    <div class="mt-2 rounded-lg bg-gray-50 p-2 text-xs space-y-3 dark:bg-gray-900/30">
+                      <div>
+                        <div class="mb-1">
+                          已选邀请好友（{{ selectedInviteFriends.length }}）
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                          <button v-for="option in selectedInviteFriends" :key="option.value" type="button" class="border border-gray-200 rounded px-2 py-1 dark:border-gray-700" :title="`移除 ${option.label}`" @click="toggleTravelUid('invite', option.value, false)">
+                            {{ option.label }} ×
+                          </button>
+                          <span v-if="!selectedInviteFriends.length" class="text-gray-500">尚未选择邀请好友</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div class="mb-1">
+                          已选接受好友（{{ selectedAcceptFriends.length }}）
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                          <button v-for="option in selectedAcceptFriends" :key="option.value" type="button" class="border border-gray-200 rounded px-2 py-1 dark:border-gray-700" :title="`移除 ${option.label}`" @click="toggleTravelUid('accept', option.value, false)">
+                            {{ option.label }} ×
+                          </button>
+                          <span v-if="!selectedAcceptFriends.length" class="text-gray-500">尚未选择接受好友</span>
+                        </div>
+                      </div>
+                      <p class="text-gray-500">
+                        选择后点击底部“保存”或“保存并关闭”生效；搜索不会清除已选好友。
+                      </p>
                     </div>
 
                     <p v-if="friendsError" class="mt-2 text-xs text-rose-500 dark:text-rose-400">
@@ -1330,8 +1397,19 @@ function cancel() {
               </section>
             </div>
 
-            <!-- 活动：只放限时活动开关；宠物旅行（含川蜀纪行战令领取）是常驻玩法，归在农场日常。 -->
+            <!-- 活动：限时活动自动化开关。 -->
             <div v-else-if="activeModule === 'events'" class="space-y-4">
+              <section class="border border-orange-100 rounded-lg p-4 space-y-3 dark:border-orange-900/40">
+                <div>
+                  <h3 class="text-sm text-gray-700 font-medium dark:text-gray-300">
+                    川蜀纪行战令
+                  </h3>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    活动开放期间定期检查并领取已达成的战令档位；不购买进阶资格，不依赖宠物旅行自动化总开关。
+                  </p>
+                </div>
+                <BaseSwitch v-model="automation.automation.chuanshu_auto_claim_pass" label="自动领取川蜀纪行战令" />
+              </section>
               <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
                 <h3 class="text-sm font-medium">
                   节令小札

@@ -124,12 +124,11 @@ const MIGRATED = [
   ['friend_help_protect_dog_ignore_exp_limit', '护主犬经验满仍帮忙', BIND('friend_help_protect_dog_ignore_exp_limit')],
   ['mystery_shop_auto_buy', '神秘商人自动购买总开关', BIND('mystery_shop_auto_buy')],
   ['skip_auto_social_cleanup', '巡田时保留农场放置道具', BIND('skip_auto_social_cleanup')],
-  // 宠物旅行自动化统一位于 AccountFeatureSettings 的农场「日常」模块（与上游 li 一致）；
-  // 川蜀纪行战令领取并入旅行自动化 travel_auto_claim_pass，不再有独立开关。
+  // 宠物旅行自动化位于「日常」模块；川蜀纪行战令自动领取单独归入「活动」模块。
+  ['chuanshu_auto_claim_pass', '川蜀纪行战令独立自动领取', BIND('chuanshu_auto_claim_pass')],
   ['travel_auto_enabled', '宠物旅行自动化总开关', BIND('travel_auto_enabled')],
   ['travel_auto_claim_letter', '自动领取信件奖励', BIND('travel_auto_claim_letter')],
   ['travel_auto_claim_settle', '自动领取游历结算 / 日记奖励', BIND('travel_auto_claim_settle')],
-  ['travel_auto_claim_pass', '自动领取川蜀战令档位奖励', BIND('travel_auto_claim_pass')],
   ['travel_auto_claim_initial', '自动领取初始奖励', BIND('travel_auto_claim_initial')],
   ['travel_auto_claim_card', '自动领取卡牌奖励', BIND('travel_auto_claim_card')],
   ['travel_auto_invite', '自动邀请好友同游', BIND('travel_auto_invite')],

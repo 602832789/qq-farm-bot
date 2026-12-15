@@ -58,7 +58,6 @@ const DEFAULT_FLAGS = {
     travel_auto_enabled: true,
     travel_auto_claim_letter: true,
     travel_auto_claim_settle: true,
-    travel_auto_claim_pass: true,
     travel_auto_start_trip: true,
     travel_auto_buy_food: true,
     travel_auto_buy_allow_gold: true,
@@ -209,7 +208,7 @@ test('总开关与功能开关', () => {
 
 // ===== 一轮自动化 =====
 
-test('默认全开：领结算 → 领信 → 领战令 → 收回守护高加点狗 → 买食物 → 出发 → 换另一只狗看护', async () => {
+test('默认全开：领结算 → 领信 → 收回守护高加点狗 → 买食物 → 出发 → 换另一只狗看护', async () => {
     const state = baseState({
         settlePending: true,
         trip: { status: 1, endTime: 0, remainingSec: 0, settlePending: true },
@@ -238,11 +237,11 @@ test('默认全开：领结算 → 领信 → 领战令 → 收回守护高加�
     });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
     assert.deepEqual(h.names(), [
-        'claim-letter', 'claim-settle', 'claim-pass', 'withdraw-guard', 'buy-food', 'place-item', 'deploy-guard',
+        'claim-letter', 'claim-settle', 'withdraw-guard', 'buy-food', 'place-item', 'deploy-guard',
     ]);
     assert.equal(result.letters, 1);
     assert.equal(result.settle, 1);
-    assert.equal(result.pass, 1);
+    assert.equal(result.pass, 0, '川蜀战令由独立活动调度领取');
     assert.equal(result.bought, 1);
     assert.equal(result.trip, 1);
     assert.equal(result.guard, 1);
@@ -257,7 +256,7 @@ test('默认全开：领结算 → 领信 → 领战令 → 收回守护高加�
     assert.equal(h.calls.find(call => call.name === 'deploy-guard').value.dogId, '90003');
 });
 
-test('已有旅行中的狗：跳过整个出发流程，领取照常执行', async () => {
+test('已有旅行中的狗：跳过出发流程，旅行内的领奖照常执行', async () => {
     const state = baseState({
         trip: { status: 2, endTime: 1796987200, remainingSec: 7200 },
         dogs: [dog(90031, { busy: true, state: 2 }), dog(90003)],
@@ -265,7 +264,7 @@ test('已有旅行中的狗：跳过整个出发流程，领取照常执行', as
     });
     const h = harness(state, { 'claim-letter': cur => ({ ...cur, letters: [] }) });
     const result = await runTravelAutomation(DEFAULT_FLAGS, h.deps);
-    assert.deepEqual(h.names(), ['claim-letter', 'claim-pass']);
+    assert.deepEqual(h.names(), ['claim-letter']);
     assert.equal(result.trip, 0);
     assert.equal(result.settle, 0, '旅行途中不能误领结算');
     assert.ok(h.logs.some(row => /已有宠物犬在旅行中/.test(row.message)));

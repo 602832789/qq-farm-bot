@@ -52,7 +52,6 @@ const TRAVEL_AUTOMATION_KEYS = [
     'travel_auto_claim_initial',
     'travel_auto_claim_letter',
     'travel_auto_claim_settle',
-    'travel_auto_claim_pass',
     'travel_auto_claim_card',
 ] as const;
 
@@ -181,11 +180,9 @@ export function pickTravelToy(state: any): any | null {
 async function runTravelAutomation(automation: any, deps: any): Promise<any> {
     const {
         getTravelActivity,
-        getTravelPass,
         claimTravelInitialItem,
         claimTravelLetter,
         claimTravelSettle,
-        claimTravelPass,
         getTravelCardInbox,
         claimTravelCardGift,
         getTravelInvites,
@@ -348,21 +345,7 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
         }
     }
 
-    // 3) 领川蜀纪行战令：一次 Operate 76 领掉所有可领档位。
-    if (automation.travel_auto_claim_pass === true) {
-        const pass = await run('读取川蜀纪行战令', 'read-pass', () => getTravelPass());
-        if (pass?.claimable?.length) {
-            const result = await run('领取川蜀纪行战令', 'claim-pass', () => claimTravelPass());
-            if (result) {
-                summary.pass++;
-                const count = (result.claimed || []).length || (result.rewards || []).length;
-                tlog(`已领取川蜀纪行奖励（${count} 份）`, 'success', { action: 'claim-pass' });
-                await pause(STEP_SPACER_MS);
-            }
-        } else if (pass) {
-            skip('no-pass', '川蜀纪行当前没有可领取的战令档位');
-        }
-    }
+    // 川蜀战令属于限时活动，由独立调度器领取，避免两个通道重复发包。
 
     // 4) 收好友赠来的明信片：收件箱 kind=1 是赠卡（kind=2 是求卡，要手工决定送不送）。
     //    一件一收、收完重读，重复卡由服务端折成碎片（道具 1010）一并进背包。
@@ -698,7 +681,6 @@ async function runTravelTick(scheduler: any, isReady: () => boolean): Promise<vo
             initialClaimState,
             claimTravelLetter: () => service.claimTravelLetter(),
             claimTravelSettle: () => service.claimTravelSettle(),
-            claimTravelPass: () => service.claimTravelPass(),
             buyTravelFood: (goodsId: unknown, count: unknown) => service.buyTravelFood(undefined, goodsId, count),
             placeTravelItem: (input: any) => service.placeTravelItem(undefined, input),
             withdrawTravelDog: () => service.withdrawTravelDog(),
@@ -745,7 +727,75 @@ function startTravelTimer(scheduler: any, isReady: () => boolean): void {
     }, { phaseMs: TRAVEL_CHECK_PHASE_MS });
 }
 
+function isChuanshuAutomationEnabled(automation: any = {}): boolean {
+    return automation?.chuanshu_auto_claim_pass === true;
+}
+
+/** 仅领取已达成战令档位；不购买进阶资格，不读取或触发常驻旅行。 */
+async function runChuanshuPassAutomation(automation: any, deps: any): Promise<any> {
+    const summary = { claimed: 0, tiers: 0, errors: 0 };
+    if (!isChuanshuAutomationEnabled(automation))
+        return { ...summary, skipped: true, reason: 'disabled' };
+    const { getTravelPass, claimTravelPass, log } = deps;
+    const writeLog = (message: string, result: string) => {
+        log('活动', message, { module: 'activity', event: '川蜀纪行自动', result });
+    };
+    let pass: any;
+    try {
+        pass = await getTravelPass();
+    } catch (error: any) {
+        writeLog(`川蜀纪行战令读取失败: ${error?.message || error}`, 'error');
+        return { ...summary, errors: 1, skipped: true, reason: 'read-failed' };
+    }
+    const claimable = Array.isArray(pass?.claimable) ? pass.claimable : [];
+    if (!claimable.length)
+        return { ...summary, skipped: true, reason: 'no-claimable' };
+    try {
+        const result = await claimTravelPass();
+        if (!result || result.ok === false)
+            return { ...summary, errors: 1, skipped: true, reason: 'claim-failed' };
+        summary.claimed = 1;
+        summary.tiers = Array.isArray(result.claimed) ? result.claimed.length : claimable.length;
+        writeLog(`已领取川蜀纪行战令奖励（${summary.tiers} 个已达成档位）`, 'success');
+        return { ...summary, skipped: false };
+    } catch (error: any) {
+        writeLog(`川蜀纪行战令领取失败: ${error?.message || error}`, 'error');
+        return { ...summary, errors: 1, skipped: true, reason: 'claim-failed' };
+    }
+}
+
+async function runChuanshuTick(isReady: () => boolean): Promise<void> {
+    if (!isReady()) return;
+    const automation = require('../models/store').getAutomation() || {};
+    if (!isChuanshuAutomationEnabled(automation)) return;
+    const service = require('./activity-center');
+    await runChuanshuPassAutomation(automation, {
+        getTravelPass: () => service.getTravelPass(),
+        claimTravelPass: () => service.claimTravelPass(),
+        log: require('../utils/utils').log,
+    });
+}
+
+/** 登录及保存配置后盘查，活动结束自动停用；与所有自动化共享串行锁。 */
+function startChuanshuAutomationTimer(scheduler: any, isReady: () => boolean): void {
+    const { registerActivityScheduler, reconcileActivitySchedulers } = require('./activity-scheduler-registry');
+    registerActivityScheduler({
+        key: 'chuanshu',
+        label: '川蜀纪行',
+        kind: 'dedicated',
+        activityIds: ['2026122500', '2026122501'],
+        intervalMs: TRAVEL_CHECK_INTERVAL_MS,
+        enabled: () => isChuanshuAutomationEnabled(require('../models/store').getAutomation()),
+        isReady,
+        run: () => runChuanshuTick(isReady),
+    });
+    reconcileActivitySchedulers(scheduler, 'chuanshu_register');
+}
+
 module.exports = {
+    runChuanshuPassAutomation,
+    isChuanshuAutomationEnabled,
+    startChuanshuAutomationTimer,
     runTravelAutomation,
     startTravelTimer,
     isTravelAutomationEnabled,

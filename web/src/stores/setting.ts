@@ -151,7 +151,9 @@ export interface AutomationConfig {
   travel_auto_enabled?: boolean
   travel_auto_claim_letter?: boolean
   travel_auto_claim_settle?: boolean
+  /** @deprecated 兼容旧存档，界面与运行逻辑改用独立活动开关。 */
   travel_auto_claim_pass?: boolean
+  chuanshu_auto_claim_pass?: boolean
   travel_auto_claim_initial?: boolean
   /** @deprecated 已合并进 travel_auto_enabled，旧配置保留字段但界面不再展示 */
   travel_auto_start_trip?: boolean

@@ -28,7 +28,7 @@ const { startPetFeedCheckTimer, stopPetFeedCheckTimer } = require('../services/p
 const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
 const { startCloseFriendTimer } = require('../services/close-friend-auto');
-const { startTravelTimer } = require('../services/travel-auto');
+const { startTravelTimer, startChuanshuAutomationTimer } = require('../services/travel-auto');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
 const { cleanupTaskSystem, checkAndClaimTasks, getTaskClaimDailyState, getTaskDailyStateLikeApp, getGrowthTaskStateLikeApp } = require('../services/task');
@@ -917,6 +917,7 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
             startMugeAutomationTimer();
             startCloseFriendTimer(workerScheduler, () => loginReady);
             startTravelTimer(workerScheduler, () => loginReady);
+            startChuanshuAutomationTimer(workerScheduler, () => loginReady);
             startPetFeedCheckTimer();
         });
     } catch (e: any) {
@@ -1012,6 +1013,7 @@ function startBusinessLoops(): void {
     startMugeAutomationTimer();
     startCloseFriendTimer(workerScheduler, () => loginReady);
     startTravelTimer(workerScheduler, () => loginReady);
+    startChuanshuAutomationTimer(workerScheduler, () => loginReady);
     startPetFeedCheckTimer();
 }
 
@@ -1162,6 +1164,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             startMugeAutomationTimer();
             startCloseFriendTimer(workerScheduler, () => loginReady);
             startTravelTimer(workerScheduler, () => loginReady);
+            startChuanshuAutomationTimer(workerScheduler, () => loginReady);
             startPetFeedCheckTimer();
             // 化肥自动购买检测：原来只在 startFarmCheckLoop（登录/启动）建一次，
             // 而两个开关默认都是关的，登录时定时器根本不会建；之后在面板打开开关

@@ -296,14 +296,14 @@ const yishuEnded = computed(() => {
 })
 
 // 神秘商人：已允许货币汇总（自动购买开启时展示，替代旧 AccountFeatureSettings 的汇总行）
-const mysteryShopEnabledCurrencies = computed(() => [
+const mysteryShopEnabledCurrencies = computed(() => ([
   ['mystery_shop_allow_gold', '金币'],
   ['mystery_shop_allow_coupon', '点券'],
   ['mystery_shop_allow_gold_bean', '金豆豆'],
   ['mystery_shop_allow_diamond', '钻石'],
 ] as const)
   .filter(([key]) => Boolean((settings.value.automation as Record<string, boolean | undefined>)[key]))
-  .map(([, label]) => label)
+  .map(([, label]) => label))
 
 const ripeningOnly = computed(() => ['normal_ripen', 'organic_ripen'].includes(settings.value.automation.fertilizer ?? 'none'))
 const ripeningEnabled = computed(() => ripeningOnly.value || settings.value.automation.fertilizer === 'smart')
@@ -1061,7 +1061,7 @@ const ranchFeedStages = [
       title="快乐不独享"
       subtitle="自动分享领取首次分享快乐值，无需好友点击；自动领取每日快乐值和已达成的档位奖励。"
       icon="i-carbon-smiley"
-      tone="orange"
+      tone="amber"
     >
       <div class="automation-grid">
         <div v-for="[key, label] in shareRewardSettings" :key="key" class="automation-setting-item">

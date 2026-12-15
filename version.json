@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 55,
-  "patch": 3,
-  "build": 365,
-  "version": "3.55.3",
-  "updatedAt": "2026-12-15T07:05:30.797Z",
+  "patch": 5,
+  "build": 366,
+  "version": "3.55.5",
+  "updatedAt": "2026-12-15T09:46:43.781Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.55.5",
+      "build": 366,
+      "date": "2026-12-15",
+      "summary": "修复好友名单保存与选择体验，恢复川蜀纪行战令独立自动领取",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.55.3",
       "build": 365,

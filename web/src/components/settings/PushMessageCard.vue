@@ -62,7 +62,7 @@ function parseAltWithSize(head: string): string | null {
   if (!name)
     return null
   const tokens = head.slice(firstIdx).trim().split(/\s+/)
-  if (tokens.length !== 2 || !/^#\d+px$/.test(tokens[0]) || !/^#\d+px$/.test(tokens[1]))
+  if (tokens.length !== 2 || !/^#\d+px$/.test(tokens[0] || '') || !/^#\d+px$/.test(tokens[1] || ''))
     return null
   return name
 }

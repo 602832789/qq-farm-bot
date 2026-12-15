@@ -244,6 +244,7 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_claim_letter: true,
         travel_auto_claim_settle: true,
         travel_auto_claim_pass: true,
+        chuanshu_auto_claim_pass: true,
         // 出行初始道具（见面礼）：幂等领取，默认开
         travel_auto_claim_initial: true,
         // 旧字段保留给已有配置；自动出游现在只由 travel_auto_enabled 控制

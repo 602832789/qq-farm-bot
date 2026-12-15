@@ -188,6 +188,9 @@ function applyConfigSnapshot(snapshot: Record<string, any> | undefined, options:
                 (next.automation as any)[k] = Array.isArray(v)
                     ? v.map(item => Number(item)).filter(n => Number.isFinite(n) && n > 0).slice(0, 50)
                     : next.automation.qixi_friend_priority;
+            } else if (k === 'travel_auto_invite_uids' || k === 'travel_auto_accept_uids') {
+                // 设置保存入口也必须保持 UID 数组；只修读档归一不能防止这里的 !!v 丢失选择。
+                (next.automation as any)[k] = sharedState.normalizeAutomationValue(k, v, []);
             } else if (AUTOMATION_OBJECT_KEYS.has(k)) {
                 (next.automation as any)[k] = (v && typeof v === 'object' && !Array.isArray(v))
                     ? { ...v }
