@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 55,
-  "patch": 1,
-  "build": 362,
-  "version": "3.55.1",
-  "updatedAt": "2026-12-15T06:25:22.743Z",
+  "patch": 2,
+  "build": 363,
+  "version": "3.55.2",
+  "updatedAt": "2026-12-15T07:04:23.444Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.55.2",
+      "build": 363,
+      "date": "2026-12-15",
+      "summary": "常规更新",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.55.1",
       "build": 362,

@@ -86,17 +86,24 @@ test('宠物旅行页只展示旅行数据，自动化设置统一归农场日�
   assert.match(pet, /<PetTravelPanel v-else-if="tab === 'travel'" \/>/)
 })
 
-test('宠物旅行根容器与上游 li 样式一致：纵向 flex 列布局，页签行可横向滚动', () => {
+test('宠物旅行根容器沿用上游 li 布局，并在本地裁剪布局内自行纵向滚动', () => {
   const rootStyle = travelPanel.match(/\.pet-travel \{[^}]*\}/)?.[0]
   const tabsStyle = travelPanel.match(/\.pet-travel__tabs \{[^}]*\}/)?.[0]
   assert.ok(rootStyle, '缺少旅行根容器样式')
   assert.ok(tabsStyle, '缺少旅行页签样式')
+  // 上游 li 的根容器 / 页签行样式
   assert.match(rootStyle, /display: flex;/)
   assert.match(rootStyle, /min-width: 0;/)
   assert.match(rootStyle, /flex-direction: column;/)
   assert.match(rootStyle, /gap: 12px;/)
   assert.match(tabsStyle, /overflow-x: auto;/)
   assert.match(tabsStyle, /scrollbar-width: none;/)
+  // 本地 Pet.vue 在桌面端是 lg:overflow-hidden，滚动必须由面板自己承担
+  assert.match(rootStyle, /min-height: 0;/)
+  assert.match(rootStyle, /flex: 1 1 auto;/)
+  assert.match(rootStyle, /overflow-y: auto;/)
+  assert.match(rootStyle, /overscroll-behavior: contain;/)
+  assert.match(tabsStyle, /flex-shrink: 0;/)
 })
 
 test('川蜀纪行官方素材清单完整，110 张图片均为非空 PNG', () => {
