@@ -1,18 +1,26 @@
 {
   "major": 3,
-  "minor": 57,
+  "minor": 58,
   "patch": 0,
-  "build": 370,
-  "version": "3.57.0",
-  "updatedAt": "2026-12-15T16:30:24.594Z",
-  "lastCommit": "77d1814b",
+  "build": 371,
+  "version": "3.58.0",
+  "updatedAt": "2026-12-15T20:51:10.181Z",
+  "lastCommit": "—",
   "history": [
+    {
+      "version": "3.58.0",
+      "build": 371,
+      "date": "2026-12-16",
+      "summary": "修复提交标题丢版本号（pre-commit 钩子）并回填历史提交哈希；补记：登录方案整体移植 evolution 版（代码见 43b37fac）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.57.0",
       "build": 370,
       "date": "2026-12-16",
       "summary": "接入上游 li：旅行图鉴进度奖励与自动化开关、文创藏品激活，扫码 403/-107 改为本机导入设备身份",
-      "commit": "77d1814b",
+      "commit": "01badc94",
       "type": "minor"
     },
     {
@@ -20,7 +28,7 @@
       "build": 369,
       "date": "2026-12-16",
       "summary": "完整移植 404 的流水功能（货币 / 农作物 / 牧场），新增「流水」页面",
-      "commit": "39033e68",
+      "commit": "4fd4baed",
       "type": "minor"
     },
     {
@@ -28,7 +36,7 @@
       "build": 368,
       "date": "2026-12-15",
       "summary": "好友互动自动化的好友列表按 404 版式整齐统一显示",
-      "commit": "26a76119",
+      "commit": "c03477c6",
       "type": "patch"
     },
     {
@@ -36,7 +44,7 @@
       "build": 367,
       "date": "2026-12-15",
       "summary": "修复宠物装扮页在桌面端无法下滑，并全量排查同类裁剪页面",
-      "commit": "074d4f5b",
+      "commit": "4617126c",
       "type": "patch"
     },
     {
@@ -44,7 +52,7 @@
       "build": 366,
       "date": "2026-12-15",
       "summary": "修复好友名单保存与选择体验，恢复川蜀纪行战令独立自动领取",
-      "commit": "af1a13ef",
+      "commit": "857178c1",
       "type": "patch"
     },
     {
