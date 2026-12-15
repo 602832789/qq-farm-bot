@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 55,
-  "patch": 6,
-  "build": 367,
-  "version": "3.55.6",
-  "updatedAt": "2026-12-15T13:12:16.109Z",
+  "patch": 7,
+  "build": 368,
+  "version": "3.55.7",
+  "updatedAt": "2026-12-15T15:32:38.681Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.55.7",
+      "build": 368,
+      "date": "2026-12-15",
+      "summary": "好友互动自动化的好友列表按 404 版式整齐统一显示",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.55.6",
       "build": 367,

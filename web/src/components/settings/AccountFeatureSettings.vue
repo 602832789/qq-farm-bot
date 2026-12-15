@@ -944,8 +944,14 @@ function cancel() {
                     <BaseSwitch v-model="automation.automation.close_friend_auto_claim_reward" label="自动领取互动 / 等级提升奖励" />
                   </div>
                   <div v-if="automation.automation.close_friend_auto_place_item" class="space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-sm text-gray-700 dark:text-gray-300">选定好友</span>
+                    <!--
+                      好友列表沿用 404 版的版式：标题行（说明 + 刷新）→ 搜索 → 带边框的两列勾选框 → 已选名单。
+                      每行「昵称（GID）」等高对齐、超长昵称截断，列表限高内部滚动，不再随昵称长短参差。
+                    -->
+                    <div class="flex items-center justify-between gap-3">
+                      <span class="text-xs text-gray-600 font-medium dark:text-gray-400">
+                        选定好友（只有勾选的才会放道具，普通好友即可）
+                      </span>
                       <BaseButton size="sm" variant="ghost" :loading="friendsLoading" @click="reloadFriends()">
                         刷新好友列表
                       </BaseButton>
@@ -956,35 +962,50 @@ function cancel() {
                     <p v-else-if="!friendsLoading && !friendChoices.length" class="text-xs text-gray-500 dark:text-gray-400">
                       暂无好友数据，请先让该账号登录游戏后点「刷新好友列表」。
                     </p>
-                    <BaseInput v-model="friendFilter" placeholder="搜索好友昵称或 ID" clearable />
-                    <div class="rounded-lg bg-gray-50 p-2 text-xs space-y-2 dark:bg-gray-900/30">
-                      <div>已选好友（{{ selectedInteractionFriends.length }}）</div>
-                      <div class="flex flex-wrap gap-2">
+                    <template v-else>
+                      <BaseInput v-model="friendFilter" placeholder="搜索好友昵称或 ID" clearable />
+                      <div
+                        v-if="filteredFriendChoices.length"
+                        class="grid grid-cols-1 max-h-56 gap-1 overflow-auto border border-gray-100 rounded p-2 sm:grid-cols-2 dark:border-gray-700"
+                      >
+                        <label
+                          v-for="option in filteredFriendChoices"
+                          :key="option.value"
+                          class="min-h-7 flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-700/60"
+                          :title="option.label"
+                        >
+                          <input
+                            type="checkbox"
+                            class="h-3.5 w-3.5 shrink-0 accent-[var(--theme-primary)]"
+                            :checked="selectedFriendGids.includes(option.value)"
+                            @change="toggleInteractionFriend(option.value, ($event.target as HTMLInputElement).checked)"
+                          >
+                          <span class="min-w-0 flex-1 truncate">{{ option.label }}</span>
+                        </label>
+                      </div>
+                      <p v-else class="text-xs text-gray-500">
+                        没有匹配「{{ friendFilter }}」的好友
+                      </p>
+                    </template>
+                    <div class="border border-gray-100 rounded p-2 text-xs space-y-1.5 dark:border-gray-700">
+                      <div class="text-gray-600 dark:text-gray-400">
+                        已选好友（{{ selectedInteractionFriends.length }}）
+                      </div>
+                      <div v-if="selectedInteractionFriends.length" class="grid grid-cols-1 gap-1 sm:grid-cols-2">
                         <button
                           v-for="option in selectedInteractionFriends"
                           :key="option.value"
                           type="button"
-                          class="border border-gray-200 rounded px-2 py-1 dark:border-gray-700"
+                          class="h-7 min-w-0 flex items-center justify-between gap-2 rounded bg-gray-50 px-2 text-left text-xs text-gray-700 dark:bg-gray-900/40 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700/60"
                           :title="`移除 ${option.label}`"
                           @click="toggleInteractionFriend(option.value, false)"
                         >
-                          {{ option.label }} ×
+                          <span class="min-w-0 flex-1 truncate">{{ option.label }}</span>
+                          <span class="shrink-0 text-gray-400" aria-hidden="true">×</span>
                         </button>
-                        <span v-if="!selectedInteractionFriends.length" class="text-gray-500">尚未选择好友</span>
                       </div>
-                    </div>
-                    <div class="max-h-64 overflow-y-auto">
-                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                        <NCheckbox
-                          v-for="option in filteredFriendChoices"
-                          :key="option.value"
-                          :checked="selectedFriendGids.includes(option.value)"
-                          :label="option.label"
-                          @update:checked="(checked: boolean) => toggleInteractionFriend(option.value, checked)"
-                        />
-                      </div>
-                      <p v-if="!filteredFriendChoices.length && friendChoices.length" class="text-xs text-gray-500">
-                        没有匹配「{{ friendFilter }}」的好友
+                      <p v-else class="text-gray-500 dark:text-gray-400">
+                        尚未选择好友
                       </p>
                     </div>
                   </div>
