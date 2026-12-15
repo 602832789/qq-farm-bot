@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 55,
-  "patch": 2,
-  "build": 363,
-  "version": "3.55.2",
-  "updatedAt": "2026-12-15T07:04:23.444Z",
+  "patch": 3,
+  "build": 365,
+  "version": "3.55.3",
+  "updatedAt": "2026-12-15T07:05:30.797Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.55.3",
+      "build": 365,
+      "date": "2026-12-15",
+      "summary": "补记：修复宠物旅行页在桌面端无法下滑（代码见 #363）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.55.2",
       "build": 363,
