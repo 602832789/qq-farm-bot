@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.67.0 | #385 | 2026-12-17 | 农场概览页一比一复刻 evolution 版（前后端完整移植） | — |
 | v3.66.0 | #383 | 2026-12-17 | 移除本地原有更新功能，设置页标签改名 | — |
 | v3.65.3 | #382 | 2026-12-17 | 重点监控前端展示对齐 evolution 版 | — |
 | v3.65.2 | #381 | 2026-12-17 | 修复程序更新的陈旧状态：代码变了但旧结论还在显示 | — |
@@ -352,6 +353,94 @@ flowchart TB
 
 ## 详细记录
 
+### 2026-12-18 · v3.67.0（#385） · 农场概览页一比一复刻 evolution 版（前后端完整移植）
+
+- 背景：上一轮移植（v3.59.0 · #372）把 evolution 的农场概览页搬了过来，但**只搬了「看起来像」的那一层** —— 页面骨架有了，数据接线却还是本地自己的一套：账号在线状态靠前端轮询快照去猜、三段版本号没有、`requestProfile` 的分额模型不是 evolution 那套、好友上线事件整条链路缺失。用户要求一比一复刻、完全一致，本条按此重做。
+
+- **四个概览组件与 evolution 逐字一致**（`diff -u` 无输出，已实测）：
+  - `web/src/components/overview/FarmHeader.vue`
+  - `web/src/components/overview/FarmLandscape.vue`
+  - `web/src/components/overview/RequestProfile.vue`
+  - `web/src/components/overview/ResourceBalances.vue`
+  - `web/src/components/SessionRuntimeStatus.vue`（evolution 61 行，原样落地）
+
+- **`RequestProfile.vue` 重写** —— 这是差异最大的一块。evolution 的连接详情面板展示的是「三段版本」和「分道分额」：
+
+  | 段 | evolution | 本地等价 |
+  |---|---|---|
+  | 管理版本 | 管理进程 commit | 后端服务所在 commit（`git rev-parse HEAD`） |
+  | 连接版本 | 连接宿主进程 commit | 连接宿主启动时读到的 commit |
+  | 业务版本 | 游戏业务进程 commit | 游戏协议客户端版本号（`CONFIG.clientVersion`） |
+
+  `sessionUpgrade.requiresRescan` 的本地等价语义：**管理 commit ≠ 宿主 commit** → 连接还挂在旧宿主上，新通信控制要等连接重建才生效。
+
+  实现要点：
+  - `readSessionRuntime` 必须是**同步函数**（`syncStatus()` 是同步的），用 `execFileSync` + 30 秒 TTL 缓存读管理端 commit；
+  - 宿主 commit 必须**持久化**到 `host-registry.json` —— worker 与主进程是不同进程，内存 Map 互不可见；
+  - `core/src/host/host-entry.ts` 启动时 `initHostCommit(__dirname)` → `HostServer({ commit })` → `host_ready` IPC 回传；
+  - `core/src/host/host-server.ts` 新增 `hostCommit` 字段，`listen()` 里写进注册表；
+  - `core/src/runtime/worker-manager.ts` 在 `child.unref()` 之前挂 `host_ready` 监听 → `recordAccountHostCommit(id, commit)`；
+  - `core/src/host/registry.ts` 的 host entry 增加 `commit` 字段，**已有值时不覆盖**（主进程接管旧宿主时手上没有它的 commit）。
+
+- **roster 预算模型对齐 evolution**（`core/src/utils/request-governor.ts`）：
+  - 总量：`totalBudgetForRoster(base, size) = min(10000, base + floor(size * 20 / 100))`（名单越大额度越高，但封顶 10000）；
+  - 分道：`rosterLimit(lane)` —— 农场 `ceil(AUTO_METHOD_LIMIT / 2)`、牧场 `floor(AUTO_METHOD_LIMIT / 2)`；实测 `AUTO_METHOD_LIMIT = 60`，故 farm=30 / ranch=30；
+  - 分道判据：`getRosterReadLane` 只认 `gamepb.friendpb.FriendService` 的 `GetGameFriends` / `GetAll` / `SyncAll`，`global_scene_id === 2` 判牧场、其余农场；
+  - 在途预留：pending 读用 `pendingRosterReads` 集合**预留**名额，回包后释放；
+  - **预留必须发生在网络层**（`core/src/utils/network.ts` 的 `sendMsgAsync`），不是业务调用点 —— 否则同一份名单会被重复计数；
+  - 总量与好友限额在热点窗口内 ×1.5，进门及读地走 `WATCHMODE_BOOST`（默认 3）。
+
+- **账号连接状态改为后端投影下发**，不再让前端拿轮询快照自己猜（否则会把刚恢复的账号又推去扫码）。新增四个字段（`core/src/services/account-visibility.ts`）：
+
+  | 字段 | 数据来源 |
+  |---|---|
+  | `connected` | 账号运行时状态 `running` |
+  | `recovery` | `relogin_waiting` + `reloginAt` |
+  | `autoLogin` | 默认 `true` |
+  | `needsWxRescan` | 微信账号且 `canRecoverAccount(account) === false` |
+
+  `toPublicAccount` / `toPublicAccountsData` 增加 `runtime` / `runtimeLookup` 参数；`core/src/controllers/admin/account-routes.ts` 把 `getAccountRuntimeState(accountId)` 传进去。
+
+- **`friend_online` 事件落地**（evolution 的 `core/src/services/friend-activity.js` 是 23KB 的在线感知子系统，本地没有对应模块）：
+  - 裁剪出最小等价实现 `core/src/services/friend/friend-activity.ts` —— **只保留「在线判定 + 上线事件」**，不移植活跃证据表 / 隐时钟 / 社交道具 / 批量在场感知；
+  - 在线判据：进门回包 `EnterReply.host_at_home`（**field 6，与 evolution 的 `at_home` 同号异名**）+ `EnterReply.basic.last_online`（**field 17，本地原先缺失，本轮补入 `core/src/proto/userpb.proto`**）；
+  - 在线层与活跃层**必须分层** —— 活跃表会被非在线源按 now 覆盖；
+  - 接线点：`core/src/services/friend/visit-strategy.ts` 的主巡查路径，**在空地块早退之前**记录，否则走过空地的好友永远不上报；
+  - 前端 `EVENT_TYPE_LABELS` 新增 `friend_online: '好友上线'`。
+
+- **日志面板补齐 evolution 的两个独有能力**（保留本地 `RunLogPanel.vue` / `RunLogCard.vue`，因为本地能力**强于** evolution 的内嵌面板：module / submodule / event / keyword / level 五级筛选、聚合折叠、日期分隔、清空）：
+  1. **合并账号日志** —— 此前 `status.ts` 采集了 `accountLogs` 却**无任何消费方**，现在并入主日志流并按时间排序；
+  2. **`friendActivityLabel`** —— 好友活动行补 `GID:<id>` 标注（evolution 同名逻辑）。
+
+- **页面接线**（`web/src/views/Dashboard.vue`）：
+  - 新增 `sessionUpgrade` 黄色重扫提示条（与 evolution 逐字一致）；
+  - `RequestProfile` 接 `:runtime="status.sessionRuntime" :upgrading="!!status.sessionUpgrade"`；
+  - `AccountModal` 接 `initial-tab="wx"`（evolution 的 Dashboard 是这么传的）—— 本地 `AccountModal` 原先无此 prop，本轮新增，并在 `watch(() => props.show)` 里等 `loadWxChannels()` + `loadLoginSettings()` 到位后再切标签，否则 tab watcher 会因「扫码未启用」弹回 `code`；
+  - `connected` 判据改为**后端 `connected` 优先**，前端快照兜底；`currentAccountNeedsRescan` 改用后端 `needsWxRescan`；
+  - `accountState` 对齐 evolution：新增「已手动停用」分支、`recovery.state === 'retrying'` 分支；
+  - `web/src/utils/accountRecovery.ts`（新建）—— evolution `accountRecovery.ts` 的本地等价实现，数据源换成本地 `runtimeState` / `reloginAt`；`web/src/stores/account.ts` 的 `Account` 接口补齐四字段。
+
+- **清理 Dashboard 的图鉴死代码**：`ResourceBalances` 去掉 `extras` 后，`inventoryExtras` / `useIllustratedStore` / `refreshIllustrated` / `lastIllustratedFetchAt` / `illustratedFraction()` 等全部成为死代码，一并删除（含 `refresh()` 与两个 `watch` 里的调用）。evolution 的 `Illustrated.vue` 与 `stores/illustrated.ts` 独立存在，本地图鉴页自行拉数据，**移除 Dashboard 的图鉴分数不破坏图鉴页**。
+
+- **三处按本地架构等价处理、无法逐字移植**（evolution 依赖多用户属主模型 + Bark 推送，本地是单管理员架构 + 本地扫码弹窗）：
+  | evolution | 本地等价 |
+  |---|---|
+  | `AccountDialog`（宿主型弹窗） | 本地 `AccountModal` + `initialTab` |
+  | `openWxLoginHelp` / `WxLoginHelp.vue`（597 行自助重扫页） | 不移植 —— 本地无对应接口、无 Bark 属主模型、无多用户权限层 |
+  | `recoveryLabel` | 按本地 `runtimeState` 语义重写 |
+
+- **本轮新增测试**：
+  - `core/tests/session-runtime.test.js`（7 例）—— 三段版本来源、业务就绪判据、宿主 commit 读不到留空、账号级登记读回、进程级兜底、空 commit 不覆盖、30 秒缓存；
+  - `core/tests/friend-activity.test.js`（8 例）—— 上线边沿、字段缺失不当明确离场、明确不在场不产生边沿、`basic.gid` 张冠李戴不采信、保质窗口、过期后重新在场算新边沿、昵称解析、GID 占位回退；
+  - `core/tests/roster-budget.test.js`（9 例）—— farm/ranch 分道各 30、名单方法识别、通道打满拦截且另一通道不受影响、在途预留与释放、非名单读不占名额、名单规模浮额度、预算上限、画像输出 `rosterReads`、重复释放不报错；
+  - `core/tests/account-visibility.test.js` —— 更新过时的 `toPublicAccountsData(...)` 断言，新增「账号投影带出 evolution 概览页要的连接状态字段」用例（在线 / 等重登 / 需重扫 / QQ 不下发微信字段）；
+  - `web/tests/illustrated-stock-tiles.test.mjs` 整体重写 —— 资产卡固定四项（普通化肥 1011 / 有机化肥 1012 / 普通收藏点 3001 / 典藏收藏点 3002）、`balances` 无 `extras`、概览页不再依赖图鉴 store；
+  - `web/tests/dashboard-evolution-port.test.mjs` / `first-paint-race.test.mjs` / `wx-preflight-badge.test.mjs` —— 断言更新到新形态。
+
+- **顺带修掉一个历史遗留缺陷**：`### v3.65.3（#382） · 重点监控前端展示对齐 evolution 版` 缺日期前缀，导致 `web/tests/version.test.mjs` 的「已发布标题必须形如 `### YYYY-MM-DD · vX.Y.Z（#N） · ...`」断言失败 —— 补为 `### 2026-12-17 · v3.65.3（#382） · ...`。
+
+- 验证：`core` 的 `tsc --noEmit` 通过；core 全量测试 1613/1613 通过；web 全量测试 518/518 通过；`npx vue-tsc -b` 通过；core 与 web 改动文件 ESLint **0 error / 0 warning**；四个概览组件 + `SessionRuntimeStatus.vue` 与 evolution `diff -u` 逐字一致；前端产物重建（1024 文件）并补回 1744 张作物贴图。
+
 ### 2026-12-18 · v3.66.0（#383） · 移除本地原有更新功能，设置页标签改名
 
 - 背景：程序更新功能（v3.65.0 · #379 起）已从 evolution 移植过来，但**本地原有的那一套更新功能还留在原地**，两套并存：旧的是「作业视角」（待更新提交、作业日志、历史版本与回滚、独立的检查通道、Docker 宿主机助手区块），新的是 evolution 的「阶段视角」。用户在设置页会同时看到两套更新入口，且旧的那套的可信来源判定还被前端单独读了一份 —— 两份判定迟早对不上。
@@ -401,7 +490,7 @@ flowchart TB
 
 - 验证：`core` 的 `tsc --noEmit` 通过；core 全量测试 1588/1588 通过；web 全量测试 517/517 通过；`npx vue-tsc -b` 通过。
 
-### v3.65.3（#382） · 重点监控前端展示对齐 evolution 版
+### 2026-12-17 · v3.65.3（#382） · 重点监控前端展示对齐 evolution 版
 
 - 背景：重点监控功能本身（v3.61.0 · #375）已完整移植，后端契约（`/api/friend-watchlist` 的 `data` / `meta.opSeq` / `meta.consumedOpSeq` / `paused` / `pausedAt` / `trailingFailures`）与 evolution 完全一致，但**前端展示层还停在本地版自己的一版形态**，与 evolution 不一致。
 - 逐项差异与改法：

@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 66,
+  "minor": 67,
   "patch": 0,
-  "build": 383,
-  "version": "3.66.0",
-  "updatedAt": "2026-12-16T20:14:54.020Z",
+  "build": 385,
+  "version": "3.67.0",
+  "updatedAt": "2026-12-16T21:07:13.924Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.67.0",
+      "build": 385,
+      "date": "2026-12-17",
+      "summary": "农场概览页一比一复刻 evolution 版（前后端完整移植）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.66.0",
       "build": 383,
