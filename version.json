@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 65,
-  "patch": 1,
-  "build": 380,
-  "version": "3.65.1",
-  "updatedAt": "2026-12-16T16:36:40.904Z",
+  "patch": 2,
+  "build": 381,
+  "version": "3.65.2",
+  "updatedAt": "2026-12-16T16:39:40.019Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.65.2",
+      "build": 381,
+      "date": "2026-12-17",
+      "summary": "修复程序更新的陈旧状态：代码变了但旧结论还在显示",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.65.1",
       "build": 380,

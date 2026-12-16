@@ -507,12 +507,18 @@ function createProgramUpdateService(options: ProgramUpdateOptions) {
             }
             return { ...state, currentCommit: '' };
         }
-        const stale = state.phase !== 'idle'
-            && state.phase !== 'current'
-            && state.phase !== 'available'
-            && state.phase !== 'applied'
-            && state.currentCommit
-            && state.currentCommit !== running;
+        /**
+         * 状态文件描述的不是当前运行的代码 → 它的结论一律作废。
+         *
+         * 触发场景很常见：服务重启后代码换了（`git pull` 或发布新版本），
+         * 但状态文件还停在上一次检查的快照上。这时面板会显示
+         * 「当前 3.65.1 / 最新 3.65.0」—— 最新版本比当前版本还旧，
+         * 用户看了会以为系统判断错了。
+         *
+         * 所以判据不是「阶段是什么」，而是「记录的提交号还对不对得上」。
+         * 对不上就回到 idle，让用户重新检查一次。
+         */
+        const stale = Boolean(state.currentCommit) && state.currentCommit !== running;
         if (stale) {
             return {
                 ...state,

@@ -570,6 +570,67 @@ test('adoptRemoteVersion 认不出版本号时保持原状态，不乱改', asyn
 
 // ── installable：这套部署能不能在面板里点安装 ─────────────────────────────
 
+test('代码变了之后旧状态文件的结论作废，回到 idle', async () => {
+    // 场景：服务重启后代码换了（发布新版本），但状态文件还停在上一次检查的快照上。
+    // 这时面板会显示「当前 3.65.1 / 最新 3.65.0」—— 最新比当前还旧，用户会以为系统判断错了。
+    const runtimeDir = makeRuntimeDir();
+    const repoRoot = makeRepoRoot('1.0.0');
+    const oldCommit = 'a'.repeat(40);
+    const newCommit = 'b'.repeat(40);
+
+    let head = oldCommit;
+    const service = createProgramUpdateService({
+        repoRoot,
+        runtimeDir,
+        remoteRepo: '602832789/qq-farm-bot',
+        execGit: makeGit({
+            'remote get-url origin': 'https://github.com/602832789/qq-farm-bot.git',
+            'rev-parse HEAD': () => head,
+            'ls-remote origin': `${oldCommit}\trefs/heads/main`,
+            'show ': JSON.stringify({ version: '1.0.0' }),
+        }),
+        fetchImpl: async () => {
+            throw new Error('不应该走网络');
+        },
+    });
+
+    await service.check();
+    assert.equal((await service.publicState()).phase, 'current');
+
+    // 代码换了：模拟发布新版本后重启。
+    head = newCommit;
+    const view = await service.publicState();
+    assert.equal(view.phase, 'idle', '代码变了就该回到 idle 让用户重新检查');
+    assert.equal(view.latestVersion, null, '旧的 latestVersion 必须作废');
+    assert.equal(view.updateAvailable, false);
+});
+
+test('代码没变时状态保持不变', async () => {
+    const runtimeDir = makeRuntimeDir();
+    const repoRoot = makeRepoRoot('1.0.0');
+    const commit = 'a'.repeat(40);
+
+    const service = createProgramUpdateService({
+        repoRoot,
+        runtimeDir,
+        remoteRepo: '602832789/qq-farm-bot',
+        execGit: makeGit({
+            'remote get-url origin': 'https://github.com/602832789/qq-farm-bot.git',
+            'rev-parse HEAD': commit,
+            'ls-remote origin': `${commit}\trefs/heads/main`,
+            'show ': JSON.stringify({ version: '1.0.0' }),
+        }),
+        fetchImpl: async () => {
+            throw new Error('不应该走网络');
+        },
+    });
+
+    await service.check();
+    const view = await service.publicState();
+    assert.equal(view.phase, 'current');
+    assert.equal(view.latestVersion, '1.0.0');
+});
+
 test('源码部署（有提交号）可以一键安装', async () => {
     const runtimeDir = makeRuntimeDir();
     const repoRoot = makeRepoRoot('1.0.0');
