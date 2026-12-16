@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.66.0 | #383 | 2026-12-17 | 移除本地原有更新功能，设置页标签改名 | — |
 | v3.65.3 | #382 | 2026-12-17 | 重点监控前端展示对齐 evolution 版 | — |
 | v3.65.2 | #381 | 2026-12-17 | 修复程序更新的陈旧状态：代码变了但旧结论还在显示 | — |
 | v3.65.1 | #380 | 2026-12-17 | 修复程序更新的「不能一键安装」误判（installable 判据用错） | — |
@@ -350,6 +351,55 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-18 · v3.66.0（#383） · 移除本地原有更新功能，设置页标签改名
+
+- 背景：程序更新功能（v3.65.0 · #379 起）已从 evolution 移植过来，但**本地原有的那一套更新功能还留在原地**，两套并存：旧的是「作业视角」（待更新提交、作业日志、历史版本与回滚、独立的检查通道、Docker 宿主机助手区块），新的是 evolution 的「阶段视角」。用户在设置页会同时看到两套更新入口，且旧的那套的可信来源判定还被前端单独读了一份 —— 两份判定迟早对不上。
+
+- **对外只保留一套接口**，旧的作业视角整组退役（调用会 404）：
+
+  | 已退役 | 现役 |
+  |---|---|
+  | `GET  /api/system-update/status` | `GET  /api/program-update` |
+  | `POST /api/system-update/check` | `POST /api/program-update/check` |
+  | `POST /api/system-update/pull` | — |
+  | `POST /api/system-update/apply` | `POST /api/program-update/install` |
+  | `POST /api/system-update/rollback` | — |
+  | `POST /api/system-update/releases/delete` | — |
+  | `GET  /api/system-update/job` | — |
+
+- **内部两层重新分工**（对外仍只有一套接口）：
+  - `core/src/services/program-update.ts` —— 阶段状态机、更新源可信性校验、官方发布通道（GitHub Releases）、对外 `publicState()`；
+  - `core/src/services/update-executor.ts`（由 `system-update.ts` 重命名而来）—— 真正执行：环境探测、git 检查/拉取、作业状态、后台进程拉起、宿主机更新助手协议。
+
+  文件重命名与删除：`system-update.ts` → `update-executor.ts`、`system-update-routes.ts` → 删除、`release-store.ts` / `release-compat.ts` → 删除（这两个只读层只服务于旧的历史版本面板）、`release-layout.js` → 保留（执行器的产物归档/恢复工具还需要）、前端 `api/system-update.ts` → `api/program-update.ts`、`ReleaseRollbackPanel.vue` → 删除（无调用点的孤儿组件）。
+
+- **修掉一个更隐蔽的缺陷：容器部署的一键更新整条链路是死的。**
+  根因在 `check()`：容器里没有 git → 走不到 git 那条路 → 落到 `manual` 阶段 → `begin()` 以 `check_update_first` 拒绝 → 「立即更新」永远点不动，宿主机更新助手整套机制形同虚设。而且 `publicState()` 的 `updateAvailable` 依赖提交号，容器部署压根没有提交号，所以「有更新」这个事实也传不到面板。
+
+  改法：**「有没有新版本」与「能不能装」拆成两件事**。
+  - 有没有新版本：容器 / 打包部署没有提交号可比，就用**语义化版本号比较**（`isVersionNewer`，不用字符串比较 —— 字符串比较会把 `3.10.0` 判成比 `3.9.0` 旧）。远端更新 → `available`，一致 → `current`。
+  - 能不能装：由执行器通过 `canInstall()` 回答 —— 容器部署看宿主机更新助手在不在，源码部署看 `.git` 在不在。
+
+  顺带修了一个 `updateAvailable` 的误判：原来要求「版本号相同」时不认提交号那路，导致源码部署在远端版本号读不出来时，明明提交号已经不同却报「没有更新」。现在改成「提交号不同 **或** 版本号更新」就算有更新。
+
+- **`getStatus()` 补回被误删的诊断字段**：`dockerAgent`（助手心跳状态与启用命令）、`deployCommand`（宿主机手动重建命令）、`agentEnableCommand`。这三个字段是容器部署诊断的必需项，删掉后面板只能给一句「请去宿主机执行命令」，用户没法照着做。
+
+- **设置页标签改名**（用户明确要求）：`连接与设备` → `连接设备`，`版本与更新` → `版本更新`；对应的「连接设备」区块标题一并改名。
+
+- **保留了两样不能删的东西**：
+  - `app-update.ts` store 里��**面板构建号监控**能力（`selfBuildId` / `observeBuildId` / `applyPendingUpdate` / `syncSocketState` / `startMonitoring` 与未保存编辑守卫）—— `App.vue`、`PanelStatusBanner.vue`、`useUnsavedEditGuard.ts` 都依赖它，与在线更新无关。store 从 622 行精简到只保留「构建号监控 + 程序更新阶段状态」两类。
+  - `release-layout.js` 与 `tools/farm-release.mjs` 的**失败自动恢复**机制 —— 那是故障自愈（更新失败自动回滚产物），不等于旧 UI 上那个「历史版本与回滚」功能。
+
+- **命名清理**：`createSystemUpdateService` → `createUpdateExecutorService`、`createSystemUpdateSafely` → `createUpdateExecutorSafely`、`SystemUpdateStatus` → `UpdateExecutorStatus`、`SystemUpdateServiceOptions` → `UpdateExecutorOptions`。
+
+- **测试与文档**：
+  - `core/tests/system-update.test.js` → `core/tests/update-executor.test.js`，删除回滚/版本归档相关的 6 个用例，新增 5 个容器部署闭环护栏用例（没有 git 也能查出新版本 / 助手不在时 installable 为 false / 助手在时能真正发起更新 / 没检查过就更新要明确拒绝 / 旧接口已退役），并补一条 `input-surface` 的 stale 登记清理；
+  - `web/tests/system-update-ui.test.mjs` → `web/tests/program-update-ui.test.mjs`（15 项，钉死「版本更新面板只渲染程序更新卡片」「标签为连接设备 / 版本更新」「旧作业视角区块与接口不存在」「构建号监控与编辑守卫仍保留」）；
+  - `web/tests/docker-update-agent.test.mjs` 的服务读取路径同步改为 `update-executor.ts`；
+  - `docs/online-update.md` 按新架构重写：组件表、对外接口表（列出已退役的 7 条）、容器部署的版本号比较规则、阶段与安装能力的拆分说明。
+
+- 验证：`core` 的 `tsc --noEmit` 通过；core 全量测试 1588/1588 通过；web 全量测试 517/517 通过；`npx vue-tsc -b` 通过。
 
 ### v3.65.3（#382） · 重点监控前端展示对齐 evolution 版
 

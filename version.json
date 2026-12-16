@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 65,
-  "patch": 3,
-  "build": 382,
-  "version": "3.65.3",
-  "updatedAt": "2026-12-16T18:48:58.842Z",
+  "minor": 66,
+  "patch": 0,
+  "build": 383,
+  "version": "3.66.0",
+  "updatedAt": "2026-12-16T20:14:54.020Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.66.0",
+      "build": 383,
+      "date": "2026-12-17",
+      "summary": "移除本地原有更新功能，设置页标签改名",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.65.3",
       "build": 382,
