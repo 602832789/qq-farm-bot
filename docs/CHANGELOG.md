@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.63.1 | #378 | 2026-12-17 | 常规更新 | — |
 | v3.63.0 | #377 | 2026-12-17 | 收获关联功能移植（evolution 完整移植，六项移植之五） | — |
 | v3.62.0 | #376 | 2026-12-16 | 宠物游历 evolution 页面接入（六项移植之四，收尾验证中） | — |
 | v3.61.0 | #375 | 2026-12-16 | 好友管理「重点监控」功能移植 | — |
@@ -382,10 +383,11 @@ flowchart TB
   - 新增 `web/src/components/settings/HarvestLinkSettings.vue`：读取 / 保存 / 解除关联，显示当前角色（未关联 / 小号 / 大号）、列出已关联小号，并提示同平台且身份不同的可选大号。`AccountManagementPanel.vue` 每张账号卡片加「收获关联」折叠按钮（图标 `i-carbon-link`）。
 - 回归维护：`harvest-links.ts` 与 `linked-harvest.ts` 的运行时路径改为惰性解析，并在 `getDataFile` 缺失时退回内存存储 —— 本地测试常把 `config/runtime-paths` 打桩成只含 `ensureDataDir` 的空壳，模块加载期 destructuring 会抛 `getDataFile is not a function`，把无关用例一起带崩。
 - 新增测试：`core/tests/linked-harvest-safety.test.js`（15 项，stealers 三种格式解析 / 非法数据必须为空 / 作物戳失效 / 30 秒新鲜度 / linkId 变更失效 / `parseReadyCrops` / `pickTargetLands` 四重过滤 / `collectHarvested` 只统计服务端确认 / `buildActorMessage` 字段完整）、`core/tests/linked-harvest-relay.test.js`（12 项，relay 成功路径 / 旧 epoch 拒绝 / 早于启动时间拒绝 / 过期拒绝 / GID 不符拒绝 / linkId 不符拒绝 / 目标不存在或停止中拒绝 / 已退出拒绝 / thread 无 exitCode 视为存活 / Actor 反向转发 / `currentDelivery` 的 targetEpoch 与 sessionGeneration 校验）、`core/tests/linked-harvest-filter.test.js`（5 项，未拿到回执不收菜 / 作物季次变了不放行 / 未关联账号走原路径 / `verifyLinkedHarvest` 换种换季枯死判定 / 地块空了需回读快照佐证）、`core/tests/harvest-links-model.test.js`（4 项，合法关系 / 自关联跨平台相同身份拒绝 / 角色重叠与重复小号拒绝 / 缺失账号与非法 linkId 丢弃）。共 32 项全部通过。
-- 验证：`npx tsc -p .`（core）通过；Core 全量测试 1555 项、1554 通过，唯一失败是基线既有的 `plant-images.test.js`（阶段贴图 `web/dist` 镜像，与本功能无关）；Web 全量测试 500 项、499 通过，唯一失败是 `docs/CHANGELOG.md` 缺本次带版本号的详细记录标题（提交钩子会自动补）；`npx vue-tsc -b` 通过。
+- 验证：`npx tsc -p .`（core）通过；Core 全量测试 1555/1555 通过；Web 全量测试 500/500 通过；`npx vue-tsc -b` 通过；新增 32 项专项测试（15 + 12 + 5）全部通过。
+- 收尾修复：补齐 v3.62.0（#376）详细记录标题缺失的日期前缀（`### 2026-12-16 · v3.62.0（#376） · …`），否则版本接线断言判为「标题缺版本号」；补齐 `web/dist/game-config/plant_images` 镜像缺失的 `Crop_139/2.png`、`Crop_31/5.png`（vite build 清空过镜像，官方脚本 `copy-plant-images.mjs` 的 `fs.rmSync` 会被沙箱回收站 shim 卡死 ETIMEDOUT，改为按差异增量补齐）。
 - 尚待：3007 账号 1 需重新扫码，登录后在线验证「小号成熟 → 大号偷取 → 小号放行收获」的真实链路，以及服务端 `stealers` 实际 payload 格式与解析器一致性。
 
-### v3.62.0（#376） · 宠物游历 evolution 页面接入（六项移植之四，收尾验证中）
+### 2026-12-16 · v3.62.0（#376） · 宠物游历 evolution 页面接入（六项移植之四，收尾验证中）
 
 - `web/src/components/pet/PetTravelPanel.vue` 改为页面壳，加载新的 evolution 风格 `web/src/components/pet/travel/TravelPanel.vue`；新页面仍使用本地 `/api/activity-center/travel/*` 和既有 `travel` store，不引入不兼容的上游 API。
 - 接入行程/行囊、好友同游、明信片、地图、日记页面；保留本地旅行纪念组件 `ChuanshuMemoryTab`，以 `/api/collections` 快照映射文创藏品状态，并接回激活/升星、展示/取消展示及刷新动作。
