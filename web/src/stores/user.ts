@@ -56,12 +56,17 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
-  function login(username: string, password: string, renewalCode?: string, totp?: string) {
-    return authenticate('/api/login', { username, password, renewalCode, totp })
+  function login(username: string, password: string, renewalCode?: string, totp?: string, adminEntry?: string) {
+    return authenticate('/api/login', { username, password, renewalCode, totp, adminEntry })
   }
 
   function register(username: string, password: string, code: string) {
     return authenticate('/api/register', { username, password, code })
+  }
+
+  function clearSession() {
+    token.value = ''
+    userInfo.value = null
   }
 
   async function logout() {
@@ -69,8 +74,7 @@ export const useUserStore = defineStore('user', () => {
       await api.post('/api/logout')
     }
     finally {
-      token.value = ''
-      userInfo.value = null
+      clearSession()
     }
   }
 
@@ -91,8 +95,13 @@ export const useUserStore = defineStore('user', () => {
     return res.data
   }
 
+  async function changeOwnCredentials(oldPassword: string, newPassword: string, newUsername: string) {
+    const res = await api.post('/api/user/credentials', { oldPassword, newPassword, newUsername }, { skipErrorToast: true })
+    return res.data
+  }
+
   async function changeAdminCredentials(oldPassword: string, newPassword: string, newUsername: string) {
-    const res = await api.post('/api/admin/credentials', { oldPassword, newPassword, newUsername })
+    const res = await api.post('/api/admin/credentials', { oldPassword, newPassword, newUsername }, { skipErrorToast: true })
     return res.data
   }
 
@@ -105,8 +114,10 @@ export const useUserStore = defineStore('user', () => {
     login,
     register,
     logout,
+    clearSession,
     fetchUserInfo,
     changePassword,
     changeAdminCredentials,
+    changeOwnCredentials,
   }
 })
