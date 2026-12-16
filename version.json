@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 61,
+  "minor": 62,
   "patch": 0,
-  "build": 375,
-  "version": "3.61.0",
-  "updatedAt": "2026-12-16T02:49:13.028Z",
+  "build": 376,
+  "version": "3.62.0",
+  "updatedAt": "2026-12-16T13:13:58.488Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.62.0",
+      "build": 376,
+      "date": "2026-12-16",
+      "summary": "宠物游历 evolution 页面接入（六项移植之四，收尾验证中）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.61.0",
       "build": 375,
