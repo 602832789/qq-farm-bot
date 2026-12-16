@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.65.0 | #379 | 2026-12-17 | 程序更新功能移植（evolution 完整移植，六项移植之六） | — |
 | v3.63.1 | #378 | 2026-12-17 | 常规更新 | — |
 | v3.63.0 | #377 | 2026-12-17 | 收获关联功能移植（evolution 完整移植，六项移植之五） | — |
 | v3.62.0 | #376 | 2026-12-16 | 宠物游历 evolution 页面接入（六项移植之四，收尾验证中） | — |
@@ -346,6 +347,40 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-17 · v3.65.0（#379） · 程序更新功能移植（evolution 完整移植，六项移植之六）
+
+- 背景：按六项移植计划，把 evolution（`Xb-Fishing/qq-farm-evolution` v2.3.93）的「程序更新」完整移植到本地版，替换掉本地原有的程序更新功能。evolution 那套是围绕它自己的「自进化」体系写的（`evolution-publish` / `evolution-knowledge` / `evolution-apply-process` / tmux 窗格），本仓库没有那套基础设施，照搬会直接跑不起来。所以**不照搬实现**，只拿它真正有价值的三件事，其余保留本地版本：
+  1. **更新源信任校验** —— 更新源必须在本仓库白名单里；
+  2. **GitHub Release 通道** —— 容器 / 打包部署没有 git 时也能回答「官方最新是哪个版本」；
+  3. **阶段状态机 + 失败原因白名单** —— 更新是有生命周期的多阶段动作，接口必须能把「现在到哪一步」讲清楚。
+  本地独有的 Docker 更新助手、构建产物归档、回滚、作业心跳全部保留，不替换。
+- 两套视角并存（粒度不同，不是重复实现）：
+  - `/api/system-update/*`：**作业视角** —— 后台任务跑没跑完、构建产物归档、回滚、Docker 更新助手。
+  - `/api/program-update/*`：**阶段视角** —— 这次更新走到哪一步、能不能开始、官方最新是哪个版本。
+  - 两套读同一个 `core/runtime/program-update.json`，状态不分叉。阶段机只负责呈现，执行仍由本地作业执行器 `tools/farm-release.mjs` 负责。
+- 后端核心（`core/src/services/program-update.ts`，新建）：
+  - **信任源校验**（`assertTrustedOrigin`）：比对的是 `git remote get-url origin` 的**生效地址**（已应用 `insteadOf` 规则），同时接受 https（含 `:443`）、ssh（含 `:22`）、scp 风格（`git@github.com:owner/repo`）。只认 https 会把用 SSH 部署的用户直接判成「不可信」，那是误伤。同时拒绝非 github 主机 —— 否则 `gitlab.com/602832789/qq-farm-bot` 这种 owner/repo 撞名的地址会被放行。
+  - **白名单就是白名单**：不允许把「当前配置的远端」自动加进白名单。那等于「谁部署谁受信任」，信任校验形同虚设。换源要改代码里的 `TRUSTED_SOURCES` 并重新发版，这是刻意的摩擦。
+  - **发布通道**（`fetchPublishedRelease`）：读 `https://api.github.com/repos/{owner}/{repo}/releases/latest`，只接受正式版 —— draft / prerelease 一律拒绝（`release_not_stable`）。把预发布版推给用户等于让用户当测试员。请求用 `redirect: 'error'` + `AbortSignal.timeout(10000)`，不跟随重定向。
+  - **阶段状态机**：`idle → current | available | manual`；`available → queued → fetching → dependencies → validating → overlay → preparing → applying → applied`；任意活动阶段 → `failed | interrupted`。阶段命名与 evolution 的 phase 保持一致，两套文案才能对齐。
+  - **失败原因白名单**：捕获到的异常只当作查表用的键，绝不把原始消息、路径、地址透给响应体或日志；未在白名单里的一律回落到 `unknown`。
+  - **不重复打网络**：容器 / 打包部署检查更新走的是「读远端 version.json」那条通道（`system-update` 的 `checkRemoteVersion`），那条通道已经拿到远端版本号，阶段机就不再去打一次 GitHub Release API —— 同一件事做两遍既浪费一次网络往返，两次结果也可能对不上（version.json 是分支头，Release 是稳定版，本来就可能不同）。新增 `adoptRemoteVersion()` 作为「喂进来」的入口：谁查到了就喂给谁。
+  - **远端版本号的两条读取路径**：`git show <rev>:version.json` 要求那个 commit 对象已经在本地，而远端 head 是 `git ls-remote` 拿的、对象通常还没被 fetch 下来。所以加了第二条路：直接读 `raw.githubusercontent.com` 上的分支文件。两条路都拿不到才算失败。
+- 后端接线：
+  - `core/src/services/system-update.ts`：`SystemUpdateStatus` 新增 `programUpdatePhase` / `programUpdatePhaseLabel` / `publishedVersion` / `releasePage` / `trustedOrigin` / `originReason`；`getStatus()` 每次重新探测来源可信性（来源可能被改）；`checkForUpdates()` 推进阶段机（失败只记 `lastCheckError`，**不阻断**主体检查）；`applyUpdate()` 成功后把阶段推到 `queued`；`readJobNow()` 里 `syncProgramPhaseWithJob()` 按作业真实结果把阶段落到终态（succeeded → applied，failed → failed）—— 「更新完成」只由后台作业的真实结果驱动，不靠前端猜。
+  - `core/src/controllers/admin/program-update-routes.ts`（新建）：`GET /api/program-update`、`POST /api/program-update/check`、`POST /api/program-update/install`，挂在管理端鉴权之后。安装失败时先把阶段从 `queued` 落回终态，否则阶段机会永远停在活动阶段 —— 卡片一直转、前端一直禁用按钮。
+  - `core/src/controllers/admin/index.ts`：在 `mountSystemUpdateRoutes()` 之后挂载新路由。
+- 前端：
+  - `web/src/components/settings/ProgramUpdateCard.vue`（新建）：移植 evolution 卡片，按本地 UI 约定重写（`BaseButton`、UnoCSS、项目的深色配色变量）。活动阶段 5 秒轮询；服务重启期间请求失败显示「服务正在重启…」而不是红字；首次挂载自动 check 一次。
+  - **状态单一来源**：卡片优先消费 store 的 `programUpdate`，不再自己另开一套真相源；自己拉到的结果也同步回 store。
+  - **如实告知，不给死按钮**：更新源不在白名单时不给「安装」按钮并显示原因；容器 / 打包部署没有 git，一键更新要走宿主机更新助手（`VersionUpdatePanel` 的 Docker 区块），这种部署下阶段卡片只做版本查询，不给点了必然失败的「安装」按钮（新增 `installable` 字段表达这件事）。
+  - `web/src/api/system-update.ts`：新增 `ProgramUpdateState` 类型（含 `installable`）与三个接口封装。
+  - `web/src/stores/app-update.ts`：新增 `programUpdate` / `trustedOrigin` / `originReason` 状态与 `refreshProgramUpdate()`；`refreshStatus()` 成功后顺带刷新阶段状态（阶段接口失败不牵连整体刷新）。`trustedOrigin` 只认后端**明确的** `false`，字段缺失（旧后端）按可信处理 —— 不能因为后端版本落后就把更新按钮全禁掉。
+  - `web/src/components/settings/VersionUpdatePanel.vue`：引入并挂载 `ProgramUpdateCard`，排在「当前运行状态」区块**之前**（阶段视角在前，作业视角在后）。
+- 新增测试：`core/tests/program-update.test.js`（30 项：版本解析 / 仓库坐标归一 / 三种来源语法接受 / 非白名单与撞名主机拒绝 / 无 git 与空 origin 的 reason / 版本比较 / 阶段机 idle→available→queued→applied / current 判定 / begin 的两道校验 / 活动阶段互斥 / 失败原因白名单回落且不泄露原始异常 / 发布通道接受正式版并拒 draft 与 prerelease / 来源不可信时 check 落到 manual 且不抛 / `adoptRemoteVersion` 三种情形 / installable 的两种语义）、`web/tests/program-update-ui.test.mjs`（11 项：卡片存在且挂载位置在运行状态之前 / 消费 store 单一真相源 / 阶段文案表齐全 / 活动阶段集合与后端一致 / 来源不可信不给按钮 / installable 语义 / 失败原因不透传原始异常 / 重启语义 / 三个接口路径与后端一致 / trustedOrigin 只认明确 false）。共 41 项全部通过。
+- 验证：`npx tsc -p .`（core）通过；Core 全量测试 1582/1582 通过；Web 全量测试 511/511 通过；`npx vue-tsc -b` 通过；本次修改 ESLint 0 error / 0 warning。
+- 尚待：3007 账号 1 需重新扫码，登录后在线验证「检查新版本 → 发现新版本 → 安装 → 服务重启 → 阶段落到 applied」的真实链路，以及容器部署下 `installable` 为 false 时的界面表现。
 
 ### 2026-12-17 · v3.63.0（#377） · 收获关联功能移植（evolution 完整移植，六项移植之五）
 

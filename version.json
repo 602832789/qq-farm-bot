@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 63,
-  "patch": 1,
-  "build": 378,
-  "version": "3.63.1",
-  "updatedAt": "2026-12-16T16:09:12.583Z",
+  "minor": 65,
+  "patch": 0,
+  "build": 379,
+  "version": "3.65.0",
+  "updatedAt": "2026-12-16T16:31:12.367Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.65.0",
+      "build": 379,
+      "date": "2026-12-17",
+      "summary": "程序更新功能移植（evolution 完整移植，六项移植之六）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.63.1",
       "build": 378,
