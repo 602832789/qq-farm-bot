@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.65.3 | #382 | 2026-12-17 | 重点监控前端展示对齐 evolution 版 | — |
 | v3.65.2 | #381 | 2026-12-17 | 修复程序更新的陈旧状态：代码变了但旧结论还在显示 | — |
 | v3.65.1 | #380 | 2026-12-17 | 修复程序更新的「不能一键安装」误判（installable 判据用错） | — |
 | v3.65.0 | #379 | 2026-12-17 | 程序更新功能移植（evolution 完整移植，六项移植之六） | — |
@@ -349,6 +350,29 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### v3.65.3（#382） · 重点监控前端展示对齐 evolution 版
+
+- 背景：重点监控功能本身（v3.61.0 · #375）已完整移植，后端契约（`/api/friend-watchlist` 的 `data` / `meta.opSeq` / `meta.consumedOpSeq` / `paused` / `pausedAt` / `trailingFailures`）与 evolution 完全一致，但**前端展示层还停在本地版自己的一版形态**，与 evolution 不一致。
+- 逐项差异与改法：
+
+  | # | evolution 形态 | 改动前本地形态 | 改法 |
+  |---|---|---|---|
+  | 1 | 「重点监控管理」`<details>` 折叠卡片，带「N 个目标」计数 | 紫色边框大 `section`，常驻展开 | 改成 `<details>` 折叠卡片；**有暂停项时自动展开**（`:open="watchlistManageItems.some(item => item.paused)"`），标题旁显示目标数 |
+  | 2 | 意图通知三态徽章 | 完全没有 | 新增 `watchlistNotifyText`：已生效（绿）/ 已保存，等待运行中的账号应用（琥珀）/ 已保存（账号未运行，启动后自动应用）（琥珀） |
+  | 3 | 「重点」分组视图（好友 / 可偷 / 可帮忙 / 重点） | 只能在标签里看，没有分组 | 新增 `focusFilters` + `friendGroups` + `focusFilter`，分组 Tab 带各组数量；**黑名单好友仍可从全部与重点名单管理看到，但不计入可偷 / 可帮忙** |
+  | 4 | 好友卡片上的黄色星标按钮，直接切换重点监控 | 只能从「更多操作」下拉里切 | 在好友卡片操作区新增星标按钮（已重点=实心星，未重点=空心星），tooltip 沿用 evolution 文案「重点监控：更敏感盯梢、成熟优先偷、提前60秒布控」；下拉菜单入口保留 |
+  | 5 | 黄色「重点监控」徽章 | 紫色 `f-tag--watchlist` + `i-carbon-flag` 图标 | 徽章改用警告色（黄色）令牌 `--ui-warning`，图标改 `i-carbon-star-filled`；暂停态文案保留为「重点暂停」 |
+
+- **通知三态的判据是「Worker 已消费」而不是「已尝试广播」**：`watchlistNotify.notifyAttempted` 只表示「尝试过向 Worker 广播」，既不代理运行态也不代表已送达；真正的消费进度看 `meta.consumedOpSeq >= meta.opSeq`。文案分三态：
+  - `已生效` —— 消费版本已追上意图版本；
+  - `已保存，等待运行中的账号应用` —— 账号在运行但 Worker 还没吃到；
+  - `已保存（账号未运行，启动后自动应用）` —— 账号没跑，意图会在启动后自动应用。
+- **store 补齐版本守卫**：新增 `watchlistMeta`（`opSeq` / `consumedOpSeq`）与 `watchlistNotify`（`saved` / `notifyAttempted`）两个状态；所有名单响应统一走 `applyWatchlistResponse()`，服务端意图版本比本地旧的一律拒绝（返回 false，不得回退名单与元数据），同版本的消费进度只前进不回退。覆盖「乱序到达的旧写响应」与「旧 GET 快照」两种回退路径。切号时一并重置这两个状态。
+- **动态图标补 safelist**：分组 Tab 的图标与星标按钮的图标都用动态 `:class` 绑定，UnoCSS 静态扫描扫不到，漏进 safelist 会渲染成空白方块。已补 `i-carbon-star-filled` 与 `i-carbon-user-multiple`（`i-carbon-crop-growth` / `i-carbon-rain-drop` 原本已在列）。
+- 顺带修复：`web/dist/assets/` 目录此前丢失（只剩 `index.html` + `game-config`），index.html 引用的 bundle 全部 404 → 前端白屏。已重新构建并同步进 `dist`、补回 1744 张作物阶段贴图，页面恢复正常。
+- 新增前端测试 `web/tests/watchlist-evolution-display.test.mjs`（13 项），钉死上述展示契约：折叠卡片结构、通知三态文案与配色、消费版本判据、四分组定义、黑名单排除规则、星标按钮直绑切换、徽章配色令牌、store 版本守卫与导出、切号重置、safelist 完整性、Dashboard 成熟观察卡片。其中一条对照 evolution 源文件核验关键文案，防止「抄错参照物」。
+- 验证：`npx vue-tsc -b` 通过；本次改动 ESLint 0 error；Web 全量测试 524/524 通过；前端构建产物已同步并生效（`/assets/index-DYM9Rx74.js` 与新 CSS 均 200）。
 
 ### 2026-12-17 · v3.65.2（#381） · 修复程序更新的陈旧状态：代码变了但旧结论还在显示
 

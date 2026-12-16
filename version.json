@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 65,
-  "patch": 2,
-  "build": 381,
-  "version": "3.65.2",
-  "updatedAt": "2026-12-16T16:39:40.019Z",
+  "patch": 3,
+  "build": 382,
+  "version": "3.65.3",
+  "updatedAt": "2026-12-16T18:48:58.842Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.65.3",
+      "build": 382,
+      "date": "2026-12-17",
+      "summary": "重点监控前端展示对齐 evolution 版",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.65.2",
       "build": 381,
