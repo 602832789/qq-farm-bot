@@ -20,7 +20,9 @@ const {
     getAutoAcceptHarvestStealEnabled,
     getAutoAcceptHarvestStealHarvest,
     getAutoAcceptHarvestStealSteal,
+    getWatchlistFriendGids,
 } = require('../../models/store');
+const { isWatchlistPaused } = require('./watchlist-state');
 const { sellAllFruits } = require('../warehouse');
 const { getCareerInfo } = require('../career');
 const {
@@ -359,6 +361,7 @@ export async function checkFriends(options: CheckFriendsOptions = {}): Promise<b
         }
 
         const blacklist: Set<number> = new Set(getFriendBlacklist(accountId));
+        const watchlistGids = new Set<number>(getWatchlistFriendGids(accountId).map(toNum));
 
         // 成熟计划观测：摘要里的 ripe_time_sec 是偷菜动态唤醒的排程依据（老版本逻辑移植）。
         for (const friend of friends) {
@@ -377,6 +380,8 @@ export async function checkFriends(options: CheckFriendsOptions = {}): Promise<b
             friends,
             myGid: state.gid,
             blacklist,
+            watchlistGids,
+            isWatchlistPaused,
             stealEnabled: effectiveStealEnabled,
             helpEnabled: effectiveHelpEnabled,
             badEnabled: effectiveBadEnabled && !isBadOperationLimitReached(),
@@ -551,13 +556,15 @@ export async function runScheduledStealCheck(): Promise<number> {
     const accountId: string = process.env.FARM_ACCOUNT_ID || '';
     try {
         const blacklist: Set<number> = new Set(getFriendBlacklist(accountId));
+        const watchlistGids = new Set<number>(getWatchlistFriendGids(accountId).map(toNum));
         // 成熟计划是「访问好友时」写进来的，拉黑动作不会回头清它。
         // 不按黑名单丢掉的话，claimDueFriends 每 5 分钟把到期点重新捞出并进农场偷菜，
         // getNextStealDelayMs 也会按这个成熟点频繁唤醒；其它巡查路径全都查黑名单，这里不能例外。
         dropFriendMaturityPlans(blacklist);
         const targets = new Map<number, { gid: number; name: string }>();
-        // 到期成熟计划：matureAt ≤ now 的好友立即去偷（claim 会把到期点推后 5 分钟重查）。
-        for (const due of claimDueFriends({ limit: 12 })) {
+        // 到期成熟计划：重点名单先入队，普通好友之后补位；claim 会把到期点推后 5 分钟重查。
+        const dueFriends = claimDueFriends({ limit: 12, priorityGids: watchlistGids });
+        for (const due of dueFriends) {
             targets.set(due.gid, { gid: due.gid, name: due.name || `GID:${due.gid}` });
         }
 

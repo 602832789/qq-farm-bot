@@ -47,7 +47,8 @@ const AUTOMATION_OBJECT_KEYS = new Set([
     'milk_tea_hire_policy',
 ]);
 
-function cloneBagSeedLandTypes(input: Record<string, FertilizerLandType[]> | undefined): Record<string, FertilizerLandType[]> {    const cloned: Record<string, FertilizerLandType[]> = {};
+function cloneBagSeedLandTypes(input: Record<string, FertilizerLandType[]> | undefined): Record<string, FertilizerLandType[]> {
+    const cloned: Record<string, FertilizerLandType[]> = {};
     for (const [seedId, types] of Object.entries(input || {})) {
         cloned[seedId] = [...(types || [])];
     }
@@ -119,6 +120,9 @@ function getConfigSnapshot(accountId?: unknown): AccountConfig & { ui: typeof gl
         intervals: { ...cfg.intervals },
         friendQuietHours: { ...cfg.friendQuietHours },
         knownFriendGids: [...(cfg.knownFriendGids || [])],
+        watchlistFriendGids: [...(cfg.watchlistFriendGids || [])],
+        watchlistResetMeta: { opSeq: cfg.watchlistResetMeta?.opSeq || 0, intents: { ...(cfg.watchlistResetMeta?.intents || {}) } },
+        watchlistWakeBeforeMinutes: cfg.watchlistWakeBeforeMinutes,
         knownFriendGidSyncCooldownSec: cfg.knownFriendGidSyncCooldownSec,
         friendsListCacheTtlSec: cfg.friendsListCacheTtlSec,
         friendBlacklist: [...(cfg.friendBlacklist || [])],
@@ -250,6 +254,16 @@ function applyConfigSnapshot(snapshot: Record<string, any> | undefined, options:
 
     if (cfg.knownFriendGids !== undefined) {
         next.knownFriendGids = normalizeKnownFriendGids(cfg.knownFriendGids, next.knownFriendGids);
+    }
+    if (cfg.watchlistFriendGids !== undefined) {
+        next.watchlistFriendGids = normalizeKnownFriendGids(cfg.watchlistFriendGids, next.watchlistFriendGids);
+    }
+    if (cfg.watchlistResetMeta !== undefined) {
+        next.watchlistResetMeta = sharedState.normalizeWatchlistResetMeta(cfg.watchlistResetMeta, next.watchlistResetMeta);
+    }
+    if (cfg.watchlistWakeBeforeMinutes !== undefined) {
+        const value = Number(cfg.watchlistWakeBeforeMinutes);
+        if (Number.isFinite(value)) next.watchlistWakeBeforeMinutes = Math.max(1, Math.min(240, Math.trunc(value)));
     }
 
     if (cfg.knownFriendGidSyncCooldownSec !== undefined) {
@@ -452,6 +466,80 @@ function setKnownFriendGids(accountId: unknown, list: unknown[]): number[] {
     writeKnownFriendGidsCache(accountId, normalizedGids);
 
     return [...normalizedGids];
+}
+
+const WATCHLIST_STATE_DIR = require('../../config/runtime-paths').getDataFile('watchlist_state');
+const WATCHLIST_STATE_VERSION = 1;
+
+function watchlistStatePath(accountId: unknown): string {
+    const crypto = require('node:crypto');
+    const id = sharedState.resolveAccountId(accountId) || 'default';
+    const token = crypto.createHash('sha256').update(id, 'utf8').digest('hex');
+    return require('node:path').join(WATCHLIST_STATE_DIR, `${token}.json`);
+}
+
+function getWatchlistFriendGids(accountId?: unknown): number[] {
+    return [...getAccountConfigSnapshot(accountId).watchlistFriendGids];
+}
+
+function setWatchlistFriendGids(accountId: unknown, gids: unknown[]): number[] {
+    return setWatchlistConfig(accountId, gids);
+}
+
+function getWatchlistResetMeta(accountId?: unknown): AccountConfig['watchlistResetMeta'] {
+    const value = getAccountConfigSnapshot(accountId).watchlistResetMeta;
+    return { opSeq: value.opSeq, intents: { ...value.intents } };
+}
+
+function setWatchlistConfig(accountId: unknown, gids: unknown, intentGids?: unknown): number[] {
+    require('../../config/runtime-paths').ensureDataDir();
+    const current = getAccountConfigSnapshot(accountId);
+    const next = normalizeAccountConfig(current, sharedState.accountFallbackConfig);
+    const normalized = normalizeKnownFriendGids(gids, next.watchlistFriendGids);
+    const meta = { opSeq: next.watchlistResetMeta.opSeq, intents: { ...next.watchlistResetMeta.intents } };
+    const currentSet = new Set(next.watchlistFriendGids);
+    const nextSet = new Set(normalized);
+    for (const gid of nextSet) {
+        if (!currentSet.has(gid)) delete meta.intents[String(gid)];
+    }
+    const intents = Array.isArray(intentGids) ? normalizeKnownFriendGids(intentGids) : [];
+    if (intents.length) {
+        meta.opSeq += 1;
+        for (const gid of intents) meta.intents[String(gid)] = meta.opSeq;
+    }
+    next.watchlistFriendGids = normalized;
+    next.watchlistResetMeta = meta;
+    setAccountConfigSnapshot(accountId, next);
+    return [...normalized];
+}
+
+function readWatchlistStateMirror(accountId?: unknown): any {
+    const state = require('../../services/json-db').readJsonFile(watchlistStatePath(accountId), () => null);
+    if (!state || Number(state.version) !== WATCHLIST_STATE_VERSION || !state.rows || typeof state.rows !== 'object') return null;
+    const rows: Record<string, any> = {};
+    for (const [rawGid, raw] of Object.entries(state.rows)) {
+        const gid = Number(rawGid);
+        if (!Number.isSafeInteger(gid) || gid <= 0 || !raw || typeof raw !== 'object') continue;
+        rows[String(gid)] = {
+            trailingFailures: Math.max(0, Math.min(3, Number((raw as any).trailingFailures) || 0)),
+            paused: (raw as any).paused === true,
+            pausedAt: Math.max(0, Number((raw as any).pausedAt) || 0),
+            appliedIntentOpSeq: Math.max(0, Number((raw as any).appliedIntentOpSeq) || 0),
+        };
+    }
+    return { version: WATCHLIST_STATE_VERSION, consumedOpSeq: Math.max(0, Number(state.consumedOpSeq) || 0), rows };
+}
+
+function writeWatchlistStateMirror(accountId: unknown, state: any): void {
+    require('../../config/runtime-paths').ensureDataDir();
+    const fs = require('node:fs');
+    if (!fs.existsSync(WATCHLIST_STATE_DIR)) fs.mkdirSync(WATCHLIST_STATE_DIR, { recursive: true });
+    const normalized = state && typeof state === 'object' ? state : {};
+    require('../../services/json-db').writeJsonFileAtomic(watchlistStatePath(accountId), {
+        version: WATCHLIST_STATE_VERSION,
+        consumedOpSeq: Math.max(0, Number(normalized.consumedOpSeq) || 0),
+        rows: normalized.rows && typeof normalized.rows === 'object' ? normalized.rows : {},
+    });
 }
 
 function getKnownFriendGidSyncCooldownSec(accountId?: unknown): number {
@@ -695,6 +783,12 @@ module.exports = {
     getFriendQuietHours,
     getKnownFriendGids,
     setKnownFriendGids,
+    getWatchlistFriendGids,
+    setWatchlistFriendGids,
+    getWatchlistResetMeta,
+    setWatchlistConfig,
+    readWatchlistStateMirror,
+    writeWatchlistStateMirror,
     getKnownFriendGidSyncCooldownSec,
     setKnownFriendGidSyncCooldownSec,
     getFriendsListCacheTtlSec,

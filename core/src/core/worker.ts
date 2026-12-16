@@ -6,7 +6,7 @@ const { parentPort, workerData } = require('node:worker_threads');
 
 const { CONFIG, updateRuntimeConfig } = require('../config/config');
 const { getLevelExpProgress, loadConfigs } = require('../config/gameConfig');
-const { getAutomation, getPreferredSeed, getConfigSnapshot, applyConfigSnapshot } = require('../models/store');
+const { getAutomation, getPreferredSeed, getConfigSnapshot, applyConfigSnapshot, getWatchlistFriendGids } = require('../models/store');
 const { checkAndClaimEmails, configureEmailClaim, getEmailDailyState } = require('../services/email');
 const { checkFarm, startFarmCheckLoop, stopFarmCheckLoop, refreshFarmCheckLoop, startFertilizerBuyCheckTimer, getOwnFarmMaturityDelayMs, getOwnFarmMaturityAtSec, isOwnHarvestDue, consumeFarmWakeup, getLandsDetail, getAvailableSeeds, purchaseSeed, runFarmOperation, runFertilizerByConfig, fertilizeOwnLand } = require('../services/farm');
 const capitalModeGuard = require('../services/capital-mode');
@@ -179,6 +179,7 @@ let unifiedSchedulerRunning: boolean = false;
 let farmTaskRunning: boolean = false;
 let nextFarmRunAt: number = 0;
 let friendTaskRunning: boolean = false;
+let watchlistStateSeeded = false;
 let nextFriendRunAt: number = 0;
 let stealTaskRunning: boolean = false;
 let nextStealRunAt: number = 0;
@@ -690,7 +691,14 @@ async function runStealTick(auto: any): Promise<void> {
         log('系统', `偷菜巡查执行失败: ${e.message}`, { module: 'system', event: '偷菜巡查', result: 'error' });
     } finally {
         if (generation === runtimeGeneration) {
-            nextStealRunAt = Date.now() + Math.max(1000, Number(nextStealDelayMs) || 15 * 60 * 1000);
+            const accountId = process.env.FARM_ACCOUNT_ID || '';
+            const wakeBeforeMinutes = Number(getConfigSnapshot(accountId)?.watchlistWakeBeforeMinutes) || 122;
+            const watchlistWakeMs = require('../services/friend/maturity-plan').getNextWatchlistWakeDelayMs({
+                gids: getWatchlistFriendGids(accountId).map(toNum),
+                wakeBeforeMinutes,
+                fallbackMs: Number(nextStealDelayMs) || 15 * 60 * 1000,
+            });
+            nextStealRunAt = Date.now() + Math.max(1000, Math.min(Number(nextStealDelayMs) || 15 * 60 * 1000, watchlistWakeMs));
             stealTaskRunning = false;
             scheduleUnifiedNextTick();
         }
@@ -1111,6 +1119,17 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
         updateRuntimeConfig({ clientVersion: String(snapshot.systemClientVersion || '') });
     }
     const appliedSnapshot = applyConfigSnapshot(snapshot || {}, { persist: false, accountId });
+    // Worker 首次应用账号配置时恢复重点监控暂停镜像；后续配置下发消费单调递增的显式恢复意图。
+    try {
+        const watchlistState = require('../services/friend/watchlist-state');
+        if (!watchlistStateSeeded) {
+            watchlistState.seedWatchlistStateFromMirror(require('../models/store').readWatchlistStateMirror(accountId));
+            watchlistStateSeeded = true;
+        }
+        watchlistState.reconcileWatchlistIntents();
+    } catch (error: any) {
+        logWarn('好友', `重点监控状态恢复失败：${error?.message || error}`, { module: 'friend', event: '重点监控状态恢复', result: 'error' });
+    }
     // 邮箱每日检查时刻按账号生效：这里必须每次配置下发都同步，
     // 否则 email 服务拿不到账号与时刻，状态不会落盘、会反复请求。
     configureEmailClaim({ hour: appliedSnapshot.emailClaimHour, accountId });
@@ -2507,6 +2526,9 @@ function syncStatus(force: boolean = false): void {
     const farmRemainSec = Math.max(0, Math.ceil((Number(nextFarmRunAt || 0) - nowMs) / 1000));
     const friendRemainSec = Math.max(0, Math.ceil((Number(nextFriendRunAt || 0) - nowMs) / 1000));
     const stealRemainSec = Math.max(0, Math.ceil((Number(nextStealRunAt || 0) - nowMs) / 1000));
+    const watchlistGids = getWatchlistFriendGids(process.env.FARM_ACCOUNT_ID || '').map(toNum);
+    const watchlistWakeBeforeMinutes = Math.max(1, Math.min(240, Number(getConfigSnapshot(process.env.FARM_ACCOUNT_ID || '')?.watchlistWakeBeforeMinutes) || 122));
+    const watchlistRipe = require('../services/friend/maturity-plan').getWatchlistRipeSnapshots({ gids: watchlistGids, wakeBeforeMinutes: watchlistWakeBeforeMinutes });
     const visitStrategy = require('../services/friend/visit-strategy');
     const friendQuiet = !!visitStrategy.inFriendQuietHours();
     const farmQuiet = !!visitStrategy.inFarmQuietHours();
@@ -2516,6 +2538,8 @@ function syncStatus(force: boolean = false): void {
         helpRemainSec: friendRemainSec,
         stealRemainSec,
         friendRemainSec,
+        watchlistWakeBeforeMinutes,
+        watchlistRipe,
         farmQuiet,
         friendQuiet,
         helpQuiet: friendQuiet,

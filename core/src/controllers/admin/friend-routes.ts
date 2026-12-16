@@ -411,6 +411,76 @@ function mountFriendRoutes(app: Application, ctx: AdminContext): void {
         return res.json({ ok: true, data: { ...analysis, visitors } });
     });
 
+    // ============ 重点监控好友 API（GET 只读本地配置与镜像，不触发游戏请求） ============
+    const buildWatchlistPayload = (accountId: string) => {
+        const gids: number[] = store.getWatchlistFriendGids ? store.getWatchlistFriendGids(accountId) : [];
+        const mirror = store.readWatchlistStateMirror ? store.readWatchlistStateMirror(accountId) : null;
+        const rows = mirror?.rows && typeof mirror.rows === 'object' ? mirror.rows : {};
+        const meta = store.getWatchlistResetMeta ? store.getWatchlistResetMeta(accountId) : { opSeq: 0 };
+        return {
+            data: gids.map((gid: number) => {
+                const row = rows[String(gid)] || {};
+                return {
+                    gid: Number(gid), name: '', avatarUrl: '',
+                    paused: row.paused === true,
+                    pausedAt: Number(row.pausedAt) || 0,
+                    trailingFailures: Number(row.trailingFailures) || 0,
+                };
+            }),
+            meta: { opSeq: Number(meta?.opSeq) || 0, consumedOpSeq: Number(mirror?.consumedOpSeq) || 0 },
+        };
+    };
+    const saveWatchlist = (accountId: string, gids: unknown[], intentGids?: number[]) => {
+        const saved = store.setWatchlistConfig(accountId, gids, intentGids);
+        if (ctx.provider && typeof ctx.provider.broadcastConfig === 'function') ctx.provider.broadcastConfig(accountId);
+        return { saved, ...buildWatchlistPayload(accountId) };
+    };
+
+    app.get('/api/friend-watchlist', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        try { return res.json({ ok: true, ...buildWatchlistPayload(id) }); }
+        catch (e: any) { return handleApiError(res, e); }
+    });
+
+    app.post('/api/friend-watchlist/toggle', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        const gid = Number(req.body?.gid);
+        if (!Number.isSafeInteger(gid) || gid <= 0) return res.status(400).json({ ok: false, error: '无效的好友 GID' });
+        try {
+            const current: number[] = store.getWatchlistFriendGids(id) || [];
+            const next = current.includes(gid) ? current.filter((item: number) => item !== gid) : [...current, gid];
+            const result = saveWatchlist(id, next);
+            return res.json({ ok: result.saved, saved: true, notifyAttempted: !!ctx.provider?.broadcastConfig, data: result.data, meta: result.meta });
+        } catch (e: any) { return handleApiError(res, e); }
+    });
+
+    app.post('/api/friend-watchlist/resume', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        const gid = Number(req.body?.gid);
+        if (!Number.isSafeInteger(gid) || gid <= 0) return res.status(400).json({ ok: false, error: '无效的好友 GID' });
+        try {
+            const current: number[] = store.getWatchlistFriendGids(id) || [];
+            if (!current.includes(gid)) return res.status(400).json({ ok: false, error: '该好友不在重点名单' });
+            const result = saveWatchlist(id, current, [gid]);
+            return res.json({ ok: result.saved, saved: true, notifyAttempted: !!ctx.provider?.broadcastConfig, data: result.data, meta: result.meta });
+        } catch (e: any) { return handleApiError(res, e); }
+    });
+
+    app.post('/api/friend-watchlist/remove', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        const gid = Number(req.body?.gid);
+        if (!Number.isSafeInteger(gid) || gid <= 0) return res.status(400).json({ ok: false, error: '无效的好友 GID' });
+        try {
+            const current: number[] = store.getWatchlistFriendGids(id) || [];
+            const result = saveWatchlist(id, current.filter((item: number) => item !== gid), [gid]);
+            return res.json({ ok: result.saved, saved: true, notifyAttempted: !!ctx.provider?.broadcastConfig, data: result.data, meta: result.meta });
+        } catch (e: any) { return handleApiError(res, e); }
+    });
+
     // ============ 好友GID管理 API ============
 
     // 获取已知好友GID设置

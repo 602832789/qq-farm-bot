@@ -278,6 +278,12 @@ export interface AccountConfig {
   intervals: IntervalConfig;
   friendQuietHours: QuietHoursConfig;
   knownFriendGids: number[];
+  /** 重点监控好友 GID；名单按账号隔离。 */
+  watchlistFriendGids: number[];
+  /** 用户显式恢复意图序号，用于 Worker 消费时避免旧状态回写。 */
+  watchlistResetMeta: { opSeq: number; intents: Record<string, number> };
+  /** 重点目标成熟前进入观察与提前唤醒的窗口分钟数。 */
+  watchlistWakeBeforeMinutes: number;
   knownFriendGidSyncCooldownSec: number;
   friendsListCacheTtlSec: number;
   friendBlacklist: number[];

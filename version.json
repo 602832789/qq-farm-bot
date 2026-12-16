@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 60,
+  "minor": 61,
   "patch": 0,
-  "build": 373,
-  "version": "3.60.0",
-  "updatedAt": "2026-12-15T23:55:50.806Z",
+  "build": 375,
+  "version": "3.61.0",
+  "updatedAt": "2026-12-16T02:49:13.028Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.61.0",
+      "build": 375,
+      "date": "2026-12-16",
+      "summary": "好友管理「重点监控」功能移植",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.60.0",
       "build": 373,

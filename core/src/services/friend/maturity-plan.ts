@@ -134,12 +134,14 @@ export function observeFriendLands(
  * 语义与老版本一致——到期点只允许在宽限期内反复唤醒，之后退回常规节奏，
  * 等下一轮摘要给出新的成熟时间。
  */
-export function claimDueFriends(options: { nowSec?: number; limit?: number } = {}): Array<{ gid: number; name: string }> {
+export function claimDueFriends(options: { nowSec?: number; limit?: number; priorityGids?: Iterable<number> } = {}): Array<{ gid: number; name: string }> {
     const nowSec = Number(options.nowSec) || getServerTimeSec();
     const limit = Math.max(1, Math.min(Number(options.limit) || 30, 60));
+    const priorityGids = new Set(Array.from(options.priorityGids || [], toNum).filter((gid: number) => gid > 0));
     const due = [...plans.values()]
         .filter(plan => plan.matureAt > 0 && plan.matureAt <= nowSec)
-        .sort((a, b) => a.matureAt - b.matureAt || a.gid - b.gid)
+        .sort((a, b) => Number(priorityGids.has(b.gid)) - Number(priorityGids.has(a.gid))
+            || a.matureAt - b.matureAt || a.gid - b.gid)
         .slice(0, limit);
     for (const plan of due) {
         updatePlan(plan.gid, {
@@ -168,6 +170,24 @@ export function getNextStealDelayMs(options: { nowMs?: number; nowSec?: number; 
     return Math.max(MIN_WAKE_MS, Math.min(fallbackMs, wakeAt - nowMs));
 }
 
+export function getNextWatchlistWakeDelayMs(options: { nowMs?: number; nowSec?: number; gids?: number[]; wakeBeforeMinutes?: number; fallbackMs?: number } = {}): number {
+    const nowMs = Number(options.nowMs) || Date.now();
+    const nowSec = Number(options.nowSec) || getServerTimeSec();
+    const gids = new Set((Array.isArray(options.gids) ? options.gids : []).map(Number).filter((gid: number) => Number.isSafeInteger(gid) && gid > 0));
+    const wakeMs = Math.max(1, Math.min(240, Number(options.wakeBeforeMinutes) || 122)) * 60_000;
+    const fallbackMs = Math.max(MIN_WAKE_MS, Number(options.fallbackMs) || DEFAULT_FALLBACK_WAKE_MS);
+    let nearestDelay = fallbackMs;
+    for (const plan of plans.values()) {
+        if (!gids.has(plan.gid) || plan.matureAt <= 0) continue;
+        const ripeAt = nowMs + (plan.matureAt - nowSec) * 1000;
+        const delay = ripeAt - wakeMs - nowMs;
+        // 已进入观察窗口就不再用 1 秒反复唤醒；交由常规偷菜周期继续观察。
+        if (delay <= 0) continue;
+        nearestDelay = Math.min(nearestDelay, delay);
+    }
+    return nearestDelay;
+}
+
 export function resetFriendMaturityPlans(): void {
     plans.clear();
 }
@@ -187,4 +207,19 @@ export function dropFriendMaturityPlans(gids: Iterable<number>): number {
 
 export function getFriendMaturityPlanSnapshot(): { plans: MaturityPlan[] } {
     return { plans: [...plans.values()].map(item => ({ ...item })) };
+}
+
+/** 重点好友已知成熟时间快照，供状态页展示成熟倒计时。 */
+export function getWatchlistRipeSnapshots(options: { nowMs?: number; nowSec?: number; gids?: number[]; wakeBeforeMinutes?: number } = {}): any[] {
+    const nowMs = Number(options.nowMs) || Date.now();
+    const nowSec = Number(options.nowSec) || getServerTimeSec();
+    const gids = new Set((Array.isArray(options.gids) ? options.gids : []).map(Number).filter((gid: number) => Number.isSafeInteger(gid) && gid > 0));
+    const wakeMs = Math.max(1, Math.min(240, Number(options.wakeBeforeMinutes) || 122)) * 60_000;
+    return [...plans.values()]
+        .filter(plan => gids.has(plan.gid) && plan.matureAt > 0 && plan.matureAt * 1000 >= nowMs - DUE_GRACE_MS)
+        .map(plan => {
+            const ripeAt = nowMs + (plan.matureAt - nowSec) * 1000;
+            return { gid: plan.gid, name: plan.name || `GID:${plan.gid}`, ripeAt, remainSec: Math.max(0, Math.ceil((ripeAt - nowMs) / 1000)), matured: ripeAt <= nowMs, inWindow: ripeAt - nowMs <= wakeMs };
+        })
+        .sort((a, b) => a.ripeAt - b.ripeAt);
 }

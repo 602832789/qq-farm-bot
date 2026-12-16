@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { buildFriendVisitPlan } = require('../dist/services/friend/visit-plan');
+const { claimDueFriends, getNextWatchlistWakeDelayMs, getWatchlistRipeSnapshots, observeFriendSummary, resetFriendMaturityPlans } = require('../dist/services/friend/maturity-plan');
 
 function friend(gid, extra = {}) {
     const { level = 10, steal = 0, dry = 0, weed = 0, insect = 0, name = `f${gid}` } = extra;
@@ -132,6 +133,47 @@ test('单项开关关闭时对应的操作不会被安排', () => {
 
     const nothing = buildFriendVisitPlan(baseInput({ friends, stealEnabled: false, helpEnabled: false }));
     assert.equal(nothing.visits.length, 0);
+});
+
+test('重点好友优先于普通好友，重点暂停后跳过其普通基线访问', () => {
+    const friends = [friend(1, { steal: 1 }), friend(2, { steal: 0, dry: 1 }), friend(3, { steal: 2 })];
+    const prioritized = buildFriendVisitPlan(baseInput({ friends, watchlistGids: new Set([1, 2]), badEnabled: false }));
+    assert.deepEqual(prioritized.visits.map(item => item.gid), [1, 2, 3]);
+
+    const paused = buildFriendVisitPlan(baseInput({
+        friends,
+        watchlistGids: new Set([1, 2]),
+        isWatchlistPaused: gid => gid === 1 || gid === 2,
+        badEnabled: false,
+    }));
+    assert.deepEqual(paused.visits.map(item => item.gid), [3]);
+});
+
+test('成熟到期候选先保留重点名单，再按成熟时间排序并消费', () => {
+    resetFriendMaturityPlans();
+    const nowSec = 1_800_000_000;
+    observeFriendSummary({ gid: 11, name: 'ordinary-earlier', plant: { ripe_time_sec: nowSec + 10 } }, nowSec * 1000, nowSec);
+    observeFriendSummary({ gid: 12, name: 'watchlist-later', plant: { ripe_time_sec: nowSec + 30 } }, nowSec * 1000, nowSec);
+    const dueTime = nowSec + 60;
+
+    const first = claimDueFriends({ nowSec: dueTime, limit: 1, priorityGids: new Set([12]) });
+    assert.deepEqual(first.map(item => item.gid), [12]);
+    const remaining = claimDueFriends({ nowSec: dueTime, limit: 1, priorityGids: new Set([12]) });
+    assert.deepEqual(remaining.map(item => item.gid), [11]);
+    resetFriendMaturityPlans();
+});
+
+test('重点成熟快照输出窗口信息，并提前唤醒到观察窗口', () => {
+    resetFriendMaturityPlans();
+    const nowMs = 1_800_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    observeFriendSummary({ gid: 8, name: 'ripe', plant: { ripe_time_sec: nowSec + 2400 } }, nowMs, nowSec);
+    const snapshots = getWatchlistRipeSnapshots({ nowMs, nowSec, gids: [8], wakeBeforeMinutes: 30 });
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].remainSec, 2400);
+    assert.equal(snapshots[0].inWindow, false);
+    assert.equal(getNextWatchlistWakeDelayMs({ nowMs, nowSec, gids: [8], wakeBeforeMinutes: 30, fallbackMs: 3600000 }), 600000);
+    resetFriendMaturityPlans();
 });
 
 test('偷得多的好友优先，其次是帮助需求大的', () => {

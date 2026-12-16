@@ -171,6 +171,7 @@ const INPUT_SURFACE = [
 
     // 好友：gid 在 friend-interaction-items 里由 positiveDecimal 收敛，道具与地块有专用校验器。
     ['friend-routes.ts', 'forceSync', 'query', 'bool', 'route'],
+    ['friend-routes.ts', 'gid', 'body', 'int', 'route'],
     ['friend-routes.ts', 'gid', 'params', 'int', 'service', ['src/services/friend-interaction-items.ts', 'positiveDecimal(friendGidInput']],
     ['friend-routes.ts', 'itemId', 'body', 'int', 'service', ['src/services/friend-interaction-items.ts', 'safePositiveNumber(itemIdInput']],
     // 号池删除用 uid 作为字符串键（可能是 openid 派生 id），不做数值转换。

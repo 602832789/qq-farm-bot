@@ -51,6 +51,11 @@ const {
 } = require('./gid-manager');
 const { PROTECT_DOG_ID, getFriendDogState, getFriendDogId } = require('./pet-cache');
 const { getItemById, getItemImageById } = require('../../config/gameConfig');
+const {
+    noteWatchlistEnterAttempt,
+    applyWatchlistEnterSuccess,
+    applyWatchlistEnterError,
+} = require('./watchlist-state');
 
 // 延迟引用 scheduler 模块，避免循环依赖
 let _scheduler: any = null;
@@ -834,9 +839,12 @@ export async function visitFriend(
     }
 
     let enterReply: any;
+    const watchlistAttempt = noteWatchlistEnterAttempt(gid);
     try {
         enterReply = await enterFriendFarm(gid);
+        if (watchlistAttempt) applyWatchlistEnterSuccess(watchlistAttempt);
     } catch (e: any) {
+        if (watchlistAttempt) applyWatchlistEnterError(watchlistAttempt, e);
         // 连接异常交给整轮巡查处理，不能当作单个好友失败后继续扫名单。
         if (isGatewayYieldError(e) || String(e.message).includes('stage=pending')) throw e;
         const handled: { handled: boolean; kind: string } = handleFriendAccessError(gid, name, e);

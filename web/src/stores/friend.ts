@@ -18,6 +18,21 @@ export interface KnownFriendSettings {
   friendsListCacheTtlSec: number
 }
 
+export interface WatchlistFriend {
+  gid: number
+  name: string
+  avatarUrl: string
+  paused: boolean
+  pausedAt: number
+  trailingFailures: number
+}
+
+interface WatchlistReply {
+  ok: boolean
+  data: WatchlistFriend[]
+  meta?: { opSeq: number, consumedOpSeq: number }
+}
+
 interface KnownFriendSettingsReply {
   ok: boolean
   data: KnownFriendSettings
@@ -99,6 +114,11 @@ export const useFriendStore = defineStore('friend', () => {
   const accountStore = useAccountStore()
   const knownFriendSettings = ref<KnownFriendSettings | null>(null)
   const knownFriendGids = computed(() => knownFriendSettings.value?.knownFriendGids ?? [])
+  const watchlistFriends = ref<WatchlistFriend[]>([])
+  const watchlistLoading = ref(false)
+  const watchlistSavingGid = ref(0)
+  const watchlistError = ref('')
+  const watchlistGuard = createRequestGuard({ accountId: () => accountStore.currentAccountId })
   const settingsRequest = ref<'load' | 'save' | null>(null)
   const knownFriendSettingsLoading = computed(() => settingsRequest.value === 'load')
   const knownFriendSettingsSaving = computed(() => settingsRequest.value === 'save')
@@ -109,6 +129,11 @@ export const useFriendStore = defineStore('friend', () => {
     knownFriendGuard.invalidate()
     settingsRequest.value = null
     knownFriendSettings.value = null
+    watchlistGuard.invalidate()
+    watchlistFriends.value = []
+    watchlistLoading.value = false
+    watchlistSavingGid.value = 0
+    watchlistError.value = ''
     friendListGuard.invalidate()
     friends.value = []
     loading.value = false
@@ -741,6 +766,82 @@ export const useFriendStore = defineStore('friend', () => {
     friendLandOverlays.value = {}
   }
 
+  async function fetchWatchlist(accountId: string) {
+    if (!accountId || accountId !== accountStore.currentAccountId)
+      return false
+    const ticket = watchlistGuard.next(accountId)
+    watchlistLoading.value = true
+    watchlistError.value = ''
+    try {
+      const res = await api.get<WatchlistReply>('/api/friend-watchlist', {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (watchlistGuard.isStale(ticket))
+        return false
+      if (!res.data?.ok)
+        throw new Error(getApiErrorMessage(res.data, '读取重点监控名单失败'))
+      watchlistFriends.value = Array.isArray(res.data.data) ? res.data.data : []
+      return true
+    }
+    catch (error) {
+      if (!watchlistGuard.isStale(ticket)) {
+        watchlistFriends.value = []
+        watchlistError.value = getApiErrorMessage(error, '读取重点监控名单失败')
+      }
+      return false
+    }
+    finally {
+      if (!watchlistGuard.isStale(ticket))
+        watchlistLoading.value = false
+    }
+  }
+
+  async function updateWatchlist(accountId: string, gid: number, action: 'toggle' | 'resume' | 'remove') {
+    const friendGid = Number(gid)
+    if (!accountId || accountId !== accountStore.currentAccountId || !Number.isSafeInteger(friendGid) || friendGid <= 0 || watchlistSavingGid.value)
+      return false
+    const ticket = watchlistGuard.snapshot(accountId)
+    watchlistSavingGid.value = friendGid
+    watchlistError.value = ''
+    const suffix = action === 'toggle' ? 'toggle' : action
+    try {
+      const res = await api.post<WatchlistReply>(`/api/friend-watchlist/${suffix}`, { gid: friendGid }, {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (watchlistGuard.isStale(ticket))
+        return false
+      if (!res.data?.ok)
+        throw new Error(getApiErrorMessage(res.data, '更新重点监控失败'))
+      watchlistFriends.value = Array.isArray(res.data.data) ? res.data.data : []
+      return true
+    }
+    catch (error) {
+      if (!watchlistGuard.isStale(ticket)) {
+        watchlistError.value = getApiErrorMessage(error, '更新重点监控失败')
+        await fetchWatchlist(accountId)
+      }
+      return false
+    }
+    finally {
+      if (!watchlistGuard.isStale(ticket))
+        watchlistSavingGid.value = 0
+    }
+  }
+
+  function toggleWatchlist(accountId: string, gid: number) {
+    return updateWatchlist(accountId, gid, 'toggle')
+  }
+
+  function resumeWatchlist(accountId: string, gid: number) {
+    return updateWatchlist(accountId, gid, 'resume')
+  }
+
+  function removeWatchlist(accountId: string, gid: number) {
+    return updateWatchlist(accountId, gid, 'remove')
+  }
+
   async function requestKnownFriendSettings(accountId: string, change?: { suffix?: string, body: unknown }) {
     if (!accountId || accountId !== accountStore.currentAccountId || knownFriendSettingsSaving.value)
       return null
@@ -814,6 +915,14 @@ export const useFriendStore = defineStore('friend', () => {
     interactionUseError,
     knownFriendGids,
     knownFriendSettings,
+    watchlistFriends,
+    watchlistLoading,
+    watchlistSavingGid,
+    watchlistError,
+    fetchWatchlist,
+    toggleWatchlist,
+    resumeWatchlist,
+    removeWatchlist,
     knownFriendSettingsLoading,
     knownFriendSettingsSaving,
     fetchFriends,

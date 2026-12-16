@@ -58,6 +58,10 @@ const {
   knownFriendSettings,
   knownFriendSettingsLoading,
   knownFriendSettingsSaving,
+  watchlistFriends,
+  watchlistLoading,
+  watchlistSavingGid,
+  watchlistError,
 } = storeToRefs(friendStore)
 const isQqAccount = computed(() => {
   const acc = currentAccount.value
@@ -82,6 +86,8 @@ const friendDataLoadScope = computed(() => (
 const knownFriendGidCount = computed(() => knownFriendGids.value.length)
 const knownFriendGidSet = computed(() => new Set(knownFriendGids.value.map(Number)))
 const friendGidSet = computed(() => new Set(friends.value.map(f => Number(f.gid))))
+const watchlistGidSet = computed(() => new Set(watchlistFriends.value.map(item => Number(item.gid))))
+const watchlistByGid = computed(() => new Map(watchlistFriends.value.map(item => [Number(item.gid), item])))
 const blacklistGidSet = computed(() => new Set(blacklist.value.map(item => Number(item.gid))))
 const showGidListModal = ref(false)
 const gidSearchKeyword = ref('')
@@ -464,7 +470,7 @@ async function loadData() {
 
   friendsLoadedAccount.value = accountId
   avatarErrorKeys.value.clear()
-  await friendStore.fetchFriends(accountId)
+  await Promise.all([friendStore.fetchFriends(accountId), friendStore.fetchWatchlist(accountId)])
 }
 
 function loadTabData() {
@@ -472,8 +478,11 @@ function loadTabData() {
   if (!accountId || !currentAccountRunning.value)
     return
 
-  if (activeTab.value === 'friends')
+  if (activeTab.value === 'friends') {
     void loadData()
+    if (friendsLoadedAccount.value === accountId)
+      void friendStore.fetchWatchlist(accountId)
+  }
   if (activeTab.value === 'blacklist' && blacklistLoadedAccount.value !== accountId) {
     blacklistLoadedAccount.value = accountId
     void friendStore.fetchBlacklist(accountId)
@@ -670,11 +679,41 @@ function friendNeedsCare(friend: any) {
   return Number(plant.dryNum) > 0 || Number(plant.weedNum) > 0 || Number(plant.insectNum) > 0
 }
 
+async function handleToggleWatchlist(friend: any, e: Event) {
+  e.stopPropagation()
+  const accountId = currentAccountId.value
+  const gid = Number(friend?.gid)
+  if (!accountId || !Number.isSafeInteger(gid) || gid <= 0)
+    return
+  const wasAdded = watchlistGidSet.value.has(gid)
+  const ok = await friendStore.toggleWatchlist(accountId, gid)
+  if (ok)
+    toast.success(wasAdded ? '已移出重点监控' : '已加入重点监控')
+  else if (watchlistError.value)
+    toast.error(watchlistError.value)
+}
+
+async function handleResumeWatchlist(friend: any, e: Event) {
+  e.stopPropagation()
+  const accountId = currentAccountId.value
+  const gid = Number(friend?.gid)
+  if (!accountId || !Number.isSafeInteger(gid) || gid <= 0)
+    return
+  if (await friendStore.resumeWatchlist(accountId, gid))
+    toast.success('已恢复重点监控巡查')
+  else if (watchlistError.value)
+    toast.error(watchlistError.value)
+}
+
 function friendMoreOptions(friend: any) {
   const blocked = blacklistGidSet.value.has(Number(friend.gid))
+  const watch = watchlistByGid.value.get(Number(friend.gid))
   const options: any[] = [
     { key: 'blacklist', label: blocked ? '移出黑名单' : '加入黑名单' },
+    { key: 'watchlist', label: watch ? '移出重点监控' : '加入重点监控', disabled: watchlistSavingGid.value === Number(friend.gid) },
   ]
+  if (watch?.paused)
+    options.push({ key: 'watchlist-resume', label: '恢复重点监控巡查', disabled: watchlistSavingGid.value === Number(friend.gid) })
   if (isQqAccount.value && knownFriendGidSet.value.has(Number(friend.gid)))
     options.push({ key: 'unsync', label: '移出同步列表' })
   options.push(
@@ -688,6 +727,10 @@ function handleFriendMore(key: string, friend: any) {
   const event = { stopPropagation() {} } as Event
   if (key === 'blacklist')
     handleToggleBlacklist(friend, event)
+  else if (key === 'watchlist')
+    handleToggleWatchlist(friend, event)
+  else if (key === 'watchlist-resume')
+    handleResumeWatchlist(friend, event)
   else if (key === 'unsync')
     handleRemoveKnownFriendGid(friend, event)
   else if (key === 'delete')
@@ -985,6 +1028,43 @@ async function handleBatchAddKnownFriendGids() {
 
     <template v-else>
       <div v-if="activeTab === 'friends'" class="space-y-4">
+        <section class="mb-4 border border-violet-200 rounded-2xl bg-white p-4 shadow-md dark:border-violet-700/50 dark:bg-gray-800">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="flex items-center gap-2 text-lg text-gray-700 font-semibold dark:text-gray-200">
+                <span class="i-carbon-flag text-violet-500" />重点监控 <span class="text-sm text-gray-400 font-normal">{{ watchlistFriends.length }}</span>
+              </h3>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                重点好友优先巡查；连续遇到好友关系失效后会暂停普通巡查，可手动恢复或移除。
+              </p>
+            </div>
+            <NButton size="small" secondary :loading="watchlistLoading" @click="currentAccountId && friendStore.fetchWatchlist(currentAccountId)">
+              刷新名单
+            </NButton>
+          </div>
+          <p v-if="watchlistError" class="mt-2 text-sm text-red-600 dark:text-red-300" role="alert">
+            {{ watchlistError }}
+          </p>
+          <div v-if="watchlistLoading && watchlistFriends.length === 0" class="py-4 text-center text-sm text-gray-400">
+            正在读取重点监控名单…
+          </div>
+          <div v-else-if="watchlistFriends.length === 0" class="py-4 text-center text-sm text-gray-400">
+            尚未添加重点好友，可在好友卡片的「更多操作」中加入。
+          </div>
+          <div v-else class="mt-3 flex flex-wrap gap-2">
+            <div v-for="item in watchlistFriends" :key="item.gid" class="flex items-center gap-2 border rounded-xl px-3 py-2" :class="item.paused ? 'border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/20' : 'border-violet-200 bg-violet-50 dark:border-violet-800 dark:bg-violet-950/20'">
+              <span class="max-w-40 truncate text-sm font-medium">{{ friends.find(friend => Number(friend.gid) === item.gid)?.name || item.name || `GID:${item.gid}` }}</span>
+              <span class="text-xs" :class="item.paused ? 'text-amber-700 dark:text-amber-300' : 'text-violet-700 dark:text-violet-300'">{{ item.paused ? `已暂停 (${item.trailingFailures}/3)` : '监控中' }}</span>
+              <NButton v-if="item.paused" size="tiny" secondary :loading="watchlistSavingGid === item.gid" @click="handleResumeWatchlist(item, $event)">
+                恢复
+              </NButton>
+              <NButton size="tiny" quaternary type="error" :loading="watchlistSavingGid === item.gid" aria-label="移除重点监控" @click="currentAccountId && friendStore.removeWatchlist(currentAccountId, item.gid)">
+                移除
+              </NButton>
+            </div>
+          </div>
+        </section>
+
         <form v-if="currentAccountId && isQqAccount" class="mb-4 border farm-card border-amber-200 rounded-2xl bg-white p-4 shadow-md dark:border-amber-700/50 dark:bg-gray-800" @submit.prevent="handleSaveKnownFriendSettings">
           <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div>
@@ -1096,6 +1176,9 @@ async function handleBatchAddKnownFriendGids() {
                   <strong class="friend-name" :title="friend.name">{{ friend.name }}</strong>
                   <span class="friend-gid">{{ friend.gid }}</span>
                   <span v-if="blacklistGidSet.has(Number(friend.gid))" class="f-tag f-tag--blocked">已屏蔽</span>
+                  <span v-if="watchlistGidSet.has(Number(friend.gid))" class="f-tag f-tag--watchlist" :title="watchlistByGid.get(Number(friend.gid))?.paused ? '普通巡查已暂停，可手动恢复重点监控' : '重点监控中'">
+                    <span class="i-carbon-flag" />{{ watchlistByGid.get(Number(friend.gid))?.paused ? '重点暂停' : '重点监控' }}
+                  </span>
                 </div>
                 <div class="friend-tags">
                   <span v-if="getFriendLevel(friend) > 0" class="f-tag f-tag--level">Lv.{{ getFriendLevel(friend) }}</span>
@@ -1680,6 +1763,12 @@ async function handleBatchAddKnownFriendGids() {
 .f-tag--blocked {
   color: var(--ui-muted);
   background: var(--ui-surface-soft);
+}
+
+.f-tag--watchlist {
+  color: var(--ui-violet);
+  background: var(--ui-violet-soft);
+  font-weight: var(--fw-600);
 }
 
 .f-tag--steal {

@@ -292,6 +292,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         harvestOnly: true,
     },
     knownFriendGids: [],
+    watchlistFriendGids: [],
+    watchlistResetMeta: { opSeq: 0, intents: {} },
+    watchlistWakeBeforeMinutes: 122,
     knownFriendGidSyncCooldownSec: DEFAULT_KNOWN_FRIEND_GID_SYNC_COOLDOWN_SEC,
     friendsListCacheTtlSec: DEFAULT_FRIENDS_LIST_CACHE_TTL_SEC,
     friendBlacklist: [],
@@ -361,6 +364,23 @@ function normalizeKnownFriendGids(input: unknown, fallback: number[] = []): numb
         normalized.push(value);
     }
     return normalized;
+}
+
+function normalizeWatchlistResetMeta(value: unknown, fallback: AccountConfig['watchlistResetMeta']): AccountConfig['watchlistResetMeta'] {
+    const input = value && typeof value === 'object' ? value as Record<string, any> : {};
+    const intents: Record<string, number> = {};
+    if (input.intents && typeof input.intents === 'object') {
+        for (const [rawGid, rawSeq] of Object.entries(input.intents)) {
+            const gid = Number(rawGid);
+            const seq = Number(rawSeq);
+            if (Number.isSafeInteger(gid) && gid > 0 && Number.isSafeInteger(seq) && seq > 0) intents[String(gid)] = seq;
+        }
+    }
+    const opSeq = Number(input.opSeq);
+    return {
+        opSeq: Number.isSafeInteger(opSeq) && opSeq >= 0 ? opSeq : Math.max(0, Number(fallback?.opSeq) || 0),
+        intents,
+    };
 }
 
 function normalizeKnownFriendGidSyncCooldownSec(input: unknown, fallback: number = DEFAULT_KNOWN_FRIEND_GID_SYNC_COOLDOWN_SEC): number {
@@ -677,6 +697,9 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
         intervals: { ...(base.intervals || DEFAULT_ACCOUNT_CONFIG.intervals) },
         friendQuietHours: { ...DEFAULT_ACCOUNT_CONFIG.friendQuietHours, ...(base.friendQuietHours || {}) },
         knownFriendGids,
+        watchlistFriendGids: normalizeKnownFriendGids(base.watchlistFriendGids),
+        watchlistResetMeta: normalizeWatchlistResetMeta(base.watchlistResetMeta, DEFAULT_ACCOUNT_CONFIG.watchlistResetMeta),
+        watchlistWakeBeforeMinutes: Math.max(1, Math.min(240, toFiniteInt(base.watchlistWakeBeforeMinutes, DEFAULT_ACCOUNT_CONFIG.watchlistWakeBeforeMinutes, 1))),
         knownFriendGidSyncCooldownSec,
         friendsListCacheTtlSec,
         friendBlacklist: rawBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0),
@@ -876,6 +899,16 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         cfg.knownFriendGids = normalizeKnownFriendGids(src.knownFriendGids, cfg.knownFriendGids);
     }
 
+    if (src.watchlistFriendGids !== undefined) {
+        cfg.watchlistFriendGids = normalizeKnownFriendGids(src.watchlistFriendGids, cfg.watchlistFriendGids);
+    }
+    if (src.watchlistResetMeta !== undefined) {
+        cfg.watchlistResetMeta = normalizeWatchlistResetMeta(src.watchlistResetMeta, cfg.watchlistResetMeta);
+    }
+    if (src.watchlistWakeBeforeMinutes !== undefined) {
+        cfg.watchlistWakeBeforeMinutes = Math.max(1, Math.min(240, toFiniteInt(src.watchlistWakeBeforeMinutes, cfg.watchlistWakeBeforeMinutes, 1)));
+    }
+
     if (src.knownFriendGidSyncCooldownSec !== undefined) {
         cfg.knownFriendGidSyncCooldownSec = normalizeKnownFriendGidSyncCooldownSec(
             src.knownFriendGidSyncCooldownSec,
@@ -989,6 +1022,9 @@ accountFallbackConfig = {
     intervals: { ...DEFAULT_ACCOUNT_CONFIG.intervals },
     friendQuietHours: { ...DEFAULT_ACCOUNT_CONFIG.friendQuietHours },
     knownFriendGids: [],
+    watchlistFriendGids: [],
+    watchlistResetMeta: { opSeq: 0, intents: {} },
+    watchlistWakeBeforeMinutes: 122,
     knownFriendGidSyncCooldownSec: DEFAULT_KNOWN_FRIEND_GID_SYNC_COOLDOWN_SEC,
     friendsListCacheTtlSec: DEFAULT_FRIENDS_LIST_CACHE_TTL_SEC,
 };
@@ -1173,6 +1209,7 @@ module.exports = {
     migrateYishuScanFriendLimit,
     migrateYishuScanInterval,
     normalizeKnownFriendGids,
+    normalizeWatchlistResetMeta,
     normalizeKnownFriendGidSyncCooldownSec,
     normalizeFriendsListCacheTtlSec,
     normalizeEmailClaimHour,

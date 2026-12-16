@@ -94,5 +94,5 @@ test('nextChecks 注释与两条独立到期线一致，不再宣称同一轮好
     assert.match(nextChecks, /两条独立到期时间线/);
     assert.match(nextChecks, /helpRemainSec: friendRemainSec/, '帮忙倒计时取好友到期线');
     assert.match(nextChecks, /stealRemainSec,/, '偷菜倒计时取独立到期线');
-    assert.match(worker, /nextStealRunAt = Date\.now\(\) \+ Math\.max\(1000, Number\(nextStealDelayMs\)/);
+    assert.match(worker, /nextStealRunAt = Date\.now\(\) \+ Math\.max\(1000, Math\.min\(Number\(nextStealDelayMs\)[\s\S]*watchlistWakeMs\)\)/, '偷菜到期线应取常规成熟延迟与重点监控提前唤醒的较早值');
 });

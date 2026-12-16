@@ -724,6 +724,13 @@ function createWorkerManager(options: WorkerManagerOptions) {
                     safeSend(worker_process.process, { type: 'config_sync', config: buildConfigSnapshotForAccount(accountId) });
                 }
             }
+        } else if (msg.type === 'watchlist_state_sync') {
+            try {
+                const { writeWatchlistStateMirror } = require('../models/store');
+                if (typeof writeWatchlistStateMirror === 'function') writeWatchlistStateMirror(accountId, msg.state);
+            } catch (error: any) {
+                log('错误', `重点监控状态镜像写入失败: ${error?.message || error}`, { accountId: String(accountId), accountName: worker.name });
+            }
         } else if (msg.type === 'known_friend_gids_sync') {
             const { setKnownFriendGids } = require('../models/store');
             const gids: number[] = Array.isArray(msg.gids)

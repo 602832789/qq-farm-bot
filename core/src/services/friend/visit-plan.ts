@@ -22,6 +22,8 @@ interface FriendVisitPlanInput {
     friends: any[];
     myGid: number;
     blacklist: Set<number> | null;
+    watchlistGids?: Set<number> | null;
+    isWatchlistPaused?: (gid: number) => boolean;
     stealEnabled: boolean;
     helpEnabled: boolean;
     badEnabled: boolean;
@@ -33,6 +35,7 @@ interface FriendVisitPlanInput {
     getDogState: (gid: number) => string;
     /** 剩余捣乱次数，<= 0 表示这一轮不捣乱。 */
     badBudget: number;
+    /** 重点好友暂停时仍保留有明确待办动作的访问（可偷、需帮、纯捣乱）。 */
     /** 纯捣乱访问的数量上限（按等级降序取前 N 位）。 */
     maxBadOnlyVisits: number;
 }
@@ -71,6 +74,8 @@ function buildFriendVisitPlan(input: FriendVisitPlanInput): FriendVisitPlan {
     const friends: any[] = Array.isArray(input && input.friends) ? input.friends : [];
     const myGid: number = toInt(input && input.myGid);
     const blacklist: Set<number> = input && input.blacklist ? input.blacklist : new Set<number>();
+    const watchlistGids: Set<number> = input && input.watchlistGids ? input.watchlistGids : new Set<number>();
+    const isWatchlistPaused = typeof input?.isWatchlistPaused === 'function' ? input.isWatchlistPaused : () => false;
     const getDogState: (gid: number) => string = typeof input.getDogState === 'function'
         ? input.getDogState
         : () => 'unknown';
@@ -99,6 +104,9 @@ function buildFriendVisitPlan(input: FriendVisitPlanInput): FriendVisitPlan {
         const weedNum: number = plant ? toInt(plant.weed_num) : 0;
         const insectNum: number = plant ? toInt(plant.insect_num) : 0;
         const helpNum: number = dryNum + weedNum + insectNum;
+        const watchlist = watchlistGids.has(gid);
+        const pausedBaseline = watchlist && isWatchlistPaused(gid);
+        if (pausedBaseline) continue;
 
         const wantSteal: boolean = !!input.stealEnabled && stealNum > 0;
         let wantHelp: boolean = !!input.helpEnabled && helpNum > 0;
@@ -139,8 +147,9 @@ function buildFriendVisitPlan(input: FriendVisitPlanInput): FriendVisitPlan {
         }
     }
 
-    // 偷得多的先走，其次是帮助需求大的，最后按等级
-    primary.sort((a, b) => (b.stealNum - a.stealNum) || (b.helpNum - a.helpNum) || (b.level - a.level));
+    // 重点名单先于普通好友；列表本身稳定，名单内部仍按可偷数量/帮助需求/等级排序。
+    primary.sort((a, b) => Number(watchlistGids.has(b.gid)) - Number(watchlistGids.has(a.gid))
+        || (b.stealNum - a.stealNum) || (b.helpNum - a.helpNum) || (b.level - a.level));
     // 捣乱优先挑等级高的好友
     badOnly.sort((a, b) => b.level - a.level);
 

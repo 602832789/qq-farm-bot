@@ -17,6 +17,8 @@ export {
     claimDueFriends,
     dropFriendMaturityPlans,
     getNextStealDelayMs,
+    getNextWatchlistWakeDelayMs,
+    getWatchlistRipeSnapshots,
     observeFriendLands,
     observeFriendSummary,
     resetFriendMaturityPlans,
