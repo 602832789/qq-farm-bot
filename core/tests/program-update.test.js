@@ -596,6 +596,31 @@ test('源码部署（有提交号）可以一键安装', async () => {
     assert.equal(view.installable, true);
 });
 
+test('尚未检查时源码部署也算可一键安装（不能拿 targetCommit 当判据）', async () => {
+    // targetCommit 是「远端目标提交」，还没检查过时它当然是空的 ——
+    // 但那时这套部署完全可能是有 git 的。拿它当判据会把源码部署误判成「不能装」。
+    const runtimeDir = makeRuntimeDir();
+    const repoRoot = makeRepoRoot('1.0.0');
+    const localCommit = 'a'.repeat(40);
+
+    const service = createProgramUpdateService({
+        repoRoot,
+        runtimeDir,
+        remoteRepo: '602832789/qq-farm-bot',
+        execGit: makeGit({
+            'remote get-url origin': 'https://github.com/602832789/qq-farm-bot.git',
+            'rev-parse HEAD': localCommit,
+        }),
+        fetchImpl: async () => {
+            throw new Error('不应该走网络');
+        },
+    });
+
+    const view = await service.publicState();
+    assert.equal(view.phase, 'idle');
+    assert.equal(view.installable, true);
+});
+
 test('没有 git 的部署不可一键安装，只能走原部署方式', async () => {
     const runtimeDir = makeRuntimeDir();
     const repoRoot = makeRepoRoot('1.0.0');

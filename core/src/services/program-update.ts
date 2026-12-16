@@ -668,7 +668,8 @@ function createProgramUpdateService(options: ProgramUpdateOptions) {
         }
         // 有版本号差但没有提交号 = 不是 git 部署（容器 / 打包）。
         // 这种部署没法在面板里一键更新，得说清楚而不是让用户点了撞墙。
-        if (!state.targetCommit) {
+        // 判据用 `currentCommit`（本地运行的提交号）：有它说明这套部署有 git。
+        if (!state.currentCommit) {
             throw createProgramUpdateError('当前部署方式不支持一键更新', 'manual_update_only');
         }
         const runId = `program-${now()}-${crypto.randomUUID()}`;
@@ -745,8 +746,15 @@ function createProgramUpdateService(options: ProgramUpdateOptions) {
         const hasNewVersion = Boolean(
             currentVersion && latestVersion && isVersionNewer(latestVersion, currentVersion),
         );
-        // 没有提交号就没有 git 部署，没法在面板里一键安装。
-        const installable = Boolean(state.targetCommit && state.currentCommit);
+        /**
+         * 没有提交号就没有 git 部署，没法在面板里一键安装。
+         *
+         * 判据是 `currentCommit`（本地运行的提交号），**不是** `targetCommit` ——
+         * 后者是「远端目标提交」，还没检查过时它当然是空的，但那时这套部署
+         * 完全可能是有 git 的（只是还没查）。拿它当判据会让源码部署在
+         * 「尚未检查」阶段显示成「不能一键更新」，是误判。
+         */
+        const installable = Boolean(state.currentCommit);
         return {
             phase: currentVersion ? state.phase : 'unavailable',
             phaseLabel: PHASE_LABELS[state.phase] || PHASE_LABELS.idle,

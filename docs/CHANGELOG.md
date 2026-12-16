@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.65.1 | #380 | 2026-12-17 | 修复程序更新的「不能一键安装」误判（installable 判据用错） | — |
 | v3.65.0 | #379 | 2026-12-17 | 程序更新功能移植（evolution 完整移植，六项移植之六） | — |
 | v3.63.1 | #378 | 2026-12-17 | 常规更新 | — |
 | v3.63.0 | #377 | 2026-12-17 | 收获关联功能移植（evolution 完整移植，六项移植之五） | — |
@@ -347,6 +348,21 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-17 · v3.65.1（#380） · 修复程序更新的「不能一键安装」误判（installable 判据用错）
+
+- 现象：3007 实机冒烟时，`/api/program-update` 返回 `installable: false`，而这是源码部署（有 git、`canApply: true`），应当可以一键安装。
+- 根因：`installable` 的判据用了 `state.targetCommit && state.currentCommit`。但 `targetCommit` 是「**远端**目标提交」—— 还没检查过时它当然是空的。那时这套部署完全可能是有 git 的，只是还没查。拿它当判据，等于把「尚未检查」误判成「这套部署装不了」，源码部署会被误伤。
+- 修法：判据改成 `state.currentCommit`（本地运行的提交号）。有它就说明这套部署有 git，一键安装这条路走得通；容器 / 打包部署没有 git，`currentCommit` 为空，仍然正确判定为不可一键安装（那种部署要走宿主机更新助手）。
+- `begin()` 的 `manual_update_only` 判定同步改用 `currentCommit`。
+- 新增回归测试 1 项：「尚未检查时源码部署也算可一键安装（不能拿 targetCommit 当判据）」，防止这个误判再回来。
+- 实机验证（3007，admin/admin）：
+  - 初始状态 → `{"phase":"idle","phaseLabel":"尚未检查","currentVersion":"3.65.0","installable":true}`
+  - `POST /api/program-update/check` → `{"phase":"current","phaseLabel":"已是最新版本","latestVersion":"3.65.0","updateAvailable":false}`（真实走了 `git ls-remote` 取远端 head）
+  - 状态文件 `core/runtime/program-update.json` 落盘正确：`currentCommit` = `4c33b93d`、`targetCommit` 同值 → `current`
+  - `POST /api/program-update/install`（无可用更新时）→ 409 + `{"reason":"check_update_first","error":"请先点击「检查新版本」确认有可用更新，再安装。"}`，未泄露任何原始异常
+  - 鉴权：无 token / 伪造 token 时三个接口一律 401
+- 验证：Core 全量测试 1586/1586 通过。
 
 ### 2026-12-17 · v3.65.0（#379） · 程序更新功能移植（evolution 完整移植，六项移植之六）
 
