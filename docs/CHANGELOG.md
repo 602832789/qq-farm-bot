@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.67.1 | #386 | 2026-12-17 | 牧场概览页一比一复刻 evolution 版（含托管策略编辑器与 /api/ranch/automation） | — |
 | v3.67.0 | #385 | 2026-12-17 | 农场概览页一比一复刻 evolution 版（前后端完整移植） | — |
 | v3.66.0 | #383 | 2026-12-17 | 移除本地原有更新功能，设置页标签改名 | — |
 | v3.65.3 | #382 | 2026-12-17 | 重点监控前端展示对齐 evolution 版 | — |
@@ -352,6 +353,26 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-18 · v3.67.1（#386） · 牧场概览页一比一复刻 evolution 版（含托管策略编辑器与 /api/ranch/automation）
+
+- 背景：v3.60.0（#373）搬来的牧场概览页同样只是「看起来像」——页面骨架在，但操作台上的托管设置只是一个跳去 `/ranch/settings` 的链接，evolution 的槽位式策略编辑器（18 个槽位 + 每日额度 + 保留下限）整块缺失；`RanchOverview.vue` 还夹带了本地独有的运行日志卡、牧场生涯与升级预估。用户要求一比一复刻、完全一致，本条按此重做。
+
+- **后端补齐 evolution 的槽位式策略模型**（新文件，均从 `qq-farm-evolution/core/src/services/ranch-policy.js` 逐条移植）：
+  - `core/src/services/ranch/policy.ts` —— `DEFAULT_POLICY`（约 50 字段）、`SLOTS`（18 个：harvest / produce / clean / claimTasks / addGrass / place / buy / stockCoop / stockShed / smartFeed / eggSale / sellProducts / friendSteal / friendClean / mallGift / placeMosquito / upgrade / exchange）、`slotEnabled()` / `isAutomaticActionEnabled()` / `upgradeTargets()` / `normalizePolicy()` / `usageKey()` / `remainingBudget()`。元数据不引入 evolution 的 `RanchManual.json`，改从本地游戏配置派生：`MCAnimalConfig.json`（动物 / 幼崽栏舍）、`MCAnimalMutation.json`（巨型幼崽）、`MCFacilityConfig.json`（窝 / 棚 / 牧草机三类设施）、`Goods.json`（商店 5 / 6 商品）。
+  - `core/src/services/ranch/automation-settings.ts` —— evolution `ranch-service.js` 的 `getAutomation()` / `setAutomation()` 本地等价：`getRanchAutomation()` / `setRanchAutomation()` / `autoState()`（含跨日清账与 usage 键正则校验），另加执行侧用的 `ranchRemaining()` / `consumeRanchUsage()`。
+- **架构决策：策略原文与扁平开关并列存储**
+  - `AccountConfig.ranchPolicy: RanchPolicyState`（`policy` / `revision` / `cursor` / `day` / `usage`）独立存原策略，**不由扁平开关反推**，否则 18 槽位的额度 / 保留量 / 目标 ID 全部丢失。
+  - 保存时用 `projectPolicyToSwitches(policy)` 投影成本地扁平 `ranch_*` 开关，执行器 `automation.ts` 继续只读扁平开关，不需要知道槽位模型。
+  - 一次 `store.applyConfigSnapshot({ automation: switches })` 提交全部开关（避免 13 次独立落盘 + 13 次版本递增），随后 `broadcastConfigToWorkers(accountId)`，否则 worker 侧还是旧开关。
+- **日额度记账接进执行侧**：`automation.ts` 的 `act()` 在报价通过后加 `allowanceFor()` 闸门（用满就本轮不再发），操作确认后 `recordUsage()` 按实际花费记 `place` / `buy` / `addGrass` / `exchange` / `upgrade` / `placeMosquito` 六类额度 —— 否则编辑器里配的「每日最多放养 / 花费 / 牧草 / 升级」形同虚设。`remainingBudget` 同时补齐升级 / 蚊子 / 集市兑换三种非金额额度。
+- **API**：新增 `GET/POST /api/ranch/automation`（必须排在 `/api/ranch/:action` 之前，否则 POST 被动作路由吃掉）+ `GET /api/ranch/automation-options`；未走 worker（策略在账号配置里，账号离线也能改）。
+- **快照形状修正（两处，缺一处策略编辑器就是空壳）**：
+  - `facilityDto` 补 `maxLevel`（按 `module_type` 查配置最大等级）—— `upgradeFacilities` 的 `Number.isInteger(row.maxLevel)` 过滤会把整块升级设置清空。
+  - `ranch-console-fold.ts` 新增 `housingType()`：3007 下发的是中文 `'窝'/'棚'`，evolution 快照用数字 `1/2`，不归一化则幼崽 / 栏舍下拉全部失配变空白。
+- **前端**：`RanchAutomationSettings.vue` 985 行整份拷贝；`RanchPanel.vue` 把「托管设置」链接换回真实编辑器（9 个 prop + 3 个事件）；`RanchStats.vue` 与 evolution `diff -q` 一致；`RanchOverview.vue` 改成一比一（删掉本地独有的 `RunLogCard` / `RanchCareerPanel` / `RanchLevelForecast` / `EmptyState`，`automationState` 改读 `ranch.automation?.policy`）；`ranch-console.ts` 三个桩方法改真实实现（`loadAutomation` / `saveAutomation` / `loadOptions` 60s 缓存 + 现场拼集市 `terms` 分组），并新增 `rememberOptions()` 随主快照记住编辑器要的设施 / 幼崽 / 货币。
+
+- 同步更新 5 条测试断言（旧契约锁的是「不搬 evolution 编辑器 / 概览页有 RunLogCard / husbandryType 是中文」）：`log-filter-mobile` 2 条、`ranch-evolution-port` 3 条（含新增托管策略 store / 后端断言）、`ranch-level-forecast` 整体重写、`ranch-scene-shell` 1 条。
 
 ### 2026-12-18 · v3.67.0（#385） · 农场概览页一比一复刻 evolution 版（前后端完整移植）
 

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 67,
-  "patch": 0,
-  "build": 385,
-  "version": "3.67.0",
-  "updatedAt": "2026-12-16T21:07:13.924Z",
+  "patch": 1,
+  "build": 386,
+  "version": "3.67.1",
+  "updatedAt": "2026-12-16T22:25:38.709Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.67.1",
+      "build": 386,
+      "date": "2026-12-17",
+      "summary": "牧场概览页一比一复刻 evolution 版（含托管策略编辑器与 /api/ranch/automation）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.67.0",
       "build": 385,
