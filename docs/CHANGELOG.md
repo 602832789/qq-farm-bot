@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.63.0 | #377 | 2026-12-17 | 收获关联功能移植（evolution 完整移植，六项移植之五） | — |
 | v3.62.0 | #376 | 2026-12-16 | 宠物游历 evolution 页面接入（六项移植之四，收尾验证中） | — |
 | v3.61.0 | #375 | 2026-12-16 | 好友管理「重点监控」功能移植 | — |
 | v3.60.0 | #373 | 2026-12-16 | 牧场概览页整体移植 evolution 版（前后端完整移植） | — |
@@ -344,6 +345,45 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-17 · v3.63.0（#377） · 收获关联功能移植（evolution 完整移植，六项移植之五）
+
+- 背景：按六项移植计划，把 evolution（`Xb-Fishing/qq-farm-evolution` v2.3.93）的「收获关联」完整移植到本地版。evolution 用一对多关系把「小号 → 大号」绑在一起：小号的地成熟时通知大号，大号去偷，小号拿到「被偷补偿」后才能收自己的地。本地版按同一语义重写，但绑定本地 Worker 生命周期、本地 proto 与本地账号模型，不搬运 evolution 的后端服务。
+- 关系模型（`core/src/models/store/harvest-links.ts`）：
+  - 一条关系 = `altAccountId`（小号）→ `mainAccountId`（大号），落盘 `data/harvest-links.json`。
+  - 每条关系带随机 `linkId`：重新关联后旧消息立刻失效，避免上一段关系排队的迟到通知继续生效。
+  - 建关系时拒绝：自关联、跨平台、稳定玩家身份相同、小号与大号角色重叠、同一小号重复挂靠；账号被删或身份变化时自动解除。
+  - 「稳定玩家身份」取平台 + 账号唯一标识 + 游戏 GID 的组合；`gid` 缺失时退回平台 + 账号标识，不误杀。
+- 服务端真相闸门（`core/src/services/farm/stealers.ts`）：
+  - 本地 `plantpb.proto` 把 `PlantInfo.stealers`（field 14）声明为 `bytes`，evolution 声明为 `repeated int64`，直接当数组用会炸。
+  - 用 protobufjs 交叉验证线格式：服务端发的是 wire type 2（length-delimited）。若服务端发 unpacked varint，本地 `bytes` 声明会让每一次 `AllLands` 解码抛 `index out of range`，而本项目农场读取一直正常 —— 由此反推服务端不可能发 unpacked varint。
+  - payload 有两种可能：`packed varint` 的 GID 列表（= evolution `repeated int64` 语义），或拼接的 `StealPlayer` 子消息（field 1 = gid，field 2 = 已偷次数）。解析器两种都严格尝试：必须整段字节吃干净、每个值都必须是合理 GID（≥ 1000），否则返回空数组（按「没有证据」处理）。宁可漏判，也不凭空造 GID。
+  - 最终放行条件 = 服务端 `stealers` 里真的有大号 GID。伪造 IPC 消息骗不过服务端记录。
+- 安全闭环（`core/src/services/linked-harvest.ts` / `core/src/services/linked-steal.ts`）：
+  - 消息新鲜度：`at` 必须在 30 秒内；`linkId` 仍是当前关系；来源 Worker 存活；`sourceEpoch` 与来源 Worker 当前会话一致；`targetEpoch` 与目标 Worker 当前会话一致；来源 Worker 实时 GID 与消息 GID 一致；两端账号 `sessionGeneration` 一致。
+  - 作物证据（crop stamp）用 `plantId / season / firstPhaseBeginTime` 三元组标识「同一块地、同一作物季次、同一轮次」。重新种同一种作物时 `firstPhaseBeginTime` 变了，旧证据立即作废。
+  - 小号侧 `linkedHarvest.select()`：没有大号偷取证据的成熟地块一律不放行，并按 `linkId + 地块 + 作物季次` 组合去重通知，避免每次巡田重复推给大号。
+  - 大号侧 `onLinkedHarvestReady()`：校验本账号确实是通知里的大号、GID 一致、关系未变、消息发给当前这一代 Worker；进小号农场后四重过滤才动手 —— 通知点名、作物季次一致、服务端未记我偷过、`stealable !== false`。
+  - Actor 回执必须绑定具体地块与作物戳（`landIds` + `crops` 一一对应），缺任一项直接拒绝 —— 「偷过」不能只是一句空话。
+  - `collectHarvested()` 只把服务端确认的地块算作偷到（地块空了，或 `stealers` 里已记录我），不靠回包措辞猜测。
+- 真实收获路径接入（`core/src/services/farm/api.ts`）：
+  - 关联小号在拿到大号成功偷取证据前，成熟地块不得进入自家 `Harvest`。
+  - 关联收获必须 `is_all: false`：包里只要有一块没被偷的地，`is_all: true` 就会整包失败。
+  - 新增 `verifyLinkedHarvest()`：收获后回读地块，确认作物换种 / 换季 / 枯死 / 地空才算收成。
+- 记账修正（`core/src/services/farm/scheduler.ts`）：两个收获调用点改为按「实际收成地块」记账。一块都没收成时不记收益、不清成熟计划（等大号回执到达后下一轮再收），避免面板把没收到的菜算进今日收益，也让这批地永远进不了补种队列。
+- 运行时接线：
+  - `core/src/runtime/worker-manager.ts`：Worker 记录新增 `startedAt` 与 `sessionEpoch`（`randomUUID()`），`start` 消息携带 `sessionEpoch`；`status_sync` 时持久化游戏 GID 与会话代号；新增 `linked_harvest_ready` / `linked_harvest_actor` 的 relay 分支。
+  - `core/src/core/worker.ts`：新增 `onLinkedHarvestReady()`（大号定向偷取 → 回发 Actor → `finally` 里 `leaveFriendFarm`）；主消息处理新增两条 IPC 分支；`linkedHarvest.bind()` 用防御式判断（测试会把该模块打桩成空壳，顶层无条件 `.bind` 会让整个 worker 加载失败 —— 收获关联是可选能力，不能拖垮其它功能）。
+  - Worker 存活判断新增 `isWorkerAlive()`：thread 运行时 `process.exitCode` 是 `undefined`，fork 运行时未退出是 `null`，原写法 `exitCode !== null` 会把正常 thread Worker 全判成已退出、联动直接失联。
+  - `core/src/services/stats.ts`：状态快照补 `gid`，供 relay 校验实时 GID。
+- 账号模型扩展（`core/src/types/account.ts`、`core/src/models/store/accounts.ts`）：新增 `gid`（游戏 GID）与 `sessionGeneration`（会话代号），落盘持久化。跨重启隔离有真实来源；身份变化时自动解除关联。
+- API 与前端：
+  - `core/src/controllers/admin/account-routes.ts` 新增 `GET /api/accounts/:id/harvest-link` 与 `PUT /api/accounts/:id/harvest-link`。两条路由放在 `/api/account/remark` **之后** —— 账号列表路由的静态审计测试按「`/api/accounts` 到 `/api/account/remark` 之间」切片，夹在中间会让切片里出现别的路由的 `res.json`。
+  - 新增 `web/src/components/settings/HarvestLinkSettings.vue`：读取 / 保存 / 解除关联，显示当前角色（未关联 / 小号 / 大号）、列出已关联小号，并提示同平台且身份不同的可选大号。`AccountManagementPanel.vue` 每张账号卡片加「收获关联」折叠按钮（图标 `i-carbon-link`）。
+- 回归维护：`harvest-links.ts` 与 `linked-harvest.ts` 的运行时路径改为惰性解析，并在 `getDataFile` 缺失时退回内存存储 —— 本地测试常把 `config/runtime-paths` 打桩成只含 `ensureDataDir` 的空壳，模块加载期 destructuring 会抛 `getDataFile is not a function`，把无关用例一起带崩。
+- 新增测试：`core/tests/linked-harvest-safety.test.js`（15 项，stealers 三种格式解析 / 非法数据必须为空 / 作物戳失效 / 30 秒新鲜度 / linkId 变更失效 / `parseReadyCrops` / `pickTargetLands` 四重过滤 / `collectHarvested` 只统计服务端确认 / `buildActorMessage` 字段完整）、`core/tests/linked-harvest-relay.test.js`（12 项，relay 成功路径 / 旧 epoch 拒绝 / 早于启动时间拒绝 / 过期拒绝 / GID 不符拒绝 / linkId 不符拒绝 / 目标不存在或停止中拒绝 / 已退出拒绝 / thread 无 exitCode 视为存活 / Actor 反向转发 / `currentDelivery` 的 targetEpoch 与 sessionGeneration 校验）、`core/tests/linked-harvest-filter.test.js`（5 项，未拿到回执不收菜 / 作物季次变了不放行 / 未关联账号走原路径 / `verifyLinkedHarvest` 换种换季枯死判定 / 地块空了需回读快照佐证）、`core/tests/harvest-links-model.test.js`（4 项，合法关系 / 自关联跨平台相同身份拒绝 / 角色重叠与重复小号拒绝 / 缺失账号与非法 linkId 丢弃）。共 32 项全部通过。
+- 验证：`npx tsc -p .`（core）通过；Core 全量测试 1555 项、1554 通过，唯一失败是基线既有的 `plant-images.test.js`（阶段贴图 `web/dist` 镜像，与本功能无关）；Web 全量测试 500 项、499 通过，唯一失败是 `docs/CHANGELOG.md` 缺本次带版本号的详细记录标题（提交钩子会自动补）；`npx vue-tsc -b` 通过。
+- 尚待：3007 账号 1 需重新扫码，登录后在线验证「小号成熟 → 大号偷取 → 小号放行收获」的真实链路，以及服务端 `stealers` 实际 payload 格式与解析器一致性。
 
 ### v3.62.0（#376） · 宠物游历 evolution 页面接入（六项移植之四，收尾验证中）
 
