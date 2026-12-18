@@ -1883,6 +1883,12 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getTravelPass',
     'getTravelCardHolders',
     'getTravelCardInbox',
+    // 图鉴进度快照（宠物游历面板「图鉴」页签经主进程 pet-travel-panel 往返取）。
+    'getBookProgress',
+    // 宠物游历面板的上下文标量：本人 GID / 好友安静时段 / 服务器时间。
+    // 主进程没有游戏连接（utils/network 的 userState 在主进程恒为空、visit-strategy
+    // 顶层还会连带拉进 farm / career / warehouse），所以这三个标量由 worker 一次带回。
+    'getPetTravelContext',
     'getWeatherFriends',
     'getAutumnActivity',
     'getMugeActivity',
@@ -2344,6 +2350,30 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'getTravelCardHolders':
                     result = await require('../services/activity-center').getTravelCardHolders(args[0]);
                     break;
+                case 'getBookProgress':
+                    result = await require('../services/activity-center').getBookProgress();
+                    break;
+                case 'getPetTravelContext': {
+                    // 宠物游历面板（主进程 pet-travel-panel.ts）的上下文标量。
+                    // 主进程那份 utils/network 的 userState 恒为空、visit-strategy 顶层还会连带
+                    // 拉进 farm / career / warehouse，所以这三个值只能在这里取好一次带回。
+                    const { getServerTimeSec } = require('../utils/utils');
+                    const state = getUserState() || ({} as any);
+                    let quiet = false;
+                    try {
+                        quiet = require('../services/friend/visit-strategy').inFriendQuietHours() === true;
+                    }
+                    catch {
+                        // 安静时段配置缺失/读取失败按「非安静」处理，与折叠层旧兜底等价。
+                        quiet = false;
+                    }
+                    result = {
+                        gid: state.gid ? String(state.gid) : '',
+                        quiet,
+                        serverTime: Number(getServerTimeSec()) || 0,
+                    };
+                    break;
+                }
                 case 'getTravelCardInbox':
                     result = await require('../services/activity-center').getTravelCardInbox();
                     break;

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 67,
-  "patch": 5,
-  "build": 389,
-  "version": "3.67.5",
-  "updatedAt": "2026-12-18T15:04:55.284Z",
+  "patch": 6,
+  "build": 390,
+  "version": "3.67.6",
+  "updatedAt": "2026-12-18T18:24:23.932Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.67.6",
+      "build": 390,
+      "date": "2026-12-19",
+      "summary": "修复宠物游历面板整页静默失效（主进程没有 proto 与网络能力，游戏数据改为经 worker 往返）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.67.5",
       "build": 389,

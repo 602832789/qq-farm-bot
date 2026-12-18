@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.67.6 | #390 | 2026-12-19 | 修复宠物游历面板整页静默失效（主进程没有 proto 与网络能力，游戏数据改为经 worker 往返） | — |
 | v3.67.5 | #389 | 2026-12-18 | 修复牧场操作台三处「看起来在、实际不生效」的接线缺陷（错误码字段错配 / 结果未知标记跨进程丢失 / 已核对不解除后端保护） | — |
 | v3.67.3 | #388 | 2026-12-18 | 同步上游 li/main（fbbf74c6 → 486791d2，37 提交）并保留本地改动 | — |
 | v3.67.2 | #387 | 2026-12-18 | 宠物游历页一比一复刻 evolution 版（含托管策略与 /api/activity/pet-travel） | — |
@@ -356,6 +357,31 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-19 · v3.67.6（#390） · 修复宠物游历面板整页静默失效（主进程没有 proto 与网络能力，游戏数据改为经 worker 往返）
+
+- 背景：v3.67.2 把宠物游历面板六个方法挂在 `services/activity-center` 上、由 `data-provider.ts` **主进程直调**，理由是「策略存档在主进程 store」。但主进程从未 `loadProto()`——全仓只有两个调用点（`core/worker.ts` 启动、`FARM_SOCKET_HOST=1` 的 `host-server.ts`），而 `utils/proto.ts` 的 `types` 是**模块级单例**：默认 `FARM_RUNTIME_MODE=thread` 下主进程与 worker 是不同线程、不共享模块实例，于是主进程那份 `types` 恒为空表，`sendMsgAsync` 又绑在 worker 的 network 实例上。`travel.ts` 的 `rpc()` 第一行 `const type = types[typeName]; if (!type) fail(...)` 必然命中失败分支——面板 HTTP 200、内容整页为空。实机日志只有两行：`游历地图读取失败：协议类型缺失: TravelGetMapRequest` 与 `Cannot read properties of undefined (reading 'encode')`；对照组 worker 侧 `loadProto()` 后 543 个类型全为 true。
+
+- **修法一 · 拆边界（worker 出 dto → 主进程补策略与落盘）**：
+  - 新增 `services/activity-center/pet-travel-panel.ts`：把 `pet-travel.ts` 用到的 22 个 `travel.*` 全部换成 `callWorkerApi` 往返（那里 `types` 与 `sendMsgAsync` 都齐），策略存档（`petTravelPolicy`）仍留主进程 `models/store`。
+  - **为什么策略不能整体搬进 worker**：`account-config.ts` 明确写着 `config_sync` 到 worker 时 `persist=false` 只改内存副本，主进程落盘仍走 `setPetTravelPolicyState`；整体搬进去会让两侧 `revision` / `seq` / `spent` / `uids` 各走各的，重启后被主进程那份覆盖，用户的托管设置与额度账本静默丢失。保存后照旧 `nextConfigRevision()` + `broadcastConfigToWorkers`。
+  - `data-provider.ts` 六个方法改调 `petTravelPanel(accountId)`；面板按 accountId 缓存一份（折叠层内无跨账号进程态，缓存只为省掉重复装配）。
+
+- **修法二 · 折叠层去污染**：`pet-travel.ts` 顶层原有 `currentOwner()`（require `utils/network`）与 `inQuietHours()`（require `friend/visit-strategy`）——后者顶层还会连带拉进 farm / career / warehouse / network 一整串模块，主进程加载既有副作用又没数据。两个函数删除，改由装配层注入 `deps.owner` / `deps.quiet`，缺省按「未知」处理（`owner=''`、`quiet=false`，与旧 try/catch 兜底等价）。本人 GID 与安静时段由 worker 新增的 `getPetTravelContext` 一次带回。
+
+- **修法三 · 补 worker dispatch 与超时表**：`worker.ts` 新增 `getPetTravelContext`（gid / quiet / serverTime）与 `getBookProgress`（此前 `travel.ts` 有实现、`activity-center.ts` 有导出，但 worker **没有对应 case**）两个 case，并登记进 `READ_ONLY_PANEL_METHODS`（只读接口不进自动化互斥队列，否则好友巡查等长任务会把队列占满）。`worker-manager.ts` 为 22 个方法全部登记 `API_CALL_TIMEOUTS_MS`——默认 10s 会把前端 `/pet-travel` 的 85s（GET）/ 105s（POST）请求判成「前端还在等、后端已 reject」。
+
+- **修法四 · 顺手拆掉牧场策略的同类隐患**：`getRanchAutomation` / `setRanchAutomation` 原本 `require('../services/ranch')`，而 `ranch/index.ts` 顶层就 require `./state` + `./actions`，那两个又顶层 require `utils/proto` + `utils/network`（依赖图展开 62 个文件、命中 2 个禁止模块）。改为直连 `ranch/automation-settings`（只依赖 `models/store` + `./policy`，展开 21 个文件、零污染），行为不变。
+
+- **回归护栏**（`core/tests/main-process-service-purity.test.js`，5 条）：① `data-provider.ts` 每个相对 require 都必须在清单登记、已废弃写法（`../services/activity-center` / `../services/ranch`）出现即红；② 登记过的模块沿**顶层**依赖图展开，命中 `utils/network.ts` / `utils/proto.ts` / `friend/visit-strategy.ts` 即红；③ 宠物游历两个装配文件连**函数体内的惰性 require** 都不许碰这三个模块；④ 面板声明的每个 worker 方法在 `worker.ts` 有 `case`、在 `worker-manager.ts` 有超时登记，只读方法必须在 `READ_ONLY_PANEL_METHODS` 里；⑤ IPC 错误字段链（`message / code / errorMessage / name / outcomeUnknown / pendingOperationId`）两端逐字段位置断言。
+  - 用**依赖图**而不是 `assert.match(src, /types\./)`：后者只能证明「这个文件里没有字面量 `types.`」，证明不了「加载它不会连带把 proto/network 拉进来」——牧场那处正是这种形状。
+  - 负向验证：把 `ranch/automation-settings` 改回 `../services/ranch` 后第 ① 条立即红、其余 4 条仍绿；改回后 5/5 恢复，确认护栏不是空转。
+
+- **面板远程适配单测**（`core/tests/pet-travel-panel-remote.test.js`，10 条）：读接口每次都变成 worker 往返且先刷上下文；本人 GID 做盐（`contactKey(gid, uid)` 与 `contactKey('', uid)` 显式区分）；`quiet=true` 时好友与明信片社交整段收起；上下文刷新失败沿用上一次上下文不让整页 500；账号离线时策略存档仍可读可改且 `setPetTravelPolicy` 零 worker 往返；worker 错误码跨 IPC 原样到达（字符串 `'1000026'` 与数字 `1000026` 都要走未开放分支，其它错误不误判）；写操作参数与 worker `case` 的 `args` 槽位逐个对齐（含「服务层首参是 accountId 就必须显式 `undefined` 占位、没有 accountId 形参就不许多塞」的精确判定）；`transport` 实参里不得出现 accountId；面板声明的方法在 worker 全部有实现且无重复登记。
+
+- **验证**：`npx tsc` 通过；core 全量 **1673/1673**（+15 = 护栏 5 条 + 远程适配 10 条，原 1658 条全绿）；`npx vue-tsc -b` 通过；web 全量 **530/530**；本轮改动文件 core ESLint **0 新增问题**（`worker.ts` 剩余 3 条 `unused-imports` 经 `git stash` 基线验证为既有问题，仓库整体 lint 存量 89 条未动）。
+- 改动规模：5 个文件修改（+133 / −44）+ 3 个新文件（`pet-travel-panel.ts` 149 行、两个测试 238 + 366 行）。
+- **未完成**：账号 3「神拽」Code 失效需重新扫码后才能实机在线复核六个页签；本次只做静态与单测层面的闭环。
 
 ### 2026-12-18 · v3.67.5（#389） · 修复牧场操作台三处「看起来在、实际不生效」的接线缺陷（错误码字段错配 / 结果未知标记跨进程丢失 / 已核对不解除后端保护）
 
