@@ -104,16 +104,19 @@ test('store：readFriend 接住并透传 AbortSignal（roster 的 signal 不再�
   assert.match(roster, /const data = await read\(gid, signal\)/, 'roster 必须在传 signal')
 })
 
-// 回归（v3.67.4）：`uncertain` 少 evolution `stores/ranch.ts:64` 的第四条——
-// 好友清理「已延后」不算结果未知。缺这条在补完 cleanReview 后会把「清理确认单待处理」
-// 误判成「结果未知」并锁住整个操作台。
-test('store：uncertain 认 cleanFriend deferred（与 evolution 四条判据一致）', () => {
+// 本地没有 evolution 的服务端确认单，只保留「报价签名 + 60 秒 TTL」和
+// `operation-state` 的待核对记录。evolution 专属回执字段不会产出，运行时不得再分支到它们。
+test('结果模型：只保留本地确认链，不保留 evolution 服务端确认单死分支', () => {
   const uncertain = /const uncertain = computed\(([\s\S]*?)\n {2}\}\)/.exec(store)?.[1] || ''
   assert.ok(uncertain, '找不到 uncertain 计算属性')
   assert.match(uncertain, /'pending', 'unknown', 'partial'/, '缺 outcome 三态判据')
   assert.match(uncertain, /action === 'claimMallGift' && result\.value\?\.automatic/, '缺 claimMallGift 自动回执豁免')
-  assert.match(uncertain, /stealReview !== 'checking'/, '缺 stealReview checking 豁免')
-  assert.match(uncertain, /action === 'cleanFriend' && result\.value\?\.cleanReview === 'deferred'/, '缺 cleanFriend deferred 豁免（evolution 第四条）')
+  assert.doesNotMatch(uncertain, /stealReview|cleanReview/, '本地结果模型不得依赖 evolution 服务端回执')
+  assert.doesNotMatch(panel, /ranch\.result\?\.(reconciliation|feedOperation|cleanReview|taskSaleReceipt|friendGid|stealReview|shelfReview)/)
+  assert.doesNotMatch(panel, /ranch\.result\.reconciliation/)
+  assert.doesNotMatch(panel, /ranch\.(cleanOperationError|readingCleanOperation|refreshCleanOperation)/)
+  assert.match(panel, /操作结果待核对/)
+  assert.match(panel, /已核对，允许继续/)
 })
 
 // 回归（v3.67.4）：后端错误体只有 `errorCode`，前端 4 处判定全读 `body?.code`，
@@ -151,7 +154,7 @@ test('store：acknowledge 真的解除后端保护，且待核对列表可单独
   const acknowledge = /async function acknowledge\(\) \{([\s\S]*?)\n {2}\}/.exec(store)?.[1] || ''
   assert.ok(acknowledge, '找不到 acknowledge')
   assert.match(acknowledge, /api\.post\('\/api\/ranch\/acknowledge', \{ id: operationId \}/, '必须调后端解除保护')
-  assert.match(acknowledge, /acknowledging\.value = false\s*\n\s*await refresh\(view\.value\)/, '必须先放开 acknowledging 再刷新，否则 refresh 直接 return false')
+  assert.match(acknowledge, /acknowledging\.value = false\s*\n[ \t]*await refresh\(view\.value\)/, '必须先放开 acknowledging 再刷新，否则 refresh 直接 return false')
   assert.match(store, /async function acknowledgePending\(operationId: string\)/, '待核对列表要能单独解除')
   assert.match(store, /const pendingOperations = computed/, '必须暴露 pendingOperations')
   assert.match(store, /pendingOperations, automation/, 'pendingOperations 必须导出')

@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 67,
-  "patch": 6,
-  "build": 390,
-  "version": "3.67.6",
-  "updatedAt": "2026-12-18T18:24:23.932Z",
+  "patch": 7,
+  "build": 391,
+  "version": "3.67.7",
+  "updatedAt": "2026-12-18T19:59:39.470Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.67.7",
+      "build": 391,
+      "date": "2026-12-19",
+      "summary": "清理牧场操作台不可达的 evolution 回执分支",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.67.6",
       "build": 390,

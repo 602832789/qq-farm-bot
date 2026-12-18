@@ -50,19 +50,16 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
   const optionShops = ref<Record<string, any>>({})
   const optionError = ref('')
   const loadingOptions = ref(false)
-  const readingCleanOperation = ref(false)
-  const cleanOperationError = computed(() => '')
   const guard = createRequestGuard({ accountId: () => accountId.value })
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   const quoteSeq = createRequestGuard()
   const outcomes = new Map<string, any>()
+  /**
+   * 本地确认模型只产出 confirmed / not_sent；待核对由 operation-state 保存，
+   * 并在刷新后收敛为 acknowledged。evolution 的服务端回执字段不会出现在这里。
+   */
   const uncertain = computed(() => ['pending', 'unknown', 'partial'].includes(result.value?.outcome || '')
-    && !(result.value?.action === 'claimMallGift' && result.value?.automatic)
-    && result.value?.stealReview !== 'checking'
-    // evolution `stores/ranch.ts:64` 的第四条：好友清理「已延后」不算结果未知。
-    // 本地此前不产出 cleanReview，缺这条不会立刻出错，但补完 cleanReview 后就会把
-    // 「清理确认单待处理」误判成「结果未知」并锁住整个操作台。
-    && !(result.value?.action === 'cleanFriend' && result.value?.cleanReview === 'deferred'))
+    && !(result.value?.action === 'claimMallGift' && result.value?.automatic))
   const mallGiftLabel = computed(() => {
     if (loading.value)
       return '查询中…'
@@ -81,7 +78,6 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     preparing.value = false
     operating.value = false
     acknowledging.value = false
-    readingCleanOperation.value = false
     savingAutomation.value = false
   }
   function bind(id: string) {
@@ -459,9 +455,6 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     }
   }
 
-  async function refreshCleanOperation(_manual = false) {
-    return refresh(view.value)
-  }
   async function refreshAutomaticReceipt() {
     return refresh(view.value)
   }
@@ -581,5 +574,5 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     }
   }
 
-  return { accountId, view, shopId, state, mallGiftLabel, loading, preparing, operating, acknowledging, readingCleanOperation, cleanOperationError, error, errorCode, quote, reviewNotice, result, uncertain, blocked, pendingOperations, automation, savingAutomation, optionState, optionShops, optionError, loadingOptions, loadOptions, loadAutomation, saveAutomation, bind, cancel, refresh, refreshCleanOperation, refreshAutomaticReceipt, readFriend, reportFriendPanel, prepare, execute, acknowledge, acknowledgePending, closeQuote }
+  return { accountId, view, shopId, state, mallGiftLabel, loading, preparing, operating, acknowledging, error, errorCode, quote, reviewNotice, result, uncertain, blocked, pendingOperations, automation, savingAutomation, optionState, optionShops, optionError, loadingOptions, loadOptions, loadAutomation, saveAutomation, bind, cancel, refresh, refreshAutomaticReceipt, readFriend, reportFriendPanel, prepare, execute, acknowledge, acknowledgePending, closeQuote }
 })
