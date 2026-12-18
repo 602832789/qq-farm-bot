@@ -25,6 +25,31 @@ export interface RanchPolicyState {
   usage: Record<string, string>;
 }
 
+/**
+ * 宠物游历托管策略存档（对齐 evolution `pet-travel.js` 的 settings / record）。
+ *
+ * - `policy`：evolution 的 defaultPolicy 全量字段（smart / dailyGold / autoClaim / …）。
+ * - `revision` / `seq`：revision 每次保存自增（前端拿它做乐观锁）；seq 由动作提交自增，
+ *   参与 stamp 计算，任何一次写动作后旧 stamp 都会失效。
+ * - `spent` / `fragmentsSpent`：当日已花金币与已用碎片（跨日由 `day` 清零）。
+ * - `seenLetters`：已领取过的来信 key。本地 `ClaimLetter` 请求体不带 letter_id
+ *   （只发 {letter_state:1}），用记录避开同一封信反复展示「可领取」。
+ * - `uids`：同游好友 key（fingerprint）→ uid 反查表。前端的策略名单存的是 key，
+ *   投影到扁平开关 `travel_auto_invite_uids/accept_uids` 时只认纯 uid。
+ * - `recent`：最近一次动作结果（前端 `state.recent` 展示用）。
+ */
+export interface PetTravelPolicyState {
+  policy: Record<string, any>;
+  revision: number;
+  seq: number;
+  day: string;
+  spent: number;
+  fragmentsSpent: number;
+  seenLetters: string[];
+  uids: Record<string, string>;
+  recent: { message: string; source?: string; at?: number } | null;
+}
+
 export interface AutomationConfig extends RanchAutomationConfig {
   farm: boolean;
   farm_harvest_tiangong: boolean;
@@ -286,6 +311,8 @@ export interface AccountConfig {
    * 执行侧再由 `services/ranch/policy.ts` 的投影器落到本地开关上。
    */
   ranchPolicy: RanchPolicyState;
+  /** 宠物游历托管策略（evolution `pet-travel.js` 的 policy / revision / 账本）。 */
+  petTravelPolicy: PetTravelPolicyState;
   plantingStrategy: PlantingStrategy;
   preferredSeedId: number;
   /** 宠物资本模式：按作物成熟时间自动派出守护宠物。 */

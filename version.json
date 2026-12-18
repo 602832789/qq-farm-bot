@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 67,
-  "patch": 1,
-  "build": 386,
-  "version": "3.67.1",
-  "updatedAt": "2026-12-16T22:25:38.709Z",
+  "patch": 2,
+  "build": 387,
+  "version": "3.67.2",
+  "updatedAt": "2026-12-18T11:54:28.863Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.67.2",
+      "build": 387,
+      "date": "2026-12-18",
+      "summary": "宠物游历页一比一复刻 evolution 版（含托管策略与 /api/activity/pet-travel）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.67.1",
       "build": 386,

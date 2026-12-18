@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.67.2 | #387 | 2026-12-18 | 宠物游历页一比一复刻 evolution 版（含托管策略与 /api/activity/pet-travel） | — |
 | v3.67.1 | #386 | 2026-12-17 | 牧场概览页一比一复刻 evolution 版（含托管策略编辑器与 /api/ranch/automation） | — |
 | v3.67.0 | #385 | 2026-12-17 | 农场概览页一比一复刻 evolution 版（前后端完整移植） | — |
 | v3.66.0 | #383 | 2026-12-17 | 移除本地原有更新功能，设置页标签改名 | — |
@@ -353,6 +354,33 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-18 · v3.67.2（#387） · 宠物游历页一比一复刻 evolution 版（含托管策略与 /api/activity/pet-travel）
+
+- 背景：v3.62.0（#376）搬来的宠物游历页同样只是「看起来像」——页面骨架在，但数据仍走 404 基线的 `/api/activity-center/travel/*` + `stores/travel.ts`，evolution 的六页签（含「托管设置」）整块缺失，evolution 面板真正消费的 `/api/activity/pet-travel` 折叠层在本地根本不存在。用户要求一比一复刻、完全一致，本条按此重做。
+
+- **后端补齐 evolution 的折叠层面板**（新文件，`qq-farm-evolution/core/src/services/pet-travel*.js` 逐条移植）：
+  - `core/src/services/activity-center/pet-travel.ts`（932 行）—— 在本地 `travel.ts` 的扁平 DTO 之上重建 evolution 的 `travel / progress / social / book` 四层折叠：面板、`diaries` 分页、`friends` 同游、`cards` 图册、`policy` 保存、`action` 动作六个方法。
+  - `core/src/services/activity-center/pet-travel-policy.ts`（292 行）—— evolution `pet-travel-access.js` 的 `validPolicy` / `authorize` / `normalizePolicyInput` 等价物，外加把 evolution 策略**投影**为本地扁平开关 `travel_auto_*` 的 `projectPetTravelPolicyToSwitches()`。
+  - `core/src/controllers/admin/activity-center/pet-travel-routes.ts` —— 六条 evolution 契约路由（`GET /api/activity/pet-travel`、`/diaries?cursor=`、`/friends`、`/cards?card=`、`POST /policy`、`POST /action`），统一走 `withAccount` + provider。
+
+- **架构决策：策略原文与扁平开关并列存储**（与牧场 `ranchPolicy` 同范式）
+  - `AccountConfig.petTravelPolicy: PetTravelPolicyState`（`policy` / `revision` / `seq` / `day` / `spent` / `fragmentsSpent` / `seenLetters` / `uids` / `recent`）独立存原策略，**不由扁平开关反推**，否则 evolution 的 `smart` / `dailyGold` / `dailyFragments` / `inviteList` / `joinList` 全部丢失。
+  - 保存时用 `projectPetTravelPolicyToSwitches()` 投影成本地扁平 `travel_auto_*` 开关，执行器 `travel-auto.ts` 继续只读扁平开关，不需要知道 evolution 的策略模型。
+  - `store.applyConfigSnapshot({ automation: switches })` 一次提交全部开关（避免十几次独立落盘 + 十几次版本递增），随后 `nextConfigRevision()` + `broadcastConfigToWorkers(accountId)`，返回体附 `configRevision` —— 否则 worker 侧还是旧开关。
+  - **策略必须在主进程读写**：worker 里的 store 副本无法可靠回写主进程，因此六个方法全部走 `data-provider.ts` 主进程直调 `services/activity-center`，**不新增 worker dispatch case**。
+
+- **stamp 防并发**：面板指纹覆盖 owner / `seq` / `revision` / 行程 / 宠物 / 行囊 / 来信 / 图册 / 邀请 / 收件箱 / 碎片 / 战令档位 / 等级经验，任一变化旧面板的 stamp 即失效，动作提交前先核对（`TRAVEL_STALE`）。`album` / `pass` 两个免费领奖入口**拒绝携带任何额外参数**，避免前端把旧面板算出的档位硬提交。
+
+- **前端**：`web/src/components/pet/travel/TravelPanel.vue` 与 evolution `PetTravelPanel.vue` 一比一（差异只剩三处：import 路径相对化、UnoCSS 类序、本地裁剪布局补的纵向滚动样式）；`TravelParty.vue` / `TravelPostcards.vue` / `TravelRewards.vue` / `TravelLandscape.vue` 与 evolution `diff -q` 一致；新增 `web/src/composables/useGamePanel.ts`（evolution 同名 composable，多一行本地 axios 拦截器要认的 `skipErrorToast`）。
+  - 六页签：行程与行囊 / 好友同游 / 明信片 / 探索地图 / 游历日记 / 托管设置。
+  - 所有写操作先弹 `ConfirmModal` 二次确认，确认后带服务端 stamp 提交。
+
+- 同步更新 3 组测试断言（旧契约锁的是「本地不搬 evolution」的实现）：`pet-page-usability` 三条整体重写（改为六页签 + `useGamePanel` + stamp 二次确认的正向契约，藏品入口改断言图鉴页的 `CollectionsPanel`）、`clipped-page-scroll` 把 `ConfirmModal` 加入免检名单（弹层类组件不参与滚动闸门）、`input-surface` 登记新路由的 `cursor` / `card` 两个输入面。
+
+- 清理死代码：删除 `web/src/components/pet/travel/adapt.ts`（151 行，404 基线 DTO → evolution 组件的适配层）。面板改走 evolution 折叠层后全仓零引用、`vue-tsc -b` 通过、产物里也没有它。
+
+- 新增 `core/tests/pet-travel-panel.test.js`（16 例）：面板形状满足前端 `apply()` 校验、`1000026` 未开放提示、`revision` / `acceptGold` / 社交开关与碎片上限的显式确认与开关投影、stamp 失效与 starter 前置、start / buy / initial / letter / settle / album / pass 校验与记账、invite 与同游出发（received 邀请码）、七类明信片动作、碎片不足文案映射、日记 `cursor` 校验与降级、同游 uid 记录与白名单投影、quiet 模式整段收起。
 
 ### 2026-12-18 · v3.67.1（#386） · 牧场概览页一比一复刻 evolution 版（含托管策略编辑器与 /api/ranch/automation）
 
