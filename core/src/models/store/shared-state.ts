@@ -310,6 +310,8 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
+        qingmei_auto_claim_seed: true,
+        qingmei_auto_brew_sell: true,
         // 密友自动化默认关闭；开启后也只对用户显式选定的密友放道具。
         close_friend_auto_enabled: false,
         close_friend_auto_interval_minutes: 30,
@@ -339,6 +341,13 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_claim_book_progress: true,
         /** 文创藏品收集到后自动激活（0→1 星，只激活不额外升星） */
         travel_auto_activate_collection: true,
+        /** 藏品评分达标后自动领取档位奖励（一次打包领所有达标档） */
+        travel_auto_claim_collection_score: true,
+        /** 看护剩余不足目标天数时自动补狗粮；30 分钟检查一次 */
+        pet_auto_feed: true,
+        pet_auto_feed_target_days: 3,
+        /** 允许用点券买狗粮：默认关，只花金币；钻石永不自动花 */
+        pet_auto_feed_use_coupon: false,
         /** 同游邀请 / 接受默认关：必须先勾白名单，否则等于给全部好友发邀请 */
         travel_auto_invite: false,
         travel_auto_accept_invite: false,
@@ -878,6 +887,10 @@ function normalizeAutomationValue(key: string, value: unknown, current: any): an
     // 密友自动化的间隔与多选 GID 同理：不显式归一会被下面的 `!!value` 折成 true。
     if (key === 'close_friend_auto_interval_minutes') {
         return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || 30));
+    }
+    // 看护目标天数是数字项：不归一就会被 `!!value` 折成 true（等于 1 天）。
+    if (key === 'pet_auto_feed_target_days') {
+        return Math.max(1, Math.min(30, Math.floor(Number(value)) || 3));
     }
     if (key === 'close_friend_auto_gids') {
         return Array.isArray(value)
