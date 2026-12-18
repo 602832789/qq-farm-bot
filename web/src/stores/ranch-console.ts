@@ -58,7 +58,11 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
   const outcomes = new Map<string, any>()
   const uncertain = computed(() => ['pending', 'unknown', 'partial'].includes(result.value?.outcome || '')
     && !(result.value?.action === 'claimMallGift' && result.value?.automatic)
-    && result.value?.stealReview !== 'checking')
+    && result.value?.stealReview !== 'checking'
+    // evolution `stores/ranch.ts:64` 的第四条：好友清理「已延后」不算结果未知。
+    // 本地此前不产出 cleanReview，缺这条不会立刻出错，但补完 cleanReview 后就会把
+    // 「清理确认单待处理」误判成「结果未知」并锁住整个操作台。
+    && !(result.value?.action === 'cleanFriend' && result.value?.cleanReview === 'deferred'))
   const mallGiftLabel = computed(() => {
     if (loading.value)
       return '查询中…'
@@ -247,8 +251,12 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
       const folded = foldResult(selected.id, selected.intent.action, selected.label, data?.data)
       if (data?.ok !== true) {
         const body = data
-        if (body?.code === 'RANCH_RESULT_UNKNOWN' || body?.outcomeUnknown === true) {
-          outcomes.set(id, { ...pendingOutcome, message: body?.error || '操作结果未知，请刷新核对' })
+        // 后端同时下发 `code` 与 `errorCode`（commerce-routes 的 failureBody）；
+        // 历史上只给 errorCode，这里的分支全读 `code`，导致「结果未知」永远走不到。
+        const code = body?.code || body?.errorCode
+        if (code === 'RANCH_RESULT_UNKNOWN' || body?.outcomeUnknown === true) {
+          // pendingOperationId 是后端保留的待核对记录号，acknowledge() 靠它解除保护。
+          outcomes.set(id, { ...pendingOutcome, message: body?.error || '操作结果未知，请刷新核对', pendingOperationId: body?.pendingOperationId })
           if (!guard.isStale(ticket))
             result.value = outcomes.get(id)
           failure({ response: { data } })
@@ -270,17 +278,18 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     }
     catch (e: any) {
       const body = e?.response?.data
+      const code = body?.code || body?.errorCode
       const unsent = { id: selected.id, action: selected.intent.action, outcome: 'not_sent', label: selected.label, message: body?.error || '本次请求未发出' }
       outcomes.set(id, unsent)
       if (!guard.isStale(ticket)) {
         failure(e)
         result.value = unsent
-        if (['RANCH_QUOTE_EXPIRED', 'RANCH_STATE_CHANGED', 'RANCH_OFFER_CHANGED'].includes(body?.code)) {
+        if (['RANCH_QUOTE_EXPIRED', 'RANCH_STATE_CHANGED', 'RANCH_OFFER_CHANGED'].includes(code)) {
           quote.value = selected
           reviewNotice.value = error.value
         }
-        else if (body?.code === 'RANCH_RESULT_UNKNOWN') {
-          outcomes.set(id, { ...pendingOutcome, message: body?.error || '操作结果未知，请刷新核对' })
+        else if (code === 'RANCH_RESULT_UNKNOWN' || body?.outcomeUnknown === true) {
+          outcomes.set(id, { ...pendingOutcome, message: body?.error || '操作结果未知，请刷新核对', pendingOperationId: body?.pendingOperationId })
           result.value = outcomes.get(id)
         }
       }
@@ -293,16 +302,44 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     }
   }
 
+  /**
+   * 解除「结果未知」保护。
+   *
+   * 必须同时做两件事，缺一不可：
+   * 1. 调后端 `/api/ranch/acknowledge` 删掉 `operation-state` 里那条待核对记录 —— 否则
+   *    `spend()` 的 `PENDING_CONFIRMATION` 会永久拒绝这个 target 的后续操作，用户只能
+   *    重启进程再手改数据文件。
+   * 2. 重新读一次牧场，让用户看到核对后的真实状态。
+   *
+   * 历史缺陷：这里原本只改本地 `outcome`、不调后端，而且 `acknowledging=true` 时
+   * `refresh()` 会被自己的守卫直接 `return false` —— 相当于「已核对，允许继续」点了
+   * 什么都没发生，保护也从未解除。
+   */
   async function acknowledge() {
     const selected = result.value
     const id = accountId.value
     if (!selected || !id || !uncertain.value || operating.value || loading.value || acknowledging.value)
       return false
+    const operationId = selected.pendingOperationId
     acknowledging.value = true
     try {
+      if (operationId) {
+        try {
+          await api.post('/api/ranch/acknowledge', { id: operationId }, { ...headers(id), timeout: 30000 })
+        }
+        catch (cause: any) {
+          if (accountId.value === id) {
+            failure(cause)
+            return false
+          }
+          return false
+        }
+      }
+      // 先放开 acknowledging 再刷新：refresh() 自己在 acknowledging 时直接返回 false。
+      acknowledging.value = false
       await refresh(view.value)
       if (result.value === selected) {
-        result.value = { ...selected, outcome: 'acknowledged', message: '已核对结果' }
+        result.value = { ...selected, outcome: 'acknowledged', message: operationId ? '已核对结果，保护已解除' : '已核对结果' }
         outcomes.set(id, result.value)
         error.value = ''
       }
@@ -311,6 +348,49 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     finally {
       acknowledging.value = false
     }
+  }
+
+  /**
+   * 后端落盘的待核对记录（`state.pendingOperations`）。
+   *
+   * 这些记录不只来自操作台——后台托管自动化同样会留下。它们一旦存在，同 target 的后续
+   * 操作就会被 `PENDING_CONFIRMATION` 永久拒绝，所以操作台必须把它们列出来给用户核对。
+   * 历史上操作台完全没有这段 UI（RanchGate 只挂在旧面板上），用户只能从「操作莫名
+   * 被拒绝」反推。
+   */
+  const pendingOperations = computed(() => {
+    const rows = state.value?.pendingOperations
+    return Array.isArray(rows) ? rows : []
+  })
+
+  /** 解除指定待核对记录（不依赖 result / uncertain，列表里的每条都要能单独解除）。 */
+  async function acknowledgePending(operationId: string) {
+    const id = accountId.value
+    const target = String(operationId || '').trim()
+    if (!id || !target || operating.value || loading.value || acknowledging.value)
+      return false
+    acknowledging.value = true
+    try {
+      await api.post('/api/ranch/acknowledge', { id: target }, { ...headers(id), timeout: 30000 })
+    }
+    catch (cause: any) {
+      if (accountId.value === id)
+        failure(cause)
+      return false
+    }
+    finally {
+      acknowledging.value = false
+    }
+    // 解除成功后 result 可能还停在「结果未知」，一并收敛掉，否则操作台继续锁着。
+    if (accountId.value !== id)
+      return true
+    if (result.value?.pendingOperationId === target) {
+      result.value = { ...result.value, outcome: 'acknowledged', message: '已核对结果，保护已解除', pendingOperationId: undefined }
+      outcomes.set(id, result.value)
+      error.value = ''
+    }
+    await refresh(view.value)
+    return true
   }
   async function closeQuote() {
     if (operating.value)
@@ -323,13 +403,29 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     return true
   }
 
-  async function readFriend(gid?: string) {
+  /**
+   * 读好友名单（不带 gid）或某位好友的牧场详情（带 gid）。
+   *
+   * `lookupSignal` 必须透传给 axios：evolution 的 `readFriend(gid?, lookupSignal?)` 用它
+   * 取消上一次请求。本地 `useRanchFriendRoster.ts:63` 一直在传 signal，此前被静默丢弃——
+   * 快速切换好友时旧请求不取消，慢响应会盖掉新选中的好友。
+   *
+   * 与 evolution 的差别：evolution 的 lookup 会在服务端额外做「好友静默时段 / 黑名单」
+   * 预检（`ranch-service.js:694` 的 `checkLookup`），本地后端 `friends.getFriend` 没有
+   * 这一层，所以这里只在**前端**取消请求，不改语义。
+   */
+  async function readFriend(gid?: string, lookupSignal?: AbortSignal) {
     const id = accountId.value
-    if (!id)
+    if (!id || lookupSignal?.aborted)
       return null
     const ticket = guard.snapshot(id)
-    const { data } = await api.get('/api/ranch', { params: { view: 'friends', hostGid: gid || undefined }, ...headers(id), timeout: 65000 })
-    if (guard.isStale(ticket))
+    const { data } = await api.get('/api/ranch', {
+      params: { view: 'friends', hostGid: gid || undefined },
+      ...headers(id),
+      timeout: 65000,
+      ...(lookupSignal ? { signal: lookupSignal } : {}),
+    })
+    if (lookupSignal?.aborted || guard.isStale(ticket))
       return null
     if (data?.ok !== true || !data.data)
       throw Object.assign(new Error(data?.error || '好友牧场暂不可用'), { response: { data } })
@@ -485,5 +581,5 @@ export const useRanchConsoleStore = defineStore('ranch-console', () => {
     }
   }
 
-  return { accountId, view, shopId, state, mallGiftLabel, loading, preparing, operating, acknowledging, readingCleanOperation, cleanOperationError, error, errorCode, quote, reviewNotice, result, uncertain, blocked, automation, savingAutomation, optionState, optionShops, optionError, loadingOptions, loadOptions, loadAutomation, saveAutomation, bind, cancel, refresh, refreshCleanOperation, refreshAutomaticReceipt, readFriend, reportFriendPanel, prepare, execute, acknowledge, closeQuote }
+  return { accountId, view, shopId, state, mallGiftLabel, loading, preparing, operating, acknowledging, readingCleanOperation, cleanOperationError, error, errorCode, quote, reviewNotice, result, uncertain, blocked, pendingOperations, automation, savingAutomation, optionState, optionShops, optionError, loadingOptions, loadOptions, loadAutomation, saveAutomation, bind, cancel, refresh, refreshCleanOperation, refreshAutomaticReceipt, readFriend, reportFriendPanel, prepare, execute, acknowledge, acknowledgePending, closeQuote }
 })

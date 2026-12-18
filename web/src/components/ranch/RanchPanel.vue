@@ -443,6 +443,32 @@ defineExpose({ refresh })
     <p v-if="ranch.error" role="alert" class="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-100">
       {{ ranch.error }}
     </p>
+    <!--
+      后端落盘的待核对记录（`operation-state` 的 pending）。它们不只来自操作台——后台托管
+      自动化同样会留下；记录存在期间，同 target 的后续操作会被 PENDING_CONFIRMATION 永久
+      拒绝。旧面板靠 RanchGate 展示这段，操作台此前完全没有，用户只能从「操作莫名被拒」
+      反推。这里补上，每条都能单独解除。
+    -->
+    <div v-if="ranch.pendingOperations.length" role="alert" class="mb-3 border border-amber-300 rounded-lg bg-amber-50/70 p-3 text-sm dark:border-amber-800 dark:bg-amber-950/40">
+      <p class="text-amber-800 font-medium dark:text-amber-200">
+        有 {{ ranch.pendingOperations.length }} 项操作结果待核对
+      </p>
+      <p class="mt-1 text-amber-700 dark:text-amber-300">
+        请先在游戏里核对库存与结果。解除前，这几项操作不会再次提交（自动巡查也会跳过）。
+      </p>
+      <ul class="mt-2 space-y-2">
+        <li v-for="operation in ranch.pendingOperations" :key="operation.id" class="flex flex-wrap items-start gap-2">
+          <span class="min-w-0 flex-1">
+            {{ operation.label }}
+            <span v-for="cost in operation.costs || []" :key="cost.resourceKey" class="ml-2">{{ cost.name }} ×{{ cost.amount }}</span>
+            <span class="mt-0.5 block text-xs text-amber-700 dark:text-amber-300">{{ operation.message }}</span>
+          </span>
+          <BaseButton size="sm" :loading="ranch.acknowledging" :disabled="ranch.operating || ranch.loading || ranch.acknowledging" @click="ranch.acknowledgePending(operation.id)">
+            已核对，解除保护
+          </BaseButton>
+        </li>
+      </ul>
+    </div>
     <p v-if="ranch.loading && !ranch.state" class="p-6 text-center text-sm text-gray-500">
       正在读取牧场状态…
     </p>

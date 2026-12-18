@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.67.5 | #389 | 2026-12-18 | 修复牧场操作台三处「看起来在、实际不生效」的接线缺陷（错误码字段错配 / 结果未知标记跨进程丢失 / 已核对不解除后端保护） | — |
 | v3.67.3 | #388 | 2026-12-18 | 同步上游 li/main（fbbf74c6 → 486791d2，37 提交）并保留本地改动 | — |
 | v3.67.2 | #387 | 2026-12-18 | 宠物游历页一比一复刻 evolution 版（含托管策略与 /api/activity/pet-travel） | — |
 | v3.67.1 | #386 | 2026-12-17 | 牧场概览页一比一复刻 evolution 版（含托管策略编辑器与 /api/ranch/automation） | — |
@@ -355,6 +356,32 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-18 · v3.67.5（#389） · 修复牧场操作台三处「看起来在、实际不生效」的接线缺陷（错误码字段错配 / 结果未知标记跨进程丢失 / 已核对不解除后端保护）
+
+- 背景：evolution 六项能力一比一复刻完成后做完成度审计，定位到牧场操作台存在 2 个 P0 + 3 个 P1 缺陷。这些缺陷的共同特征是**前端代码、UI 分支、后端分支都齐全，但中间某一环的字段名对不上**，所以静态检查与原有测试全绿、功能却静默失效。本轮修完 P0-1 / P0-2 / P1-1 / P1-2 / P1-3 五项（P0-1 / P0-2 / P1-2 / P1-3 见下文「重点监控字段位置」「守卫犬入口」「好友切换取消请求」三条，P1-1 见本条）。
+
+- **缺陷 A · 错误码字段错配（P1-1 核心）**：`commerce-routes.ts` 的 `withAccount` / `withAccountRaw` 错误体只下发 `{ ok, error, errorMessage, errorCode }`，**没有 `code`**；而 `stores/ranch-console.ts` 的 4 处判定（`execute` 成功路径 1 处 + catch 路径 3 处）与 `RanchPanel.vue` 的重试白名单全部只读 `body?.code`。后果是「报价已变化→重新确认」「结果未知→刷新核对」「场景忙→5 秒重试」**所有错误码分支永不命中**，操作台退化成「所有错误都只是普通失败」。
+  - 修法：后端 `failureBody()` 同时下发 `code` 与 `errorCode`（`errorCode` 保留给老页面），并一并下发 `outcomeUnknown` / `pendingOperationId`；前端 `execute` 两条路径都改成 `const code = body?.code || body?.errorCode`。
+
+- **缺陷 B · `outcomeUnknown` 跨 worker→master IPC 丢失**：`operation-state.ts` 的 `spend()` 在「请求已发出但回包未确认」时会保留待核对记录并置 `cause.outcomeUnknown = true`，但 `worker.ts` 的 `handleApiCall` catch 与 `worker-manager.ts` 的 `errorFromWorkerPayload` 两侧都只捞 `message / code / errorMessage / name` 四个字段——标记在跨进程时必然丢失。后果是「结果未知」只能退化成普通失败，用户被诱导去重试已被保护的操作。
+  - 修法：两端同时补 `outcomeUnknown` 与新增的 `pendingOperationId`（待核对记录号，面板靠它定位该解除哪一条）。
+
+- **缺陷 C · 新 store 的 `acknowledge()` 不调后端**：`ranch-console.ts` 的 `acknowledge()` 只把本地 `outcome` 改成 `acknowledged`，**完全不调后端**；更糟的是它先置 `acknowledging = true` 再调 `refresh()`，而 `refresh()` 自身在 `acknowledging` 时直接 `return false`——等于「已核对，允许继续」点了**既没解除保护、也没刷新**。`operation-state` 里那条 pending 记录会永久拒绝同 target 的后续操作（`PENDING_CONFIRMATION`），用户只能重启进程再手改数据文件。
+  - 修法：`acknowledge()` 先 `POST /api/ranch/acknowledge` 删掉落盘记录，再放开 `acknowledging` 后刷新；新增 `acknowledgePending(operationId)` 支持逐条解除；`pendingOperations` 从 `state.pendingOperations` 暴露给面板。
+  - 后端配套：`actions.ts` 的 `acknowledge` 分支从 `inScene(...)` 里挪出来提到 `operateCore` 最前面（它是纯本地落盘操作，不需要进场、不需要报价签名，套 `inScene` 会白切一次牧场场景，场景恢复失败还会把 `refreshRequired` / `notice` 写进回执让面板误判），并补 `input.id` 空值校验与可读回执。
+
+- **缺陷 D · 操作台看不到待核对列表**：`RanchGate.vue`（唯一会展示 `state.pendingOperations` 的组件）只挂在旧面板（动物 / 背包 / 图鉴 / 设施 / 好友 / 实验室 / 商城 / 任务）上，evolution 复刻版 `RanchPanel.vue` 完全没有这段 UI。后台托管自动化留下的 pending 记录在操作台上无迹可寻，用户只能从「操作莫名被拒绝」反推。
+  - 修法：`RanchPanel.vue` 顶部新增待核对列表（逐条列出标签 / 消耗 / 原因 + 「已核对，解除保护」按钮）。
+
+- **回归测试**（4 条，逐字段钉死防止再次静默回退）：
+  - `web/tests/ranch-evolution-port.test.mjs` 新增「错误码：后端同时下发 code 与 errorCode，前端 execute 两条路径都读得到」（含 `doesNotMatch` 禁掉只读 `body.code` 的写法）。
+  - 同文件新增「IPC：错误对象跨进程保留 outcomeUnknown / pendingOperationId」（同时断言 worker / worker-manager / operation-state 三处）。
+  - 同文件新增「store：acknowledge 真的解除后端保护，且待核对列表可单独解除」（含 `doesNotMatch` 禁掉 `acknowledge` 再套 `inScene`）。
+  - 同文件新增「操作台：列出后端待核对记录并提供解除入口」。
+
+- **验证**：`npx tsc` 通过；`npx vue-tsc -b` 通过；core 全量 **1658/1658**（+1 = P0-1 的字段位置断言）；web 全量 **530/530**（+4 = 本条 4 条回归 + P0-2 / P1-2 / P1-3 三条）；web ESLint **0 error / 0 warning**（`--fix` 清掉新增的 2 条 `unocss/order`）；core 本轮引入 0 条 lint 问题（`worker.ts` 剩余 3 条 `unused-imports` 经 `git show HEAD:…` 基线验证为既有问题）。
+- `web/dist` 重建：`vite build --outDir dist-verify-4` → `node _sync/sync-dist2.js qq-farm-bot/web/dist-verify-4 qq-farm-bot/web/dist`（copied=1032 removed=1756）→ **再跑** `node web/scripts/copy-plant-images.mjs`（**1750** 张），顺序不能反。`plant-images.test.js` 4/4 通过。
 
 ### 2026-12-18 · v3.67.3（#388） · 同步上游 li/main（fbbf74c6 → 486791d2，37 提交）并保留本地改动
 
