@@ -48,6 +48,10 @@ Farm-Helper/
 
 核心（`core/package.json`）与 Web UI（`web/package.json`）各自独立维护 `version`，统一采用 `YYYYMMDD<小写英文字母>` 格式，其中 `YYYYMMDD` 为**该模块实际修改日期**（而非机械填写发布日期），同一修改日按顺序递增（如 `20261216a`、`20261216b`）。**仅在实际修改了对应模块时才更新该模块版本号**——例如只改前端时只更新 `web/package.json`，只改后端时只更新 `core/package.json`。每次发布前同步核对界面、文档与匿名截图（头像使用 `/icon.png`，账号名称使用「测试」，其余数据随机生成）。GitHub Releases 与 Docker Hub 可继续使用对应发布标签。
 
+### Docker Hub Overview
+
+Docker Hub 的页面正文维护在 [Overview 模板](dockerhub-overview.md)。发布流程在多架构镜像和 `latest` 就绪后填入本次版本号，同步 Overview，并回读公开页面核对。只更新页面文案时，可在 Actions 运行「同步 Docker Hub Overview」，填写当前 `latest` 对应的正式版本。
+
 ## 开发与检查
 
 ```bash
@@ -87,3 +91,10 @@ pnpm build
 | `Illustrated.json` 的 `param`、`type`、`illustrated_type`、`sort` | 依次用于匹配果实 ID、区分果实分类、区分图鉴类型和控制展示顺序。 |
 | `BuffCfg.json` 的 `source_type`、`source_param` | 加成来源和生效等级。 |
 | `BuffCfg.json` 的 `attr_id`、`attr_value` | 加成属性和值。数值大于 10 时按千分值显示概率，例如 100 显示为 10%；其余值按数量显示。 |
+
+
+## 运行基线与共享契约
+
+最低版本规则集中在 packages/session-contract/runtime.cjs，TypeScript 导出与未构建的管理工具共用此入口。后端、会话宿主及打包工具在打开数据前校验版本。四个工作区包的 engines 与该规则有一致性测试；Turbo 缓存也包含该文件。
+
+源码入口与 IPC 接口继续分工，会话协议无需因运行时升级而更改。在线旧宿主仍按已有维护提示处理，后续启动的服务执行新版本检查。
