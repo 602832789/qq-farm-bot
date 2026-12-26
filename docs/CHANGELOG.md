@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.77.2 | #599 | 2026-12-27 | 常规更新 | — |
 | v3.77.1 | #598 | 2026-12-27 | 常规更新 | — |
 | v3.77.0 | #597 | 2026-12-27 | 精简活动素材：删除 459 个未接入运行链路的文件（B 方案第二批） | — |
 | v3.76.18 | #596 | 2026-12-27 | 清理 0 引用活动素材并修复闪电图标 404（B 方案第一批） | — |
@@ -445,6 +446,40 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-27 · v3.77.1（#598） · 只保留川蜀纪行：删除其余 11 个活动的完整链路（188 文件 / 4.6 万行）
+
+按「只保留川蜀纪行，其他全部删除」执行。删除范围是**整条链路**：后端 service + routes + 活动数据 + 前端页面 + 玩法组件 + 自动化调度 + 素材，而不是只删页面。
+
+- **删除的 11 个活动**：千星游记（stellar）、鹊桥寄情（qixi）、青梅酿 / 琼酿换万金（qingmei）、公益小红花（charity）、雨落成诗（weather）、萌宠成长日记（pet-diary）、牧歌初启（muge）、以薯换福（yishuhuanfu）、快乐不独享（share-reward）、秋祈良愿（wish）、奶茶热销中（milk-tea）。
+- **保留的完整链路（川蜀纪行 / 宠物旅行）**：`core/src/services/activity-center.ts`（220 行聚合层）、`activity-center/travel.ts`（2268 行）、`pet-travel.ts` / `pet-travel-panel.ts` / `pet-travel-policy.ts`、`travel-auto.ts`（946 行，含 `startChuanshuAutomationTimer`）、`activity-center/travel-routes.ts` + `pet-travel-routes.ts`、`travel-2026122501.json`、前端 `ChuanShuActivityPage.vue` 与 `gameplays/chuanshu/`（4 个 tab）、`stores/travel.ts`、`activity-assets/chuanshu/`。
+
+**后端共享层重构（4 个文件）**
+- `services/activity-center.ts`：705 → **220 行**。移除 7 个活动 service 的 require 与构造、`activity-center-state` 依赖；`buildActivityDirectory(windows)` 从 10 参数简化为 1 参数，玩法判定只认 `CHUANSHU_GROUP_IDS = ['2026122500','2026122501']`。
+- `core/worker.ts`：3059 → **2616 行**。删除 55 个 action 分支与 21 条白名单项、青梅/牧歌自动化整套 tick 与定时器、奶茶 `MILK_TEA_AUTOMATION_KEYS` 与 `getMilkTeaAutoCheckStatus`、活动调度 supervisor 启动/停止，以及与 `activity-automation` 的全部耦合。
+- `services/activity-scheduler-registry.ts`：552 → **537 行**。保留通用调度骨架（川蜀的 `dedicated` 调度依赖它），移除从 `activity-automation` 生成内置巡检分组的逻辑，`ACTIVITY_GROUP_KEYS` 返回空表。
+- `controllers/admin/activity-center/index.ts`：只挂 `overview` + `travel` + `pet-travel` 三组路由。
+- **整体移除**：`services/activity-automation.ts`（1177 行）、`milk-tea.ts` / `milk-tea-legacy.ts` / `milk-tea-work.ts`、`activity-data/milk-tea-20261015.json`。
+
+**前端共享层重构（7 个文件 + 1 个 store 重写）**
+- `stores/activity-center.ts`：3079 → **576 行**。DTO 只留目录项、奖励、规则、战令节点、节令日历、动作位；`normalizeActivityDirectory` 改为只识别川蜀；store 导出从 60+ 成员收到 19 个（`activities` / `solarTerms` / `actions` / `tabBadges` / `lazyLoad` / `refresh` / `claimPass` / `claimSolarTerm` / `clearActionMessages` / `reset` 等）。
+- `views/ActivityCenter.vue`：662 → **552 行**。11 个页面 import 与模板分支全部移除，只留目录页、川蜀、邮箱概览。
+- `views/activity-center/ActivityDirectoryPage.vue`：954 → **873 行**。移除 qixi/qingmei/charity/weather/stellar 的合并条目与 `PetMascot` 图标分支；**保留**节令日历、宠物守护·珍藏室两个长期入口。
+- `components/activity/gameplays/index.ts`：98 → **46 行**。`gameplayModules` 只留 `chuanshu`，`inferGameplayKey` 只按川蜀四级判定。
+- `components/settings/AutomationSettingsForm.vue`：1544 → **1385 行**；`AccountFeatureSettings.vue`：1783 → **1633 行**。移除奶茶/快乐不独享/以薯换福/牧歌/琼酿的活动开关块与目录可见性判定。
+- `views/Activity.vue`：移除琼酿换万金面板与其窗口计时器，保留宠物游历、游戏更新、节令日历。
+- `constants/activity-windows.ts`：68 → **11 行**。7 组硬编码活动窗口常量与 `MILK_TEA_AUTOMATION_OPTIONS` 全部移除，只剩通用 `isWithinActivityWindowMs`。
+
+**误删回滚（4 个非活动文件已恢复）**
+- `services/pets.ts`（416 行）、`services/pet-feed.ts`（280 行）、`services/pet-care-auto.ts`（387 行）：宠物信息 / 自动喂狗粮 / 看护补粮，是长期玩法基础，`worker.ts` 有 8 处直接引用。
+- `components/activity/FestivalSignInPanel.vue`（594 行）：完全由节令日历数据驱动，属长期功能而非限时活动。
+- `activity-data/solar-calendar.json`、`services/solar-calendar.ts` + `solar-calendar-auto.ts`：节令日历数据与「节令小札」自动化开关，前端设置页仍在使用。
+
+**验证链**
+- `core`：`tsc --noEmit` exit 0 → `tsc` 编译 exit 0 → dist 干净重编（独立 `--outDir`）后**零残留**（无 stellar/qixi/qingmei/charity/weather/muge/milk-tea/activity-automation 任何产物）→ 10 个保留模块 require 全部成功。
+- `web`：`vue-tsc --noEmit` exit 0 → `vite build` ✓ 28.18s exit 0。
+- 引用完整性：脚本单遍扫描 618 个源文件，**断链 0 处**（剩 6 处为改动前既有的注释文本与 `business-state` 路径差异误报）；76 个已删文件中**被引用 0 个**。
+- 归档：全部删除件与回滚件均存于 `.local-private/purge-20261227/`（`files/` 归档原件 + `delete-list.txt` 清单）。
 
 ### 2026-12-27 · v3.77.0（#597） · 精简活动素材：删除 459 个未接入运行链路的文件（B 方案第二批）
 
