@@ -1,0 +1,35 @@
+{
+  "name": "qq-farm-bot-ui",
+  "version": "3.76.16",
+  "packageManager": "pnpm@10.30.2",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/602832789/qq-farm-bot.git"
+  },
+  "scripts": {
+    "dev:core": "pnpm -C core dev",
+    "dev:web": "pnpm -C web dev",
+    "dev": "pnpm build:web && pnpm dev:core",
+    "lint": "pnpm lint:core && pnpm lint:web",
+    "lint:core": "pnpm -C core lint",
+    "lint:web": "pnpm -C web lint",
+    "lint:fix": "pnpm -C core lint:fix && pnpm -C web lint:fix",
+    "test": "pnpm test:core && pnpm test:web",
+    "verify": "pnpm lint && pnpm test && pnpm typecheck:web",
+    "test:core": "pnpm -C core test",
+    "test:web": "pnpm -C web test",
+    "typecheck:web": "pnpm -C web typecheck",
+    "build:web": "pnpm -C web build",
+    "build:core": "pnpm -C core build:ts",
+    "build": "pnpm build:web && pnpm build:core",
+    "package:win": "pnpm build && pnpm -C core build:win",
+    "package:linux": "pnpm build && pnpm -C core build:linux",
+    "package:mac": "pnpm build && pnpm -C core build:mac",
+    "package:release": "pnpm build && pnpm -C core build:release",
+    "install:all": "pnpm install -r --prod=false",
+    "version:show": "node scripts/version.mjs show",
+    "version:bump": "node scripts/version.mjs bump",
+    "version:dry": "node scripts/version.mjs bump --dry-run",
+    "hooks:install": "git config core.hooksPath .githooks"
+  }
+}

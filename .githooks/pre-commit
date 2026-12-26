@@ -1,0 +1,80 @@
+#!/bin/sh
+# 提交前递增版本号，并把版本文件一起 add 进「本次」提交。
+# 效果：更新内容与版本号落在同一条提交里，不再额外产生 chore(version) 提交。
+# 启用方式：pnpm hooks:install  （git config core.hooksPath .githooks）
+#
+# 为什么必须是 pre-commit（实测结论）：
+#   git 在 prepare-commit-msg / commit-msg 阶段已经冻结了本次要提交的内容，
+#   此时 git add 只会进暂存区、不会进这次提交；只有 pre-commit 阶段还能改写提交内容。
+#   代价是此刻提交说明尚未生成，摘要改用 CHANGELOG 最新一条未打版本的详细记录标题。
+
+set -u
+
+# 递归保护
+if [ -n "${FARM_VERSION_BUMP_RUNNING:-}" ]; then
+  exit 0
+fi
+
+# ---------------- 隐私扫描（最先执行） ----------------
+# 放在版本号递增之前：一旦拦下，暂存区保持原样，不会留下「版本号已经 bump 了
+# 但提交没成」的半成品状态。
+#
+# 为什么需要这一层（2026-12-25 的实际教训）：
+#   docs/HANDOVER.md 把内网 IP、本机绝对路径、NAS 账号带进仓库 11 个提交，
+#   全程没有任何一步拦过它 —— 因为 .gitignore 只能挡未跟踪文件，
+#   而对 `git add` 进来的东西完全无能为力。钩子是唯一能看内容的地方。
+#
+# 跳过方式：FARM_PRIVACY_OFF=1 git commit ...（应急用，会在日志里留痕）
+if [ "${FARM_PRIVACY_OFF:-0}" != "1" ]; then
+  hook_dir=$(dirname "$0")
+  if [ -f "$hook_dir/privacy-scan.sh" ]; then
+    sh "$hook_dir/privacy-scan.sh" "${1:-}" || exit 1
+  fi
+fi
+
+# 合并 / 变基 / amend 场景不递增，避免版本号乱跳
+case "${GIT_REFLOG_ACTION:-}" in
+  *amend*) exit 0 ;;
+esac
+[ -f "$(git rev-parse --git-path MERGE_HEAD)" ] && exit 0
+[ -d "$(git rev-parse --git-path rebase-merge)" ] && exit 0
+[ -d "$(git rev-parse --git-path rebase-apply)" ] && exit 0
+
+# 版本文件已在暂存区（提交前手动跑过 version:bump）时不重复递增，
+# 但仍要打标记：否则 commit-msg 不会改写标题，提交说明就丢了「vX.Y.Z · 第 N 次更新」前缀
+# （2026-12-15 ~ 12-16 的 #366 ~ #370 五次提交就是这样丢的）。
+# 只有 version / build 等版本字段与 HEAD 不同才算「已手动递增」；仅回填 commit 等元数据时照常自动递增。
+# 注意：钩子运行期间不要用 `git show :version.json` 读索引（实测不可靠），只看 diff 文本。
+if git diff --cached --name-only | grep -qx 'version.json'; then
+  version_fields_changed=$(git diff --cached -U0 HEAD -- version.json 2>/dev/null \
+    | grep -Ec '^[+-][[:space:]]*"(version|build|major|minor|patch)"' || true)
+  if [ "${version_fields_changed:-0}" -gt 0 ]; then
+    touch "$(git rev-parse --git-path FARM_VERSION_PENDING)"
+    exit 0
+  fi
+  # 版本字段没变：按正常流程继续自动递增
+fi
+
+# 空提交不递增
+if git diff --cached --quiet; then
+  exit 0
+fi
+
+# 暂存内容与 HEAD 完全一致（例如只改提交说明的 amend）不递增
+if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  if git diff --cached --quiet HEAD -- 2>/dev/null; then
+    exit 0
+  fi
+fi
+
+[ -f scripts/version.mjs ] || exit 0
+
+# 标记位：告诉随后的 commit-msg 钩子「本次提交刚递增过版本，可以改写标题」。
+marker="$(git rev-parse --git-path FARM_VERSION_PENDING)"
+
+if FARM_VERSION_BUMP_RUNNING=1 node scripts/version.mjs bump --auto-stage; then
+  touch "$marker"
+else
+  echo "[version] 版本号自动递增失败，可手动执行 pnpm version:bump 后重试提交" >&2
+fi
+exit 0

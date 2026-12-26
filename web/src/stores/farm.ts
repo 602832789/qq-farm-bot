@@ -1,0 +1,610 @@
+import type { CareerHarvestSteal } from '@/components/CareerHarvestSteal.vue'
+import type {
+  FriendInteractionBatchDto,
+  FriendInteractionEffectDto,
+  FriendInteractionItemDto,
+} from '@/stores/friend'
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+import api, { getApiErrorMessage, normalizeApiErrorMessage } from '@/api'
+import { createRequestGuard } from '@/utils/request-guard'
+
+export type FertilizerType = 'normal' | 'organic'
+
+export interface Land {
+  id: number
+  plantName?: string
+  phaseName?: string
+  seedImage?: string
+  /** 作物当前生长阶段的官方贴图（plant_images），缺失时回退 seedImage。 */
+  plantImage?: string
+  status: string
+  matureInSec: number
+  needWater?: boolean
+  needWeed?: boolean
+  needBug?: boolean
+  leftInorcFertTimes?: number | null
+  [key: string]: any
+}
+
+export interface FertilizeLandResult {
+  landId: number
+  fertilizerType: FertilizerType
+  fertilizerRemainingSec: number
+  updatedLand?: Land | null
+}
+
+export interface FertilizeAllResult {
+  fertilizerType: FertilizerType
+  requestedCount: number
+  successCount: number
+  skippedCount: number
+  fertilizerConsumedSec: number | null
+  fertilizerRemainingSec: number | null
+  updatedLands: Land[]
+}
+
+/** 催熟全部预览（老版口径）：普通肥+有机肥按生长阶段秒数计消耗。 */
+export interface RipenAllPreview {
+  token: string
+  expiresAt: number
+  targetCount: number
+  actionCount: number
+  applicationCount: number
+  cost: Record<FertilizerType, number>
+  inventory: Record<FertilizerType, number>
+  sufficient: boolean
+  skipped: { landId: number, reason: string }[]
+}
+
+export interface RipenAllStepResult {
+  success: boolean
+  landIds: number[]
+  updatedLands: Land[]
+  fertilizerType: FertilizerType
+  stopped: string
+  cursor: number
+  done: boolean
+  completed: number
+  total: number
+  used: Record<FertilizerType, number>
+}
+
+function userFacingFertilizeError(raw: unknown, fallback = '施肥失败') {
+  return getApiErrorMessage(raw, fallback)
+}
+
+// UseReply.land 是刚成功操作后的权威快照，短期内不允许被随后的 AllLands 旧快照覆盖。
+const FARM_LAND_OVERLAY_TTL_MS = 60 * 1000
+
+export const useFarmStore = defineStore('farm', () => {
+  const lands = ref<Land[]>([])
+  const seeds = ref<any[]>([])
+  const summary = ref<any>({})
+  const socialEvents = ref<any[]>([])
+  const career = ref<CareerHarvestSteal | null>(null)
+  const loading = ref(false)
+  const loaded = ref(false)
+  const error = ref('')
+  const interactionItems = ref<FriendInteractionItemDto[]>([])
+  const interactionItemsLoading = ref(false)
+  const interactionItemsError = ref('')
+  const interactionUsePending = ref(false)
+  const interactionUseError = ref('')
+  const interactionItemsAccountId = ref('')
+  const interactionUsedLandIds = ref<Record<string, string[]>>({})
+  const fertilizePending = ref(false)
+  const fertilizeError = ref('')
+  /**
+   * 操作后的「补刷」必须先确认账号没被切走。
+   * 原来 POST 成功后无条件 `await fetchLands(accountId)` 用的是操作发起时的旧入参；
+   * 这次补刷是一笔全新请求，会拿到最新序号、绕过 resetLandState 的守卫，
+   * 把 A 的土地写进已切到 B 的面板，还会重建 60s TTL 的 landOverlay。
+   */
+  function accountWasSwitched(accountId: string): boolean {
+    if (typeof localStorage === 'undefined')
+      return false
+    const current = String(localStorage.getItem('current_account_id') || '').trim()
+    return !!current && current !== accountId
+  }
+
+  const landGuard = createRequestGuard()
+  const fertilizeGuard = createRequestGuard()
+  const interactionItemsGuard = createRequestGuard()
+  let landOverlay: { lands: any[], effects: FriendInteractionEffectDto[], updatedAt: number } | null = null
+
+  function normalizeLandId(value: unknown) {
+    const text = String(value ?? '').trim()
+    return /^\d+$/.test(text) && text !== '0' ? text : ''
+  }
+
+  function mergeLandUpdateList(landsInput: any[], updatesInput: any[]) {
+    const current = Array.isArray(landsInput) ? landsInput : []
+    const updates = Array.isArray(updatesInput) ? updatesInput.filter(Boolean) : []
+    if (updates.length === 0)
+      return current
+
+    const byId = new Map(current.map(land => [normalizeLandId(land?.id), land]))
+    for (const update of updates) {
+      const updateId = normalizeLandId(update?.id)
+      if (!updateId)
+        continue
+      const existing = byId.get(updateId)
+      if (!existing)
+        continue
+      byId.set(updateId, { ...existing, ...update, id: existing.id })
+    }
+    return current.map(land => byId.get(normalizeLandId(land?.id)) || land)
+  }
+
+  function applyLandOverlay(landsInput: any[]) {
+    if (landOverlay && Date.now() - landOverlay.updatedAt > FARM_LAND_OVERLAY_TTL_MS)
+      landOverlay = null
+    if (!landOverlay)
+      return Array.isArray(landsInput) ? landsInput : []
+
+    let merged = mergeLandUpdateList(landsInput, landOverlay.lands)
+    const effects = landOverlay.effects
+    if (effects.length === 0)
+      return merged
+
+    merged = merged.map((land: any) => {
+      const landId = normalizeLandId(land?.id)
+      const occupiedIds = new Set([
+        landId,
+        ...(Array.isArray(land?.occupiedLandIds) ? land.occupiedLandIds.map(normalizeLandId) : []),
+        normalizeLandId(land?.masterLandId),
+      ].filter(Boolean))
+      const visibleEffects = effects.filter(effect => occupiedIds.has(normalizeLandId(effect?.landId)))
+      if (visibleEffects.length === 0)
+        return land
+      const existing = Array.isArray(land?.interactionEffects) ? land.interactionEffects : []
+      const seen = new Set(existing.map((effect: any) => `${effect?.itemId}:${effect?.landId}:${effect?.usedAt || ''}`))
+      const mergedEffects = [...existing]
+      for (const effect of visibleEffects) {
+        const key = `${effect.itemId}:${effect.landId}:${effect.usedAt || ''}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          mergedEffects.push(effect)
+        }
+      }
+      return { ...land, interactionEffects: mergedEffects }
+    })
+    return merged
+  }
+
+  function recordLandUpdates(updatedLandsInput: any[], effectsInput: FriendInteractionEffectDto[] = []) {
+    const updatedLands = Array.isArray(updatedLandsInput) ? updatedLandsInput.filter(Boolean) : []
+    const effects = Array.isArray(effectsInput) ? effectsInput.filter(effect => !!effect?.confirmed) : []
+    if (updatedLands.length === 0 && effects.length === 0)
+      return
+    landOverlay = {
+      lands: mergeLandUpdateList(landOverlay?.lands || [], updatedLands),
+      effects: [...(landOverlay?.effects || []), ...effects],
+      updatedAt: Date.now(),
+    }
+    lands.value = applyLandOverlay(mergeLandUpdateList(lands.value, updatedLands))
+  }
+
+  async function fetchLands(accountId: string) {
+    if (!accountId)
+      return false
+    const ticket = landGuard.next()
+    loading.value = true
+    loaded.value = false
+    error.value = ''
+    try {
+      const { data } = await api.get('/api/lands', {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (landGuard.isStale(ticket))
+        return false
+      if (data && data.ok) {
+        lands.value = applyLandOverlay(data.data.lands || [])
+        summary.value = data.data.summary || {}
+        socialEvents.value = Array.isArray(data.data.socialEvents) ? data.data.socialEvents : []
+        career.value = data.data.career || null
+        return true
+      }
+      career.value = null
+      socialEvents.value = []
+      error.value = getApiErrorMessage(data, '无法读取土地数据')
+      return false
+    }
+    catch (cause: any) {
+      if (landGuard.isStale(ticket))
+        return false
+      career.value = null
+      socialEvents.value = []
+      error.value = getApiErrorMessage(cause, '无法读取土地数据，请稍后重试')
+      return false
+    }
+    finally {
+      if (!landGuard.isStale(ticket)) {
+        loaded.value = true
+        loading.value = false
+      }
+    }
+  }
+
+  function resetLandState() {
+    landGuard.invalidate()
+    fertilizeGuard.invalidate()
+    lands.value = []
+    summary.value = {}
+    socialEvents.value = []
+    career.value = null
+    loading.value = false
+    loaded.value = false
+    error.value = ''
+    landOverlay = null
+    fertilizePending.value = false
+    fertilizeError.value = ''
+    resetInteractionState()
+  }
+
+  function interactionUsageKey(accountId: string, itemId: unknown) {
+    return `${String(accountId || '')}:${String(itemId || '')}`
+  }
+
+  function getInteractionUsedLandIds(accountId: string, itemId: unknown) {
+    return interactionUsedLandIds.value[interactionUsageKey(accountId, itemId)] || []
+  }
+
+  function resetInteractionState() {
+    interactionItemsGuard.invalidate()
+    interactionItems.value = []
+    interactionItemsLoading.value = false
+    interactionItemsError.value = ''
+    interactionUseError.value = ''
+    interactionItemsAccountId.value = ''
+    interactionUsedLandIds.value = {}
+  }
+
+  /** 读取背包中可对自己农场使用的特殊互动道具（服务端已按白名单过滤）。 */
+  async function fetchInteractionItems(accountId: string) {
+    const requestedAccountId = String(accountId || '').trim()
+    if (!requestedAccountId)
+      return false
+    const ticket = interactionItemsGuard.next()
+    if (interactionItemsAccountId.value !== requestedAccountId) {
+      interactionItems.value = []
+      interactionItemsAccountId.value = requestedAccountId
+    }
+    interactionItemsLoading.value = true
+    interactionItemsError.value = ''
+    try {
+      const res = await api.get('/api/farm/interaction-items', {
+        headers: { 'x-account-id': requestedAccountId },
+        skipErrorToast: true,
+      } as any)
+      if (interactionItemsGuard.isStale(ticket))
+        return false
+      if (!res.data?.ok) {
+        interactionItems.value = []
+        interactionItemsError.value = getApiErrorMessage(res.data, '无法读取可用的互动道具')
+        return false
+      }
+      interactionItems.value = Array.isArray(res.data?.data?.items) ? res.data.data.items : []
+      return true
+    }
+    catch (cause: any) {
+      if (interactionItemsGuard.isStale(ticket))
+        return false
+      interactionItems.value = []
+      interactionItemsError.value = getApiErrorMessage(cause, '无法读取可用的互动道具')
+      return false
+    }
+    finally {
+      if (!interactionItemsGuard.isStale(ticket))
+        interactionItemsLoading.value = false
+    }
+  }
+
+  async function useInteractionItemBatch(accountId: string, itemId: string, landIds: string[]) {
+    if (!accountId || !itemId || !Array.isArray(landIds) || landIds.length === 0)
+      return false
+    if (interactionUsePending.value)
+      return false
+    interactionUsePending.value = true
+    interactionUseError.value = ''
+    try {
+      const res = await api.post('/api/farm/interaction-items/use-batch', {
+        itemId,
+        landIds,
+      }, {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (!res.data?.ok) {
+        interactionUseError.value = getApiErrorMessage(res.data, '互动道具使用失败')
+        return false
+      }
+      const result = res.data.data as FriendInteractionBatchDto
+      if (result && typeof result.message === 'string')
+        result.message = normalizeApiErrorMessage(result.message)
+      for (const item of result?.results || []) {
+        if (item && typeof item.message === 'string')
+          item.message = normalizeApiErrorMessage(item.message)
+      }
+      if (Array.isArray(result?.items))
+        interactionItems.value = result.items
+      const key = interactionUsageKey(accountId, result.itemId)
+      const used = new Set(interactionUsedLandIds.value[key] || [])
+      for (const landId of result.usedLandIds || [])
+        used.add(String(landId))
+      interactionUsedLandIds.value = {
+        ...interactionUsedLandIds.value,
+        [key]: [...used].sort((left, right) => Number(left) - Number(right)),
+      }
+      recordLandUpdates(result?.updatedLands || [], result?.interactionEffects || [])
+      return result
+    }
+    catch (cause: any) {
+      interactionUseError.value = getApiErrorMessage(cause, '互动道具使用失败')
+      return false
+    }
+    finally {
+      interactionUsePending.value = false
+    }
+  }
+
+  /**
+   * 在自己农场放置农场级道具（烟花桶 / 小兔子 / 发疯大葱），不需要选地块。
+   * cleanExisting：放置前先清掉农场里已放置的互动道具（服务端对同时存在数量有上限）。
+   */
+  async function useFarmPlacementItem(accountId: string, itemId: string, options: { cleanExisting?: boolean } = {}) {
+    if (!accountId || !itemId)
+      return false
+    if (interactionUsePending.value)
+      return false
+    interactionUsePending.value = true
+    interactionUseError.value = ''
+    try {
+      const res = await api.post('/api/farm/interaction-items/use-farm', {
+        itemId,
+        cleanExisting: options.cleanExisting === true,
+      }, {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (!res.data?.ok) {
+        interactionUseError.value = getApiErrorMessage(res.data, '道具放置失败')
+        return false
+      }
+      const result = res.data.data as FriendInteractionBatchDto
+      if (Array.isArray(result?.items))
+        interactionItems.value = result.items
+      // 放置或清理都会改变农场上的社交道具，刷新一次土地与事件快照。
+      if (Number(result?.successCount) > 0 || (result?.cleanedItemIds?.length ?? 0) > 0)
+        void fetchLands(accountId)
+      return result
+    }
+    catch (cause: any) {
+      interactionUseError.value = getApiErrorMessage(cause, '道具放置失败')
+      return false
+    }
+    finally {
+      interactionUsePending.value = false
+    }
+  }
+
+  async function fetchSeeds(accountId: string) {
+    if (!accountId)
+      return
+    const { data } = await api.get('/api/seeds', {
+      headers: { 'x-account-id': accountId },
+    })
+    if (data && data.ok)
+      seeds.value = data.data || []
+  }
+
+  async function fertilizeLand(accountId: string, landId: number, fertilizerType: FertilizerType) {
+    if (!accountId || !landId || fertilizePending.value)
+      return false
+    fertilizePending.value = true
+    const ticket = fertilizeGuard.next()
+    fertilizeError.value = ''
+    try {
+      const res = await api.post('/api/farm/fertilize', {
+        landId,
+        fertilizerType,
+      }, {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (fertilizeGuard.isStale(ticket))
+        return false
+      if (!res.data?.ok) {
+        fertilizeError.value = userFacingFertilizeError(res.data)
+        return false
+      }
+      const result = res.data.data as FertilizeLandResult
+      if (result?.updatedLand)
+        recordLandUpdates([result.updatedLand])
+      else
+        await fetchLands(accountId)
+      return result
+    }
+    catch (cause: any) {
+      if (fertilizeGuard.isStale(ticket))
+        return false
+      fertilizeError.value = userFacingFertilizeError(cause)
+      return false
+    }
+    finally {
+      if (!fertilizeGuard.isStale(ticket))
+        fertilizePending.value = false
+    }
+  }
+
+  async function fertilizeAll(accountId: string, fertilizerType: FertilizerType, landIds?: number[]) {
+    if (!accountId || fertilizePending.value)
+      return false
+    const ticket = fertilizeGuard.next()
+    fertilizePending.value = true
+    fertilizeError.value = ''
+    try {
+      const res = await api.post('/api/farm/fertilize-all', landIds ? { fertilizerType, landIds } : { fertilizerType }, {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (fertilizeGuard.isStale(ticket))
+        return false
+      if (!res.data?.ok) {
+        fertilizeError.value = userFacingFertilizeError(res.data)
+        return false
+      }
+      const result = res.data.data as FertilizeAllResult
+      recordLandUpdates(result.updatedLands || [])
+      return result
+    }
+    catch (cause: any) {
+      if (fertilizeGuard.isStale(ticket))
+        return false
+      fertilizeError.value = userFacingFertilizeError(cause)
+      return false
+    }
+    finally {
+      if (!fertilizeGuard.isStale(ticket))
+        fertilizePending.value = false
+    }
+  }
+
+  /** 催熟全部预览：读取可催熟地块数与普通/有机化肥预计消耗。 */
+  async function previewRipenAll(accountId: string): Promise<RipenAllPreview> {
+    const res = await api.post('/api/farm/ripen-all/preview', {}, {
+      headers: { 'x-account-id': accountId },
+      skipErrorToast: true,
+    } as any)
+    if (!res.data?.ok)
+      throw new Error(getApiErrorMessage(res.data, '催熟预览读取失败'))
+    return res.data.data
+  }
+
+  /** 催熟全部执行一步：服务端按预览计划批量施肥，返回最新土地状态。 */
+  async function ripenAllStep(accountId: string, token: string, cursor: number): Promise<RipenAllStepResult> {
+    if (!accountId || fertilizePending.value)
+      throw new Error('施肥操作正在执行')
+    fertilizePending.value = true
+    try {
+      const res = await api.post('/api/farm/ripen-all/step', { token, cursor }, {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (!res.data?.ok || !res.data.data?.success || !Array.isArray(res.data.data.updatedLands))
+        throw new Error(getApiErrorMessage(res.data, '催熟已停止'))
+      const result = res.data.data as RipenAllStepResult
+      if (result.updatedLands.length)
+        recordLandUpdates(result.updatedLands)
+      return result
+    }
+    finally {
+      fertilizePending.value = false
+    }
+  }
+
+  /**
+   * 清理自己农场里已放置的农场级互动道具（点燃烟花 / 点掉兔子）。
+   * 服务端对「同类道具同时存在数量」有上限（抓包 code=1033011），清理后才能继续放置。
+   */
+  async function cleanOwnFarmPlacementItems(accountId: string, itemId: string | number = 0) {
+    if (!accountId)
+      return false
+    if (interactionUsePending.value)
+      return false
+    interactionUsePending.value = true
+    interactionUseError.value = ''
+    try {
+      const res = await api.post('/api/farm/interaction-items/clean-farm', { itemId }, {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (!res.data?.ok) {
+        interactionUseError.value = getApiErrorMessage(res.data, '清理互动道具失败')
+        return false
+      }
+      const result = res.data.data
+      if (Number(result?.cleanedCount) > 0)
+        void fetchLands(accountId)
+      return result
+    }
+    catch (cause: any) {
+      interactionUseError.value = getApiErrorMessage(cause, '清理互动道具失败')
+      return false
+    }
+    finally {
+      interactionUsePending.value = false
+    }
+  }
+
+  async function operate(accountId: string, opType: string, landId: number | null = null) {
+    if (!accountId)
+      return false
+    const res = await api.post('/api/farm/operate', { opType, landId }, {
+      headers: { 'x-account-id': accountId },
+    })
+    if (!res.data?.ok) {
+      throw new Error(getApiErrorMessage(res.data, '农场操作失败'))
+    }
+    if (!accountWasSwitched(accountId)) {
+      landOverlay = null
+      await fetchLands(accountId)
+    }
+    const result = res.data?.data || { hadWork: false, actions: [] }
+    if (result && typeof result.message === 'string')
+      result.message = normalizeApiErrorMessage(result.message)
+    return result
+  }
+
+  /** 铲除单块土地上的作物（老版地块气泡「铲除」）：成功后刷新土地列表。 */
+  async function removePlant(accountId: string, landId: number) {
+    if (!accountId || !landId)
+      return false
+    const res = await api.post('/api/land/remove', { landId }, {
+      headers: { 'x-account-id': accountId },
+      skipErrorToast: true,
+    } as any)
+    if (!res.data?.ok)
+      throw new Error(getApiErrorMessage(res.data, '铲除作物失败'))
+    if (!accountWasSwitched(accountId)) {
+      landOverlay = null
+      await fetchLands(accountId)
+    }
+    return res.data.data ?? true
+  }
+
+  return {
+    lands,
+    summary,
+    socialEvents,
+    career,
+    seeds,
+    loading,
+    loaded,
+    error,
+    interactionItems,
+    interactionItemsLoading,
+    interactionItemsError,
+    interactionUsePending,
+    interactionUseError,
+    fertilizePending,
+    fertilizeError,
+    fetchLands,
+    resetLandState,
+    fetchSeeds,
+    operate,
+    fetchInteractionItems,
+    useInteractionItemBatch,
+    useFarmPlacementItem,
+    cleanOwnFarmPlacementItems,
+    getInteractionUsedLandIds,
+    resetInteractionState,
+    fertilizeLand,
+    fertilizeAll,
+    removePlant,
+    previewRipenAll,
+    ripenAllStep,
+  }
+})
