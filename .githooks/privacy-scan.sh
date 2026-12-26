@@ -170,7 +170,11 @@ done
 
 # ---- 7. 文件名本身就是敏感标记（BLOCK）--------------------------------------
 # 拦的是「这类文件根本不该入库」，不管内容写了什么。
-sensitive_paths=$(printf '%s\n' "$staged_files" | grep -iE \
+# 例外：模板类文件必须入库，否则新部署者无从得知需要哪些变量。
+# 放在 `.env(...)` 之前过滤，仅放行 `.env.example` / `.env.sample` / `.env.template` 三种确切命名。
+sensitive_paths=$(printf '%s\n' "$staged_files" \
+  | grep -viE '(^|/)\.env\.(example|sample|template)$' \
+  | grep -iE \
   '(^|/)(\.env(\..*)?|id_rsa|id_ed25519|.*\.pem|.*\.p12|.*\.pfx|.*\.keystore|_askpass\.(cmd|sh|bat)|\.netrc|\.npmrc|credentials\.json|service-account.*\.json|HANDOVER\.md)$' \
   2>/dev/null || true)
 if [ -n "$sensitive_paths" ]; then

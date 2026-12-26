@@ -130,7 +130,7 @@ docker compose up -d --build
 
 | 项目 | 位置 |
 | --- | --- |
-| 管理面板 | 端口 `3007`，由根目录 `.env` 的 `PORT` 控制宿主机映射 |
+| 管理面板 | 端口 `3007`，由根目录 `.env` 的 `PORT` 控制宿主机映射（该文件不入库，需 `cp .env.example .env` 后修改；不建也能启动，默认即 3007） |
 | 持久化数据 | `qq-farm-data` 命名卷（容器内 `/app/core/data`） |
 | 运行日志 | `qq-farm-logs` 命名卷 |
 
