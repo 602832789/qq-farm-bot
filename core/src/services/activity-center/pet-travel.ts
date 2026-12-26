@@ -19,7 +19,7 @@
  * - 主进程：`activity-center/pet-travel-panel.ts`（`travel.*` 全部走 worker 往返）；
  * - 单测：`core/tests/pet-travel-panel.test.js`（假 travel）。
  *
- * ⚠️ 不要在本文件里直接 `require('../utils/network')` / `require('../utils/proto')`：
+ * ⚠️ 不要在本文件里直接引入网络层或协议层模块：
  * 主进程那份 `types` 表恒为空、`sendMsgAsync` 绑在 worker 的连接上，静态护栏
  * `core/tests/main-process-service-purity.test.js` 会拦下这种写法。
  */

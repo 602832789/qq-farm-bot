@@ -167,7 +167,7 @@ async function collectGameUpdateEvidence(options = {}) {
         fetchedAt: raw.fetchedAt, boxes, factsHash: digest(Object.values(boxes).map(row => row.factsHash || 'unknown')) };
     });
     await record('solarCalendar', raw => {
-      const events = ids(raw?.events); const seasons = ids(raw?.seasons);
+      const events = ids(raw?.events);
       const eventClaimable = raw.events.filter(row => row.canClaim || row.canAnswer).length;
       const seasonClaimable = raw.seasons.filter(row => row.canClaim === true).length;
       return { count: events.length, open: raw.events.filter(row => row.open).length,
@@ -212,7 +212,3 @@ async function collectGameUpdateEvidence(options = {}) {
   try { return await task; } finally { if (inFlight === task) inFlight = null; }
 }
 module.exports = { collectGameUpdateEvidence, buildSemanticFingerprint, EVIDENCE_CACHE_MS: CACHE_MS };
-if (globalThis.process?.env?.FARM_SESSION_BUSINESS === '1') {
-  const business = require('./business-state');
-  module.exports.collectGameUpdateEvidence = business.wrapBusinessFunction('services/game-update-evidence.js:collectGameUpdateEvidence', collectGameUpdateEvidence);
-}
