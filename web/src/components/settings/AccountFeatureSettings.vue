@@ -790,6 +790,8 @@ function cancel() {
                   -->
                   <BaseSwitch v-model="automation.automation.friend_steal" label="自动偷菜" />
                   <BaseSwitch v-model="automation.automation.friend_help_protect_dog_ignore_exp_limit" label="护主犬经验满仍帮忙" />
+                  <BaseSwitch v-model="automation.automation.friend_close_help_harvest" label="密友4级自动帮收" />
+                  <BaseSwitch v-model="automation.automation.friend_close_help_plant" label="密友4级自动帮种（用背包种子）" />
                   <BaseSwitch v-model="automation.automation.farm_clear_props" label="巡田时清理自家小兔子和发疯大葱" />
                   <BaseSwitch v-model="automation.automation.farm_light_fireworks" label="巡田时点燃自家烟花（点燃后移除）" />
                 </div>

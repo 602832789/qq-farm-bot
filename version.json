@@ -1,12 +1,28 @@
 {
   "major": 3,
-  "minor": 77,
-  "patch": 8,
-  "build": 605,
-  "version": "3.77.8",
-  "updatedAt": "2026-12-26T20:16:57.430Z",
+  "minor": 78,
+  "patch": 1,
+  "build": 607,
+  "version": "3.78.1",
+  "updatedAt": "2026-12-26T21:10:54.210Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.78.1",
+      "build": 607,
+      "date": "2026-12-27",
+      "summary": "常规更新",
+      "commit": "—",
+      "type": "patch"
+    },
+    {
+      "version": "3.78.0",
+      "build": 606,
+      "date": "2026-12-27",
+      "summary": "同步上游 li：完整采纳雪乡围炉 + 移植礼包/密友帮收帮种等非活动功能",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.77.8",
       "build": 605,

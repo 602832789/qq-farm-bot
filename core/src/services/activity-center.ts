@@ -18,6 +18,7 @@ const { getServerTimeSec } = require('../utils/utils');
 const { getBag, getBagItems } = require('./warehouse');
 const { getActivityWindows } = require('./activity-windows');
 const { createTravelService } = require('./activity-center/travel');
+const { createWinterWishActivityService } = require('./activity-center/winter-wish');
 
 const MAX_SIGNED_INT64 = 9223372036854775807n;
 
@@ -93,6 +94,8 @@ function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
  */
 function buildActivityDirectory(windows: any[]) {
     const CHUANSHU_GROUP_IDS = ['2026122500', '2026122501'];
+    // 雪乡围炉：祈愿 / 商店 / 有福同享分享 / 随机掉落，同属一个活动入口。
+    const WINTER_WISH_GROUP_IDS = ['2026122200', '2026122201', '2026122202', '2026122204', '2026122205'];
     const groups: any[] = [];
     for (const window of windows) {
         const id = String(window?.id || '').trim();
@@ -123,14 +126,15 @@ function buildActivityDirectory(windows: any[]) {
     }
     return groups.map((group: any) => {
         const isChuanshu = group.activityIds.some((id: string) => CHUANSHU_GROUP_IDS.includes(id));
+        const isWinterWish = group.activityIds.some((id: string) => WINTER_WISH_GROUP_IDS.includes(id));
         return {
             ...group,
             instanceId: null,
-            gameplayKey: isChuanshu ? 'chuanshu' : null,
-            gameplayKeys: isChuanshu ? ['chuanshu'] : [],
+            gameplayKey: isChuanshu ? 'chuanshu' : (isWinterWish ? 'winterwish' : null),
+            gameplayKeys: isChuanshu ? ['chuanshu'] : (isWinterWish ? ['winterwish'] : []),
             // 川蜀纪行只保留战令（pass）与宠物旅行（trip），默认落在 trip。
-            detailTarget: isChuanshu ? 'trip' : null,
-            gameplayTargets: isChuanshu ? ['trip'] : [],
+            detailTarget: isChuanshu ? 'trip' : (isWinterWish ? 'wish' : null),
+            gameplayTargets: isChuanshu ? ['trip'] : (isWinterWish ? ['wish'] : []),
         };
     });
 }
@@ -180,10 +184,15 @@ const travelService = createTravelService({
 // 而主进程从未 `loadProto()`、`sendMsgAsync` 又绑在 worker 的连接上，
 // 于是面板整页静默拿不到数据（HTTP 200、内容为空）。
 
+const winterWishService = createWinterWishActivityService();
+
 module.exports = {
     buildActivityDirectory,
     getActivityDirectorySnapshot,
     getRanchActivityDirectorySnapshot,
+    getWinterWishActivity: winterWishService.getWinterWishActivity,
+    drawWinterWish: winterWishService.drawWinterWish,
+    exchangeWinterWishGoods: winterWishService.exchangeWinterWishGoods,
     getTravelActivity: travelService.getTravelActivity,
     getTravelTrip: travelService.getTravelTrip,
     getTravelMemory: travelService.getTravelMemory,

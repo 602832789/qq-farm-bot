@@ -1,28 +1,37 @@
 import type { ActivityGameplayModule, ResolvedActivityGameplay } from './types'
 import type { ActivityDirectoryItemDto, ActivityGameplayKey } from '@/stores/activity-center'
 import { chuanshuGameplay } from './chuanshu'
+import { winterWishGameplay } from './winterwish'
 
 const gameplayModules: Record<ActivityGameplayKey, ActivityGameplayModule> = {
   chuanshu: chuanshuGameplay,
+  winterwish: winterWishGameplay,
 }
 
 /**
  * 从活动目录项推断玩法 key。
  *
- * 仓库只保留川蜀纪行（宠物旅行为长期玩法，独立页面），因此这里只认川蜀：
- * detailTarget / gameplayKey / 活动 ID / 名称四级判定，命中即 chuanshu。
+ * 仓库保留两个活动玩法：川蜀纪行（宠物期间为长期玩法，独立页面）与雪乡围炉。
+ * detailTarget / gameplayKey / 活动 ID / 名称四级判定，命中即返回对应 key。
  */
 function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayKey | null {
+  if (activity.gameplayKey === 'winterwish' || activity.detailTarget === 'winterwish')
+    return 'winterwish'
   if (activity.gameplayKey === 'chuanshu')
     return 'chuanshu'
   if (activity.detailTarget === 'trip' || activity.detailTarget === 'pass' || activity.detailTarget === 'map' || activity.detailTarget === 'memory')
     return 'chuanshu'
 
   const activityIds = new Set(activity.activityIds.map(id => id.trim()))
+  if (['2026122200', '2026122201', '2026122202', '2026122204', '2026122205'].some(id => activityIds.has(id)))
+    return 'winterwish'
   if (['2026122500', '2026122501'].some(id => activityIds.has(id)))
     return 'chuanshu'
 
-  if (activity.name.trim().includes('川蜀'))
+  const name = activity.name.trim()
+  if (name.includes('雪乡'))
+    return 'winterwish'
+  if (name.includes('川蜀'))
     return 'chuanshu'
 
   return null

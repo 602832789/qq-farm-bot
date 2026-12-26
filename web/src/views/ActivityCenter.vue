@@ -11,8 +11,9 @@ import { useActivityCenterStore } from '@/stores/activity-center'
 import { useAppStore } from '@/stores/app'
 import ActivityDirectoryPage from './activity-center/ActivityDirectoryPage.vue'
 import ChuanShuActivityPage from './activity-center/ChuanShuActivityPage.vue'
+import WinterWishPage from './activity-center/WinterWishPage.vue'
 
-type CenterActivity = 'chuanshu' | 'email'
+type CenterActivity = 'chuanshu' | 'winterwish' | 'email'
 
 // space：农场目录走 /api/activity-center/activities，牧场目录走 /api/activity-center/ranch-activities。
 const props = withDefaults(defineProps<{ space?: 'farm' | 'ranch' }>(), { space: 'farm' })
@@ -37,7 +38,7 @@ async function openActivity(activity: ActivityDirectoryItemDto) {
   const gameplay = resolveActivityGameplay(activity)
   if (!gameplay)
     return
-  selectedActivity.value = 'chuanshu'
+  selectedActivity.value = gameplay.module.key === 'winterwish' ? 'winterwish' : 'chuanshu'
 }
 
 function openEmailOverview() {
@@ -103,6 +104,10 @@ onUnmounted(() => {
   <EmailOverviewPanel v-else-if="selectedActivity === 'email'" :account-id="accountId()" @back="goBack" />
   <ChuanShuActivityPage
     v-else-if="selectedActivity === 'chuanshu'"
+    @back="goBack"
+  />
+  <WinterWishPage
+    v-else-if="selectedActivity === 'winterwish'"
     @back="goBack"
   />
 </template>

@@ -285,6 +285,14 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
     app.post('/api/illustrated/claim', withAccount((accountId: string, req: Request) => ctx.provider.claimIllustratedRewards(accountId, req.body?.type)));
     app.post('/api/illustrated/clear-new', withAccount((accountId: string, req: Request) => ctx.provider.clearIllustratedNew(accountId, req.body?.fruitIds)));
 
+    // 有福同享 / 分享奖励（雪乡围炉 2026122204 等分享子活动走这条通用链路）。
+    app.get('/api/activities/share-reward/:activityId', withAccount((accountId: string, req: Request) => (
+        ctx.provider.getShareRewardActivity(accountId, req.params.activityId)
+    )));
+    app.post('/api/activities/share-reward/:activityId/:action', withAccount((accountId: string, req: Request) => (
+        ctx.provider.operateShareRewardActivity(accountId, req.params.activityId, req.params.action, req.body)
+    )));
+
     app.get('/api/props-shop', withAccount((accountId: string) => ctx.provider.getPropsShop(accountId)));
     // 场景装扮 / 宠物商店（本地补丁，数据来自 worker 实包）
     app.get('/api/decor-state', withAccount((accountId: string) => ctx.provider.getDecorState(accountId)));

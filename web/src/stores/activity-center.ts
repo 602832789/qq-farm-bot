@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/api'
 
-export type ActivityTabKey = 'trip' | 'pass' | 'map' | 'memory'
-export type ActivityGameplayKey = 'chuanshu'
+export type ActivityTabKey = 'trip' | 'pass' | 'map' | 'memory' | 'winterwish'
+export type ActivityGameplayKey = 'chuanshu' | 'winterwish'
 export type ActivityRecord = Record<string, unknown>
 
 export interface ActivityDirectoryItemDto {
@@ -293,8 +293,9 @@ function normalizeSolarTerms(value: unknown): SolarTermsDto | null {
 /**
  * 活动目录归一化。
  *
- * 仓库只保留川蜀纪行，因此玩法 key 与入口 tab 只认川蜀的两个活动 ID；
- * 其余条目的 gameplayKey / detailTarget 一律置空，前端据此显示为「等待活动适配」。
+ * 仓库保留两个活动玩法：川蜀纪行（战令 trip / pass / map / memory）与
+ * 雪乡围炉（祈愿 wish / 兑换商店 / 有福同享分享 / 规则）。其余条目的
+ * gameplayKey / detailTarget 一律置空，前端据此显示为「等待活动适配」。
  */
 export function normalizeActivityDirectory(value: unknown): ActivityDirectoryItemDto[] {
   const list = Array.isArray(value)
@@ -302,29 +303,38 @@ export function normalizeActivityDirectory(value: unknown): ActivityDirectoryIte
     : records(first(record(value).activities, record(value).list, record(value).items))
   const CHUANSHU_IDS = ['2026122500', '2026122501']
   const CHUANSHU_TABS: ActivityTabKey[] = ['trip', 'pass', 'map', 'memory']
+  const WINTER_WISH_IDS = ['2026122200', '2026122201', '2026122202', '2026122204', '2026122205']
   return list.filter(isRecord).map((raw, index) => {
     const activityIds = (Array.isArray(first(raw.activityIds, raw.activity_ids, raw.ids))
       ? (first(raw.activityIds, raw.activity_ids, raw.ids) as unknown[]).map(id => text(id)).filter(Boolean)
       : [text(raw.id, raw.activityId, raw.activity_id)])
       .filter(Boolean)
+    const name = text(raw.name, raw.title)
     const isChuanshu = activityIds.some(id => CHUANSHU_IDS.includes(id))
       || text(raw.gameplayKey, raw.gameplay_key) === 'chuanshu'
-      || text(raw.name, raw.title).includes('川蜀')
+      || name.includes('川蜀')
+    const isWinterWish = activityIds.some(id => WINTER_WISH_IDS.includes(id))
+      || text(raw.gameplayKey, raw.gameplay_key) === 'winterwish'
+      || name.includes('雪乡')
     const detailTargetRaw = text(raw.detailTarget, raw.detail_target)
     return {
       id: text(raw.id, raw.activityId, raw.activity_id, index),
       activityIds,
-      name: text(raw.name, raw.title),
+      name,
       startTime: toMilliseconds(first(raw.startTime, raw.start_time, raw.beginTime, raw.begin_time)),
       endTime: toMilliseconds(first(raw.endTime, raw.end_time)),
       instanceId: text(raw.instanceId, raw.instance_id) || null,
-      gameplayKey: isChuanshu ? 'chuanshu' as const : null,
-      gameplayTargets: isChuanshu
-        ? (CHUANSHU_TABS.includes(detailTargetRaw as ActivityTabKey) ? [detailTargetRaw as ActivityTabKey] : [...CHUANSHU_TABS])
-        : [],
-      detailTarget: isChuanshu && CHUANSHU_TABS.includes(detailTargetRaw as ActivityTabKey)
-        ? detailTargetRaw as ActivityTabKey
-        : (isChuanshu ? 'trip' : null),
+      gameplayKey: isWinterWish ? 'winterwish' as const : (isChuanshu ? 'chuanshu' as const : null),
+      gameplayTargets: isWinterWish
+        ? ['winterwish' as ActivityTabKey]
+        : (isChuanshu
+          ? (CHUANSHU_TABS.includes(detailTargetRaw as ActivityTabKey) ? [detailTargetRaw as ActivityTabKey] : [...CHUANSHU_TABS])
+          : []),
+      detailTarget: isWinterWish
+        ? 'winterwish' as ActivityTabKey
+        : (isChuanshu
+          ? (CHUANSHU_TABS.includes(detailTargetRaw as ActivityTabKey) ? detailTargetRaw as ActivityTabKey : 'trip')
+          : null),
     }
   })
 }

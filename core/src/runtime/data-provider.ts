@@ -291,6 +291,19 @@ function createDataProvider(options: DataProviderOptions) {
         getTravelDiaries: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelDiaries'),
         getTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelPass'),
         claimTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelPass'),
+        // 雪乡围炉（活动 2026122201 / 2026122202 / 2026122204）。
+        getWinterWishActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getWinterWishActivity'),
+        drawWinterWish: (accountRef: string, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'drawWinterWish', count),
+        exchangeWinterWishGoods: (accountRef: string, goodsId: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'exchangeWinterWishGoods', goodsId, count)
+        ),
+        // 分享奖励（雪乡围炉「有福同享」2026122204 等通用分享子活动）。
+        getShareRewardActivity: (accountRef: string, activityId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getShareRewardActivity', activityId)
+        ),
+        operateShareRewardActivity: (accountRef: string, activityId: unknown, action: unknown, input: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'operateShareRewardActivity', activityId, action, input)
+        ),
         placeTravelItem: (accountRef: string, input: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'placeTravelItem', input)
         ),

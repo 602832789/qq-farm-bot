@@ -36,6 +36,7 @@ export interface AutomationConfig {
   ranch_lab_auto?: boolean
   ranch_decor_place?: boolean
   ranch_decor_gift?: boolean
+  ranch_open_shiny_gift?: boolean
   ranch_check_minutes?: number
   ranch_strategy?: string
   ranch_bag_fallback?: string
@@ -67,9 +68,12 @@ export interface AutomationConfig {
   friend_bad?: boolean
   friend_help_exp_limit?: boolean
   friend_help_protect_dog_ignore_exp_limit?: boolean
+  friend_close_help_harvest?: boolean
+  friend_close_help_plant?: boolean
   friend_golden_bug?: boolean
   golden_bug_clear?: boolean
   fertilizer_gift?: boolean
+  open_companion_gift?: boolean
   fertilizer_buy_organic?: boolean
   fertilizer_buy_normal?: boolean
   mall_coupon_gift_buy?: boolean

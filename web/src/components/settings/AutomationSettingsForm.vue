@@ -214,6 +214,7 @@ const ranchSwitches = [
   ['ranch_lab_auto', '周一/周五自动培育闪耀动物'],
   ['ranch_decor_place', '自动放置闪耀动物'],
   ['ranch_decor_gift', '自动领取闪耀礼包'],
+  ['ranch_open_shiny_gift', '自动打开闪耀礼包'],
 ] as const
 const ranchFriendSwitches = [
   ['ranch_friend_steal', '自动偷取产物'],
@@ -390,6 +391,9 @@ const ranchFeedStages = [
         <div class="automation-setting-item">
           <BaseSwitch v-model="settings.automation.fertilizer_gift" label="自动填充化肥" />
         </div>
+        <div class="automation-setting-item">
+          <BaseSwitch v-model="settings.automation.open_companion_gift" label="自动打开同气连枝礼包" />
+        </div>
       </div>
       <p class="mt-2 text-xs text-[var(--muted-text)]">
         「自动领取图鉴奖励」每 5 分钟高频巡检；「每日自动领取图鉴奖励 / 自动购买未点亮种子」是每天一次的收藏图鉴任务，两条链路互不替代。
@@ -538,6 +542,12 @@ const ranchFeedStages = [
           </div>
           <div class="automation-setting-item">
             <BaseSwitch v-model="settings.automation.friend_help_protect_dog_ignore_exp_limit" label="护主犬经验满仍帮忙" />
+          </div>
+          <div class="automation-setting-item">
+            <BaseSwitch v-model="settings.automation.friend_close_help_harvest" label="密友4级自动帮收" />
+          </div>
+          <div class="automation-setting-item">
+            <BaseSwitch v-model="settings.automation.friend_close_help_plant" label="密友4级自动帮种（用背包种子）" />
           </div>
         </template>
       </div>

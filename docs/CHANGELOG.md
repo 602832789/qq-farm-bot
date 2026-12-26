@@ -15,6 +15,8 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.78.1 | #607 | 2026-12-27 | 常规更新 | — |
+| v3.78.0 | #606 | 2026-12-27 | 同步上游 li：完整采纳雪乡围炉 + 移植礼包/密友帮收帮种等非活动功能 | — |
 | v3.77.8 | #605 | 2026-12-27 | 只保留川蜀纪行：删除其余 11 个活动的完整链路（188 文件 / 4.6 万行） | — |
 | v3.77.7 | #603 | 2026-12-27 | 只保留川蜀纪行：删除其余 11 个活动的完整链路（188 文件 / 4.6 万行） | — |
 | v3.77.6 | #602 | 2026-12-27 | 只保留川蜀纪行：删除其余 11 个活动的完整链路（188 文件 / 4.6 万行） | — |
@@ -451,6 +453,18 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-27 · v3.78.0（#606） · 同步上游 li：完整采纳雪乡围炉 + 移植礼包/密友帮收帮种等非活动功能
+
+按用户决策「完整采纳雪乡围炉」+「尽量全量对齐」，把 `muyuewang/qq-farm-bot-li` 上游（`0b8e4abb..83a85f02`）的功能增量手工三方合并进本地裁剪版，全程保留本地对 `linked-harvest` / `visit-plan` / `scheduler` 的定制。本仓与上游无共同祖先，逐文件比对移植，不做 `git merge`。
+
+- **雪乡围炉（活动 2026122200 组）完整链路**：新增 `activity-center/winter-wish.ts`（祈愿/商店/分享/随机掉落）、`winter-wish-routes.ts`、`share-reward-activity.ts` 与 `share-reward-instances.json`；`activity-center.ts` 增加 `winterwish` 玩法判定；`data-provider.ts` / `worker.ts` 增加 5 个 provider 方法与派发分支及白名单；`commerce-routes.ts` 增加 2 条 share-reward 路由；5 个 `Wish*.json` 配置、10 个作物图、18 个活动素材；前端 `WinterWishPage.vue`、`winterwish.ts` 玩法模块、`ActivityHeader.vue`，`stores/activity-center.ts` / `gameplays/index.ts` / `ActivityCenter.vue` 接入第二玩法。
+- **同气连枝礼包自动开箱**：`warehouse.ts` 新增 `openCompanionGiftPacksSilently()`（礼包 101351，跨日开一次，网关让路不算失败），`worker.ts` 农场 tick 接线；`types/config.ts` + `shared-state.ts` 增加 `open_companion_gift`（默认 true）并纳入 `ALLOWED_AUTOMATION_KEYS`。
+- **牧场闪耀礼包开箱**：`ranch/automation.ts` 新增 `open-shiny-gift` 阶段（礼包 300001，读牧场背包 scene 2，逐堆 `useItem`），`ranch-automation.ts` 的 `ranch_open_shiny_gift` 默认 true。
+- **密友 4 级帮收 / 帮种**：`friend/api.ts` 新增 `checkCanHelp` / `helpHarvest` / `helpPlant`；`visit-plan.ts` 增加 `closeFriendHelp` 权限表与 `wantCloseHelp*`（保留本地 watchlist 排序）；`visit-strategy.ts` 增加进农场后查资格 + 帮收 + 帮种（保留本地 `recordHelpFarmingSplit` / 偷菜延迟等定制）；`scheduler.ts` 在好友巡查中复用同一次进入拉取可帮密友并执行，`friend_close_help_harvest/plant` 默认 true。
+- **客户端版本**：QQ / 微信统一 `1.18.3.29_20261223`；tsdk 运行期两个 wasm 同步上游。
+- **前端开关**：`AutomationSettingsForm.vue` / `AccountFeatureSettings.vue` / `stores/setting.ts` / `Settings.vue` 补齐上述开关；`log-filters` 增加 `ranch_useItem` 事件归类。
+- **未纳入（说明）**：`farm/ripening.ts` 智能催熟的「一次批量提交」优化——本地已在 `planting.ts` 内联实现等价 smart 催熟（固定 300 秒 + 催熟后立收），保持本地实现；`linked-harvest.getProtectedGids()` 黑名单加固——本地 `linked-harvest` 为自研架构（回执证书模型），无该访问器，不引入外部依赖；`Friends.vue` 手动帮收/帮种按钮需好友 DTO 富化与手动操作端点，留作后续单独接入。
 
 ### 2026-12-27 · v3.77.1（#598） · 只保留川蜀纪行：删除其余 11 个活动的完整链路（188 文件 / 4.6 万行）
 

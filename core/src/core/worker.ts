@@ -50,6 +50,7 @@ const {
     getBagItems,
     openFertilizerGiftPacksSilently,
     openCharitySettlementGiftPacksSilently,
+    openCompanionGiftPacksSilently,
 } = require('../services/warehouse');
 const { checkAndClaimDogSkillGifts } = require('../services/dog-skill-gifts');
 const { isGatewayHealthyForBusiness, isGatewayIdleForLowPriority, nextBusinessBackoffMs } = require('../utils/low-priority-gate');
@@ -670,6 +671,7 @@ async function runFarmTick(auto: any): Promise<void> {
             if (auto.task) await checkAndClaimTasks();
             if (auto.email !== false) await openCharitySettlementGiftPacksSilently();
             if (auto.fertilizer_gift) await openFertilizerGiftPacksSilently();
+            if (auto.open_companion_gift) await openCompanionGiftPacksSilently();
         });
     } catch (e: any) {
         // 整轮失败不能静默：否则某个 helper 永久失效时面板上看起来一切正常。
@@ -1759,6 +1761,11 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getTravelMap',
     'getTravelDiaries',
     'getTravelPass',
+    'getWinterWishActivity',
+    'drawWinterWish',
+    'exchangeWinterWishGoods',
+    'getShareRewardActivity',
+    'operateShareRewardActivity',
     'getTravelCardHolders',
     'getTravelCardInbox',
     // 图鉴进度快照（宠物游历面板「图鉴」页签经主进程 pet-travel-panel 往返取）。
@@ -2100,6 +2107,21 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'claimTravelPass':
                     result = await require('../services/activity-center').claimTravelPass();
+                    break;
+                case 'getWinterWishActivity':
+                    result = await require('../services/activity-center').getWinterWishActivity();
+                    break;
+                case 'drawWinterWish':
+                    result = await require('../services/activity-center').drawWinterWish(args[0]);
+                    break;
+                case 'exchangeWinterWishGoods':
+                    result = await require('../services/activity-center').exchangeWinterWishGoods(args[0], args[1]);
+                    break;
+                case 'getShareRewardActivity':
+                    result = await require('../services/share-reward-activity').getShareRewardActivity(args[0]);
+                    break;
+                case 'operateShareRewardActivity':
+                    result = await require('../services/share-reward-activity').operateShareRewardActivity(args[0], args[1], args[2]);
                     break;
                 case 'placeTravelItem':
                     result = await require('../services/activity-center').placeTravelItem(undefined, args[0]);
