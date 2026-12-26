@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 76,
-  "patch": 16,
-  "build": 593,
-  "version": "3.76.16",
-  "updatedAt": "2026-12-26T16:06:25.645Z",
+  "patch": 17,
+  "build": 595,
+  "version": "3.76.17",
+  "updatedAt": "2026-12-26T16:54:42.080Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.76.17",
+      "build": 595,
+      "date": "2026-12-27",
+      "summary": "清理过期活动素材与孤儿数据（不影响运行）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.76.16",
       "build": 593,

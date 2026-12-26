@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.76.17 | #595 | 2026-12-27 | 清理过期活动素材与孤儿数据（不影响运行） | — |
 | v3.76.16 | #593 | 2026-12-27 | 图片资源重压缩优化体积（不影响运行） | — |
 | v3.76.15 | #592 | 2026-12-26 | 再次全仓扫描：清理 core/docs、core/scripts 与两个清理脚本 | — |
 | v3.76.13 | #591 | 2026-12-26 | 复核 README 与 .gitignore | — |
@@ -441,6 +442,15 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-27 · v3.76.17（#595） · 清理过期活动素材与孤儿数据（不影响运行）
+
+- **背景**：活动系统为注册表驱动，活动是否开放由运行时游戏 API 的 `begin_time/end_time`（`activityWindowIsActive()`）动态判定，仓库内不存在「写死过期」的活动实例。因此本轮清理的不是活跃活动代码，而是**已无任何代码/数据引用的历史活动素材与抓包快照**，判定门槛：`git grep` 全仓 0 引用（含动态拼接前缀、`import.meta.glob`、目录扫描逐一排查）且不参与 `build`/`start`/运行。
+- **删除 5 个孤儿数据文件（`core/src/activity-data/`）**：`autumn-assets.json`、`milk-tea-assets.json`、`milk-tea-protocol-vectors.json`、`milk-tea-response-fixtures.json`、`muge-assets.json`。均无具名 `import`/`require`，`activity-data` 目录无 glob 加载，仅剩抓包期快照价值。
+- **删除 5 个 0 引用素材目录 + 1 个清单**：`web/public/activity/charity-flower/`（4）、`qixi/`（2）、`share-reward/`（1）、`wish-sign/`（13）、`pet-diary/`（137，旧副本——活动实际使用 `web/public/activity-assets/pet-diary/`，经 `pet-diary-assets.json` 映射 + 全局 import；`activity/pet-diary` 下 132 个文件为重复、5 个 `scene-*` 图 0 引用），以及 `web/public/activity/card-assets.json`（自身 0 引用）。
+- **保留（经核实仍在运行/展示链路）**：`web/public/activity/milk-tea/`（commerce-routes + milk-tea 服务多处拼接引用）、`rain-poem/`（`LandCropBubble.vue` 引用其 `lightning-sense.png`）、`star-festival/`（根 `README.md` 配图）；`activity-assets/` 全部子目录（`chuanshu` 图集按前缀动态拼接、`pet-diary` 为活动正式素材来源、其余按活动目录图标映射使用）。
+- **结果**：跟踪文件 5883 → 5720（删除 163 个文件，约 6.8MB），工作区与仓库同步；原件已归档到 `.local-private/archived-20261227-005050/activity-cleanup/` 可随时恢复。
+- **验证**：后端 `tsc`（含 `tsconfig.client.json`）exit 0；前端 `vite build` 通过（3136 模块，`✓ built`）；全仓复核 5 个 JSON / 6 个目录 / `card-assets.json` 均 0 引用后再动手。
 
 ### 2026-12-26 · 历史压实：仓库历史重置为单一提交以压缩 .git
 
