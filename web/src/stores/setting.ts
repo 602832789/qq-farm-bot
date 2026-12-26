@@ -4,21 +4,6 @@ import api, { getApiErrorMessage } from '@/api'
 import { parseHourOfDay } from '@/utils/hour-of-day'
 import { createRequestGuard } from '@/utils/request-guard'
 
-export interface MilkTeaSeedPolicy {
-  targetSeedIds: number[]
-  targetStock: number
-  coinReserve: string
-  coinDailyLimit: string
-  ticketReserve: string
-  ticketDailyLimit: string
-}
-
-export interface MilkTeaHirePolicy {
-  durationId: number
-  ticketDailyLimit: string
-  ticketReserve: string
-}
-
 type RanchFeedStage = 'any' | 'longest' | 'to_production' | 'near_harvest'
 
 export interface AutomationConfig {
@@ -116,41 +101,10 @@ export interface AutomationConfig {
   star_solar_claim?: boolean
   star_solar_quiz_claim?: boolean
   star_record_claim?: boolean
-  // 牧歌初启自动化（BUGDey 版；muge_personality_settle 由自动答题流程内部驱动）
-  muge_task_claim?: boolean
-  muge_celebration_claim?: boolean
-  muge_friend_claim?: boolean
-  muge_handbook_claim?: boolean
-  muge_personality_settle?: boolean
-  muge_auto_answer?: boolean
-  // 青莓酒馆
-  qingmei_seed_claim?: boolean
-  qingmei_wine_brew?: boolean
-  // 以薯换福（上游 67a61bba 已下线自动化，键仅为历史存档兼容保留）
-  yishu_claim_seed?: boolean
-  yishu_share?: boolean
-  yishu_auto_sell?: boolean
-  yishu_claim_commission?: boolean
-  /** 两次领取提成之间的最小间隔（小时）。 */
-  yishu_commission_interval_hours?: number
-  yishu_sell_fallback_own?: boolean
-  yishu_scan_friend_limit?: number
-  /** 两次比价之间的最小间隔（分钟）。 */
-  yishu_scan_interval_minutes?: number
-  yishu_sell_min_count?: number
-  /** 好友收购价至少要高于自家这么多才卖。 */
-  yishu_sell_min_gain?: number
-  /** 卖薯时留在背包里的数量。 */
-  yishu_sell_keep_count?: number
-  /** 到点之后才开始卖薯（"HH:MM"，空串 = 不限时段） */
-  yishu_sell_after_time?: string
   solar_calendar_claim_events?: boolean
   solar_calendar_claim_seasons?: boolean
   solar_calendar_answer_quiz?: boolean
-  qingmei_auto_claim_seed?: boolean
-  qingmei_auto_brew_sell?: boolean
   /** 自动巡田时优先在空地播种黑布林（默认关闭） */
-  qingmei_auto_plant?: boolean
   close_friend_auto_enabled?: boolean
   close_friend_auto_interval_minutes?: number
   close_friend_auto_gids?: string[]
@@ -193,67 +147,6 @@ export interface AutomationConfig {
   travel_auto_invite_uids?: string[]
   /** 自动接受白名单（好友 uid；空 = 一个都不接受） */
   travel_auto_accept_uids?: string[]
-  // 七夕
-  qixi_dew_use?: boolean
-  qixi_bridge_build?: boolean
-  qixi_sachet_gift?: boolean
-  qixi_friend_priority?: number[]
-  // 雨落成诗
-  rain_poem_bottle_buy?: boolean
-  rain_poem_weather_collect?: boolean
-  rain_poem_summon_use?: boolean
-  rain_poem_prank_use?: boolean
-  rain_poem_research_unlock?: boolean
-  // 公益红花
-  charity_flower_share_claim?: boolean
-  charity_flower_donate?: boolean
-  charity_flower_reward_claim?: boolean
-  charity_flower_public_fund_claim?: boolean
-  // 许愿签
-  wish_sign_draw?: boolean
-  wish_sign_choice?: number
-  wish_sign_claim?: boolean
-  // 分享奖励
-  share_reward_share?: boolean
-  share_reward_daily?: boolean
-  share_reward_milestones?: boolean
-  // 萌宠成长日记
-  pet_diary_adopt?: boolean
-  pet_diary_feed?: boolean
-  pet_diary_draw?: boolean
-  pet_diary_story_claim?: boolean
-  pet_diary_seed_claim?: boolean
-  pet_diary_solar_claim?: boolean
-  pet_diary_treasure_open?: boolean
-  pet_diary_compensation_claim?: boolean
-  pet_diary_charm_equip?: boolean
-  pet_diary_battle?: boolean
-  // 奶茶店
-  milk_tea_share?: boolean
-  milk_tea_share_daily?: boolean
-  milk_tea_share_rewards?: boolean
-  milk_tea_fund_rewards?: boolean
-  milk_tea_cashier?: boolean
-  milk_tea_wages?: boolean
-  milk_tea_upgrade?: boolean
-  milk_tea_craft?: boolean
-  milk_tea_boost?: boolean
-  milk_tea_interact?: boolean
-  milk_tea_interaction_type?: number
-  milk_tea_hire?: boolean
-  milk_tea_hire_duration?: number
-  milk_tea_hire_talent?: number
-  milk_tea_hire_primary_talent?: number
-  milk_tea_hire_backup_talent?: number
-  milk_tea_seed_buy?: boolean
-  milk_tea_seed_buy_coin?: boolean
-  milk_tea_seed_buy_exp?: boolean
-  milk_tea_fertilizer_buy_normal?: boolean
-  milk_tea_fertilizer_buy_organic?: boolean
-  milk_tea_auto_open?: boolean
-  milk_tea_work_interaction_type?: number
-  milk_tea_seed_policy?: MilkTeaSeedPolicy
-  milk_tea_hire_policy?: MilkTeaHirePolicy
 }
 
 export interface IntervalsConfig {

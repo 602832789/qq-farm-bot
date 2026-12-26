@@ -91,19 +91,6 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
         };
     };
 
-    // 老版形状路由专用：直接以 handler 返回值作为响应体（{ok, activity} / 平铺字段），
-    // 不套 {ok, data} 外壳——老版 MilkTeaActivityPanel 读的是顶层形状。
-    const withAccountRaw = (handler: (accountId: string, req: Request) => Promise<any>) => {
-        return async (req: Request, res: Response) => {
-            const accountId = getAccId(ctx, req);
-            if (!accountId) return res.status(400).json({ ok: false, code: 'MISSING_ACCOUNT', error: 'Missing x-account-id' });
-            try {
-                return res.json(await handler(accountId, req));
-            } catch (error: any) {
-                return res.json(failureBody(error));
-            }
-        };
-    };
     const validQuoteId = (value: unknown) => typeof value === 'string'
         && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
     // E HEAD 的 READ_CALLS 视图集合（decor/exhibit 由 shine 承载）。
@@ -297,44 +284,6 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
     app.post('/api/solar-calendar/:action', withAccount((accountId: string, req: Request) => ctx.provider.operateSolarCalendar(accountId, req.params.action, req.body)));
     app.post('/api/illustrated/claim', withAccount((accountId: string, req: Request) => ctx.provider.claimIllustratedRewards(accountId, req.body?.type)));
     app.post('/api/illustrated/clear-new', withAccount((accountId: string, req: Request) => ctx.provider.clearIllustratedNew(accountId, req.body?.fruitIds)));
-
-    app.get('/api/activities/muge', withAccount((accountId: string) => ctx.provider.getMugeActivity(accountId)));
-    app.post('/api/activities/muge/:action', withAccount((accountId: string, req: Request) => ctx.provider.operateMugeActivity(accountId, req.params.action, req.body)));
-    app.get('/api/activities/milk-tea', withAccount((accountId: string, req: Request) => ctx.provider.getMilkTeaActivity(accountId, req.query.page || 'shop', req.query)));
-    app.post('/api/activities/milk-tea/:action', withAccount((accountId: string, req: Request) => ctx.provider.operateMilkTeaActivity(accountId, req.params.action, req.body)));
-
-    // 老版奶茶热销页面（MilkTeaActivityPanel）专用：TeaState 形状快照 + 操作 + 显式查询。
-    // 响应体保持老版形状（{ok, activity} / 平铺字段），走 withAccountRaw 不套外壳。
-    app.get('/api/activity/milk-tea', withAccountRaw(async (accountId: string) => (
-        { ok: true, activity: await ctx.provider.getMilkTeaLegacy(accountId) }
-    )));
-    app.post('/api/activity/milk-tea/operate', withAccountRaw(async (accountId: string, req: Request) => {
-        const action = String(req.body?.action || '').trim();
-        const params = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
-        const result = await ctx.provider.operateMilkTeaLegacy(accountId, action, params);
-        return { ok: true, ...(result || {}) };
-    }));
-    app.post('/api/activity/milk-tea/records', withAccountRaw(async (accountId: string, req: Request) => {
-        const kind = String(req.body?.kind || '').trim();
-        const params = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
-        const records = await ctx.provider.milkTeaRecordsLegacy(accountId, kind, params);
-        // 老版形状：字段平铺在响应体上（friends/robots/rank/sales…）。
-        return { ok: true, ...(records && typeof records === 'object' ? records : {}) };
-    }));
-
-    app.get('/api/activities/share-reward/:activityId', withAccount((accountId: string, req: Request) => (
-        ctx.provider.getShareRewardActivity(accountId, req.params.activityId)
-    )));
-    app.post('/api/activities/share-reward/:activityId/:action', withAccount((accountId: string, req: Request) => (
-        ctx.provider.operateShareRewardActivity(accountId, req.params.activityId, req.params.action, req.body)
-    )));
-
-    app.get('/api/activities/autumn/:key', withAccount((accountId: string, req: Request) => (
-        ctx.provider.getAutumnActivity(accountId, req.params.key)
-    )));
-    app.post('/api/activities/autumn/:key/:action', withAccount((accountId: string, req: Request) => (
-        ctx.provider.operateAutumnActivity(accountId, req.params.key, req.params.action, req.body)
-    )));
 
     app.get('/api/props-shop', withAccount((accountId: string) => ctx.provider.getPropsShop(accountId)));
     // 场景装扮 / 宠物商店（本地补丁，数据来自 worker 实包）

@@ -24,7 +24,7 @@ export const RANCH_LOG_EVENT_LABELS: Record<string, string> = {
 }
 
 export const AUTOMATION_LOG_EVENT_GROUPS = [
-  { label: '自动控制：查询/检查', value: 'automation_query,扫描任务,扫描活跃奖励,milk_tea_refresh,milk_tea_auto_check' },
+  { label: '自动控制：查询/检查', value: 'automation_query,扫描任务,扫描活跃奖励' },
   { label: '自动控制：配置变化', value: 'automation_config' },
   { label: '自动控制：任务/奖励', value: '任务领奖中,任务领奖异常,领取任务,领取活跃奖励,图鉴奖励,email_rewards,daily_share,month_card_gift,mall_free_gifts,vip_daily_gift' },
   { label: '自动控制：化肥', value: '购买化肥,开启化肥礼包,施肥,常规施肥,多季节施肥' },
@@ -33,8 +33,7 @@ export const AUTOMATION_LOG_EVENT_GROUPS = [
   { label: '自动控制：商城', value: '神秘商人自动购买,mall_free_gifts' },
   { label: '自动控制：好友互动', value: '帮助好友,照顾好友,在线自动捣乱,放置黄金虫,自动同意好友' },
   { label: '自动控制：牧场', value: Object.keys(RANCH_LOG_EVENT_LABELS).join(',') },
-  { label: '活动操作', value: 'activity_confirmed,muge_reward_claimed,muge_task_advanced' },
-  { label: '自动控制：奶茶', value: 'milk_tea_operate,milk_tea_auto_check' },
+  { label: '活动操作', value: 'activity_confirmed' },
 ]
 
 export function getDailyEventCategory(event: { type: string, category?: string }) {

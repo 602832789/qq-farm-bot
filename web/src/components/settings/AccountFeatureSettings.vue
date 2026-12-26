@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { FertilizerTimeUnit } from '@/utils/fertilizer-time'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import StrategySettingsPanel from '@/components/settings/StrategySettingsPanel.vue'
 import StrategyTimingPanel from '@/components/settings/StrategyTimingPanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -65,7 +65,6 @@ const accountStore = useAccountStore()
 const activityCenterStore = useActivityCenterStore()
 const friendStore = useFriendStore()
 const { currentAccountId } = storeToRefs(accountStore)
-const { activities: activityDirectory, serverClockOffset: activityServerClockOffset, loadedAccountId: activityLoadedAccountId, loading: activityDirectoryLoading } = storeToRefs(activityCenterStore)
 const effectiveAccountId = computed(() => String(currentAccountId.value || props.currentAccountId || ''))
 const friendsLoading = ref(false)
 const friendsError = ref('')

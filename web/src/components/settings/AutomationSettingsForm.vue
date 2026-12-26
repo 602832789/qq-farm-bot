@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SettingsState } from '@/stores/setting'
 import { storeToRefs } from 'pinia'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseCheckbox from '@/components/ui/BaseCheckbox.vue'
 import BaseCheckboxGroup from '@/components/ui/BaseCheckboxGroup.vue'
@@ -10,7 +10,6 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import HourInput from '@/components/ui/HourInput.vue'
 import { useAccountStore } from '@/stores/account'
-import { useActivityCenterStore } from '@/stores/activity-center'
 import { useFriendStore } from '@/stores/friend'
 import RanchCubPriority from './RanchCubPriority.vue'
 import SettingsSection from './SettingsSection.vue'
@@ -610,35 +609,6 @@ const ranchFeedStages = [
         </p>
         <p>
           答题只提交官方活动配置里标注过 <code>answer_index</code> 的节令（2026-10-19 起：重阳选「A.敬老节」、霜降选「C.最后一个」）。没有标注就一行跳过、绝不动手写请求，因为答错要锁到第二天——那种题请在「节令日历」页面自己点，页面上已经把「正确答案」标出来了。标注的答案若出现在服务端给的错项记录里，也当标注不可信、跳过。
-        </p>
-      </details>
-    </SettingsSection>
-
-    <!-- ==================== 活动：琼酿换万金 ==================== -->
-    <SettingsSection
-      v-if="!inRanch"
-      id="auto-qingmei"
-      :data-nav="nav ? '琼酿换万金' : undefined"
-      title="琼酿换万金"
-      subtitle="每天自动领取黑布林种子；有黑布林时自动完成三轮酿造并分享出售"
-      icon="i-carbon-chemistry"
-      tone="green"
-    >
-      <div class="automation-grid automation-grid--wide">
-        <div class="automation-setting-item">
-          <BaseSwitch v-model="settings.automation.qingmei_auto_claim_seed" label="每天自动领取黑布林种子" />
-        </div>
-        <div class="automation-setting-item">
-          <BaseSwitch v-model="settings.automation.qingmei_auto_brew_sell" label="自动三轮酿造并在分享后出售" />
-        </div>
-        <div class="automation-setting-item">
-          <BaseSwitch v-model="settings.automation.qingmei_auto_plant" label="自动巡田时优先在空地播种黑布林" />
-        </div>
-      </div>
-      <details class="automation-notes">
-        <summary>运行细节</summary>
-        <p>
-          10 分钟检查一次；黑布林种子按天领取，领过不会重复发请求。有黑布林时自动全选投入，逐轮酿造至第 3 轮后执行分享并以 1.5 倍奖励出售；若上次中途中断，会从当前轮次继续完成。
         </p>
       </details>
     </SettingsSection>
