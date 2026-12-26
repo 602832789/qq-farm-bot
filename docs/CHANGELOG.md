@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.76.18 | #596 | 2026-12-27 | 清理 0 引用活动素材并修复闪电图标 404（B 方案第一批） | — |
 | v3.76.17 | #595 | 2026-12-27 | 清理过期活动素材与孤儿数据（不影响运行） | — |
 | v3.76.16 | #593 | 2026-12-27 | 图片资源重压缩优化体积（不影响运行） | — |
 | v3.76.15 | #592 | 2026-12-26 | 再次全仓扫描：清理 core/docs、core/scripts 与两个清理脚本 | — |
@@ -442,6 +443,14 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-27 · v3.76.18（#596） · 清理 0 引用活动素材并修复闪电图标 404（B 方案第一批）
+
+- **删除 `web/public/activity/rain-poem/` 整目录（9 个文件）**：`avatar-frame.png`/`.svg`、`day-rain-bg.jpg`、`cloud-prank-bottle.png`、`frog-prank-bottle.png`、`lightning-badge.svg`、`lightning-sense.svg`、`rainstorm-summon-bottle.png`、`weather-collection-bottle.png`。全仓 `git grep` 按文件名与相对路径双向复核均 0 引用。
+- **修复一处长期 404（本轮发现的真实缺陷）**：`web/src/components/LandCropBubble.vue:69` 引用 `/game-config/effect_images/rain-poem/lightning-sense.png`，但该路径下并无此文件——图片实际只存在于 `web/public/activity/rain-poem/`，而没有任何代码指向那个路径，因此变异图标一直走 `<img>` 失败分支。现把 `lightning-sense.png` 移到 `/game-config/effect_images/rain-poem/`（`git mv`，保留历史），引用首次真正命中；构建产物已确认该文件落在 `dist/game-config/effect_images/rain-poem/`。
+- **删除 `web/public/activity/star-festival/` 3 个 0 引用图**：`constellation-glow.png`、`event-title.png`、`star-sky.png`。保留 `star-farm.png`、`star-token.png`（根 `README.md:14` 与 `:45` 的配图）。
+- **结果**：删除 12 个文件（约 820KB）+ 移动 1 个（112KB）；`web/public/activity/` 由 3 个子目录降为 2 个（`milk-tea`、`star-festival`）。原件归档 `.local-private/archived-20261227-010914/rain-poem-star-festival/`。
+- **验证**：后端 `tsc --noEmit` exit 0；前端 `vite build` 通过；产物中 `game-config/effect_images/rain-poem/lightning-sense.png` 存在，`activity/star-festival/` 仅剩两张 README 配图。
 
 ### 2026-12-27 · v3.76.17（#595） · 清理过期活动素材与孤儿数据（不影响运行）
 
