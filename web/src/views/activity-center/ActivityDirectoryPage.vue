@@ -8,7 +8,6 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import { useAccountStore } from '@/stores/account'
 import { normalizeActivityDirectory, useActivityCenterStore } from '@/stores/activity-center'
 import { createRequestGuard } from '@/utils/request-guard'
-import PetMascot from './PetMascot.vue'
 import { useActivityClock } from './useActivityClock'
 
 const props = withDefaults(defineProps<{ space?: 'farm' | 'ranch' }>(), { space: 'farm' })
@@ -23,7 +22,7 @@ const emit = defineEmits<{
 const accountStore = useAccountStore()
 const activityStore = useActivityCenterStore()
 const { currentAccountId } = storeToRefs(accountStore)
-const { activities: farmActivities, season, shop, solarTerms, constellation, qixi, qingMei, charity, weather, loading: farmLoading, error: farmError, loadedAccountId: farmLoadedAccountId, serverClockOffset: farmClockOffset } = storeToRefs(activityStore)
+const { activities: farmActivities, loading: farmLoading, error: farmError, loadedAccountId: farmLoadedAccountId, serverClockOffset: farmClockOffset } = storeToRefs(activityStore)
 const { serverNow: farmNow } = useActivityClock()
 const ranchDirectory = ref<ActivityDirectoryItemDto[]>([])
 const ranchLoading = ref(false)
@@ -47,75 +46,10 @@ const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
 })
 
 const accountDataLoaded = computed(() => !!currentAccountId.value && loadedAccountId.value === String(currentAccountId.value))
-const stellarDetailsAvailable = computed(() => !!(season.value || shop.value || constellation.value || solarTerms.value))
 const displayActivities = computed<ActivityDirectoryItemDto[]>(() => {
   const entries: ActivityDirectoryItemDto[] = activities.value.length > 0
     ? [...activities.value]
-    : props.space === 'farm' && stellarDetailsAvailable.value
-      ? [{
-        id: season.value?.pass?.activityId || season.value?.id || 'stellar',
-        activityIds: [season.value?.pass?.activityId || season.value?.id || 'stellar'],
-        name: season.value?.title || '千星游记',
-        startTime: season.value?.startTime || null,
-        endTime: season.value?.endTime || null,
-        gameplayKey: 'stellar',
-        gameplayTargets: ['travel', 'constellation', 'shop', 'solar'],
-        detailTarget: season.value?.pass ? 'travel' : constellation.value ? 'constellation' : shop.value ? 'shop' : 'solar',
-      } satisfies ActivityDirectoryItemDto]
-      : []
-
-  const appendDetailEntry = (entry: ActivityDirectoryItemDto) => {
-    if (props.space === 'farm' && !entries.some(item => item.activityIds.some(id => entry.activityIds.includes(id))))
-      entries.push(entry)
-  }
-  if (qixi.value) {
-    appendDetailEntry({
-      id: qixi.value.groupId || qixi.value.activityId,
-      activityIds: [qixi.value.groupId, qixi.value.bridgeActivityId, qixi.value.giftActivityId].filter(Boolean),
-      name: qixi.value.title,
-      startTime: qixi.value.startTime,
-      endTime: qixi.value.endTime,
-      gameplayKey: 'qixi',
-      gameplayTargets: ['qixi'],
-      detailTarget: 'qixi',
-    })
-  }
-  if (qingMei.value) {
-    appendDetailEntry({
-      id: qingMei.value.activityId,
-      activityIds: [qingMei.value.dailyActivityId, qingMei.value.activityId].filter(Boolean),
-      name: qingMei.value.title,
-      startTime: qingMei.value.startTime,
-      endTime: qingMei.value.endTime,
-      gameplayKey: 'qingmei',
-      gameplayTargets: ['qingmei'],
-      detailTarget: 'qingmei',
-    })
-  }
-  if (charity.value) {
-    appendDetailEntry({
-      id: charity.value.groupId || charity.value.activityId,
-      activityIds: [charity.value.groupId, charity.value.activityId].filter(Boolean),
-      name: charity.value.title,
-      startTime: charity.value.startTime,
-      endTime: charity.value.endTime,
-      gameplayKey: 'charity',
-      gameplayTargets: ['charity'],
-      detailTarget: 'charity',
-    })
-  }
-  if (weather.value) {
-    appendDetailEntry({
-      id: weather.value.groupId || weather.value.activityId,
-      activityIds: [weather.value.groupId, weather.value.catalogActivityId, weather.value.taskActivityId, weather.value.researchActivityId].filter(Boolean),
-      name: weather.value.title,
-      startTime: weather.value.startTime,
-      endTime: weather.value.endTime,
-      gameplayKey: 'weather',
-      gameplayTargets: ['weather'],
-      detailTarget: 'weather',
-    })
-  }
+    : []
 
   const statusRank: Record<ActivityStatus, number> = { active: 0, upcoming: 1, ended: 2 }
   return entries.sort((left, right) => {
@@ -270,22 +204,7 @@ const pickerSummary = computed(() => {
   return parts.join(' · ')
 })
 function activityDisplayName(activity: ActivityDirectoryItemDto) {
-  return activity.gameplayKey === 'pet' ? '萌宠日记' : activity.name
-}
-function activityIconSrc(activity: ActivityDirectoryItemDto) {
-  if (activity.gameplayKey === 'muge')
-    return '/activity-assets/muge/icon.png'
-  if (activity.gameplayKey === 'yishuhuanfu')
-    return '/activity-assets/yishuhuanfu/icon.png'
-  if (activity.activityIds.some(id => ['2026111800', '2026111801'].includes(id)))
-    return '/activity-assets/friend-recall/icon.png'
-  if (activity.gameplayKey === 'pet')
-    return '/activity-assets/pet-diary/S3Open_dog_1.png'
-  if (activity.gameplayKey === 'milk')
-    return '/activity-assets/milk-tea/logo.png'
-  if (activity.gameplayKey === 'wish' || activity.gameplayKey === 'happy')
-    return `/activity-assets/autumn/${activity.gameplayKey}.png`
-  return ''
+  return activity.name
 }
 const shortDateFormatter = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' })
 function formatShortPeriod(activity: ActivityDirectoryItemDto) {
@@ -378,7 +297,7 @@ function openActivity(activity: ActivityDirectoryItemDto) {
             @click="openActivity(activity)"
           >
             <span class="activity-entry__topline">
-              <span class="activity-entry__icon"><PetMascot v-if="activity.gameplayKey === 'pet'" stage="puppy" class="activity-entry__pet" /><img v-else-if="activityIconSrc(activity)" :src="activityIconSrc(activity)" alt="" width="36" height="36" style="object-fit: contain"><span v-else class="i-carbon-calendar" /></span>
+              <span class="activity-entry__icon"><span class="i-carbon-calendar" /></span>
               <span class="activity-entry__status">{{ activityStatusLabel(activity) }}</span>
             </span>
             <strong>{{ activityDisplayName(activity) }}</strong>
@@ -459,7 +378,7 @@ function openActivity(activity: ActivityDirectoryItemDto) {
             <h4>{{ group.label }}</h4>
             <ul>
               <li v-for="row in group.rows" :key="row.key" class="past-row">
-                <span class="past-row__icon"><img v-if="activityIconSrc(row.activity)" :src="activityIconSrc(row.activity)" alt=""><span v-else class="i-carbon-calendar" /></span>
+                <span class="past-row__icon"><span class="i-carbon-calendar" /></span>
                 <span class="past-row__name">
                   <strong>{{ row.name }}</strong>
                   <span v-if="(editionCounts.get(row.name) || 0) > 1" class="past-row__edition" title="目录中同名活动的不同期次数">共 {{ editionCounts.get(row.name) }} 期</span>

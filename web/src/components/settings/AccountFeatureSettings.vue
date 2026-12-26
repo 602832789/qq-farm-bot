@@ -2,21 +2,17 @@
 import type { FertilizerTimeUnit } from '@/utils/fertilizer-time'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import MilkTeaActivityPanel from '@/components/settings/MilkTeaActivityPanel.vue'
 import StrategySettingsPanel from '@/components/settings/StrategySettingsPanel.vue'
 import StrategyTimingPanel from '@/components/settings/StrategyTimingPanel.vue'
-import YishuHuanfuActivityPanel from '@/components/settings/YishuHuanfuActivityPanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseCheckbox from '@/components/ui/BaseCheckbox.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import HourInput from '@/components/ui/HourInput.vue'
-import { MILK_TEA_ACTIVITY_WINDOW, MILK_TEA_AUTOMATION_OPTIONS, SHARE_REWARD_ACTIVITY_WINDOW } from '@/constants/activity-windows'
 import { useAccountStore } from '@/stores/account'
 import { useActivityCenterStore } from '@/stores/activity-center'
 import { useFriendStore } from '@/stores/friend'
-import { isActivityGameplayEnded } from '@/utils/activity-visibility'
 import { FERTILIZER_TIME_UNITS, fertilizerTimeSeconds, fertilizerTimeValue } from '@/utils/fertilizer-time'
 import {
   RANCH_AUTOMATION_LIMITS,
@@ -228,67 +224,6 @@ const rareExecuteTimeOptions = computed(() => {
 })
 const mutationTestActive = ref(false)
 const editSnapshot = ref<{ strategy: any, automation: any } | null>(null)
-// 活动结束后就不再展示它的自动化开关：留一个怎么点都不会生效的开关只会误导。
-// 活动未开始时仍然展示，用户可以提前把配置做好，真正执行由服务端在活动开启后判定。
-//
-// 判定来源：优先读活动目录里该玩法的真实 endTime（`/api/activity-center/activities`），
-// 目录没加载到才退回硬编码窗口常量。之前是纯硬编码，新活动结束后必须手动补常量，
-// 牧歌初启与以薯换福就是因为没补而一直显示 —— 改成动态判定后不需要再维护。
-const activityClockNow = ref(Date.now())
-const activityClockTimer = window.setInterval(() => {
-  activityClockNow.value = Date.now()
-}, 1000)
-onUnmounted(() => window.clearInterval(activityClockTimer))
-const activityDirectorySource = computed(() => ({
-  activities: activityDirectory.value as any[],
-  nowMs: activityClockNow.value + (Number(activityServerClockOffset.value) || 0),
-}))
-/** 目录查不到时的兜底：这两个活动的窗口常量仍然保留，但只在目录不可用时生效。 */
-const ACTIVITY_FALLBACK_WINDOWS: Record<string, { startMs: number, endMs: number }> = {
-  happy: SHARE_REWARD_ACTIVITY_WINDOW,
-  milk: MILK_TEA_ACTIVITY_WINDOW,
-}
-const activityDirectoryReady = computed(() => {
-  const accountId = effectiveAccountId.value
-  return !!accountId
-    && String(activityLoadedAccountId.value || '') === accountId
-    && !activityDirectoryLoading.value
-})
-function activityEnded(
-  gameplayKey: string,
-  identity?: { activityIds?: readonly string[], names?: readonly string[], unknownIsEnded?: boolean },
-) {
-  return isActivityGameplayEnded(
-    gameplayKey,
-    activityDirectorySource.value,
-    ACTIVITY_FALLBACK_WINDOWS[gameplayKey] || null,
-    identity,
-  )
-}
-const shareRewardEnded = computed(() => activityEnded('happy'))
-const milkTeaEnded = computed(() => activityEnded('milk'))
-// 牧歌 / 以薯换福：目录状态是权威。目录加载期间先隐藏，加载后按 gameplayKey、活动 ID、名称匹配；
-// 目录已加载但找不到匹配条目（往期/下架）或条目缺结束时间时，都不再冒险显示开关。
-const mugeEnded = computed(() => !activityDirectoryReady.value || activityEnded('muge', {
-  activityIds: ['2026111700', '2026111702', '2026111703', '2026111704', '2026111705'],
-  names: ['牧歌初启'],
-  unknownIsEnded: true,
-}))
-const yishuEnded = computed(() => !activityDirectoryReady.value || activityEnded('yishuhuanfu', {
-  activityIds: ['2026111707', '2026111708', '2026111709'],
-  names: ['以薯换福'],
-  unknownIsEnded: true,
-}))
-const showMilkTeaActivity = computed(() => !milkTeaEnded.value)
-const milkTeaSettings = computed(() => MILK_TEA_AUTOMATION_OPTIONS)
-// 牧歌初启自动化开关（BUGDey 版五个 UI 开关；muge_personality_settle 由自动答题流程内部驱动，不单独展示）。
-const mugeSettings = [
-  { key: 'muge_task_claim', label: '自动领取成长任务' },
-  { key: 'muge_celebration_claim', label: '自动领取庆典奖励' },
-  { key: 'muge_friend_claim', label: '自动领取牧友奖励' },
-  { key: 'muge_handbook_claim', label: '自动领取成长手册奖励' },
-  { key: 'muge_auto_answer', label: '自动答题并领取' },
-] as const
 const fertilizerSmartUnit = ref<FertilizerTimeUnit>('seconds')
 const fertilizerSmartValue = computed({
   get: () => fertilizerTimeValue(automation.value.automation.fertilizer_smart_seconds ?? 300, fertilizerSmartUnit.value),
@@ -376,41 +311,14 @@ const moduleGroups = computed(() => MODULE_GROUPS
 const fertilizerName = computed(() => props.fertilizerOptions.find(item => item.value === automation.value.automation.fertilizer)?.label || '未设置')
 const selectedLandNames = computed(() => props.fertilizerLandTypeOptions.filter(item => automation.value.automation.fertilizer_land_types?.includes(item.value)).map(item => item.label))
 const selectedLandTypeCount = computed(() => Array.isArray(automation.value.automation.fertilizer_land_types) ? automation.value.automation.fertilizer_land_types.length : 0)
-function milkTeaOptionEffective(option: { requires?: string }) {
-  return !option.requires || !!automation.value.automation[option.requires]
-}
 const activityKeys = computed(() => [
   'star_solar_claim',
   'star_solar_quiz_claim',
   'chuanshu_auto_claim_pass',
-  ...mugeSettings.map(setting => setting.key),
-  ...(showMilkTeaActivity.value ? milkTeaSettings.value.filter(milkTeaOptionEffective).map(setting => setting.key) : []),
-  'share_reward_share',
-  'share_reward_daily',
-  'share_reward_milestones',
-  // 以薯换福整块归在活动卡片里；对齐上游后没有总开关，用四个子开关判「已配置」。
-  'yishu_claim_seed',
-  'yishu_share',
-  'yishu_claim_commission',
-  'yishu_auto_sell',
   // 宠物旅行是常驻长期玩法，总开关与细项均归在农场「日常」，不计入限时活动。
 ])
-/** 已结束活动的开关不再出现在界面上，也不能算进「已开 N 项」。 */
-function activityKeyVisible(key: string) {
-  if (shareRewardEnded.value && key.startsWith('share_reward_'))
-    return false
-  if (milkTeaEnded.value && milkTeaSettings.value.some(setting => setting.key === key))
-    return false
-  if (mugeEnded.value && mugeSettings.some(setting => setting.key === key))
-    return false
-  if (yishuEnded.value && key.startsWith('yishu_'))
-    return false
-  return true
-}
-const visibleActivityKeys = computed(() => activityKeys.value.filter(activityKeyVisible))
+const visibleActivityKeys = computed(() => activityKeys.value)
 const activityEnabledCount = computed(() => visibleActivityKeys.value.filter(key => automation.value.automation[key]).length)
-const shareRewardActivityEnabled = computed(() => !shareRewardEnded.value
-  && ['share_reward_share', 'share_reward_daily', 'share_reward_milestones'].some(key => automation.value.automation[key]))
 
 function intervalTag(min: number, max: number) {
   if (!Number.isFinite(min) || !Number.isFinite(max))
@@ -502,12 +410,6 @@ function summaryTags(key: ModuleKey) {
     return [
       (automation.value.automation.chuanshu_auto_claim_pass && '川蜀战令自动领取'),
       (automation.value.automation.star_solar_claim || automation.value.automation.star_solar_quiz_claim) && '节令小札',
-      !mugeEnded.value && mugeSettings.some(setting => automation.value.automation[setting.key]) && '牧歌初启',
-      showMilkTeaActivity.value && milkTeaSettings.value.some(setting => milkTeaOptionEffective(setting) && automation.value.automation[setting.key]) && '奶茶热销中',
-      shareRewardActivityEnabled.value && '快乐不独享',
-      // 卡片介绍与对应设置面板共用同一个目录可见性判定，已往期活动不再残留标签。
-      !yishuEnded.value && ['yishu_claim_seed', 'yishu_share', 'yishu_claim_commission', 'yishu_auto_sell']
-        .some(key => automation.value.automation[key] === true) && '以薯换福',
       activityEnabledCount.value === 0 && '未开启活动',
     ].filter(Boolean)
   }
@@ -582,8 +484,6 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
     visibleActivityKeys.value.forEach((activityKey) => {
       automation.value.automation[activityKey] = enabled
     })
-    if (!enabled)
-      automation.value.automation.mall_coupon_gift_buy = false
   }
   emit('save', key, true)
 }
@@ -1475,56 +1375,6 @@ function cancel() {
                 </div>
               </section>
 
-              <section v-if="!mugeEnded" class="border border-[color-mix(in_srgb,var(--ui-success)_40%,transparent)] rounded-lg p-4 space-y-3">
-                <div>
-                  <div class="text-sm text-[var(--theme-text)] font-medium">
-                    牧歌初启
-                  </div>
-                  <div class="mt-1 text-xs text-[var(--muted-text)]">
-                    开关可以提前设置，自动化仅在活动开放时运行。自动答题保留已保存的答案，未答题目默认选第一项，完整保存后再结算领取；不清空进度，已结算不重复提交。
-                  </div>
-                </div>
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <BaseSwitch v-for="item in mugeSettings" :key="item.key" v-model="automation.automation[item.key]" :label="item.label" />
-                </div>
-              </section>
-
-              <section v-if="!shareRewardEnded" class="border border-[color-mix(in_srgb,var(--ui-warning-fill)_40%,transparent)] rounded-lg p-4 space-y-3">
-                <div>
-                  <div class="text-sm text-[var(--theme-text)] font-medium">
-                    快乐不独享
-                  </div>
-                  <div class="mt-1 text-xs text-[var(--muted-text)]">
-                    自动分享领取首次分享快乐值，无需好友点击；自动领取每日快乐值和已达成的档位奖励。
-                  </div>
-                </div>
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <BaseSwitch v-model="automation.automation.share_reward_share" label="自动分享" />
-                  <BaseSwitch v-model="automation.automation.share_reward_daily" label="自动领取每日快乐值" />
-                  <BaseSwitch v-model="automation.automation.share_reward_milestones" label="自动领取档位奖励" />
-                </div>
-              </section>
-
-              <MilkTeaActivityPanel v-if="!milkTeaEnded" v-model:automation="automation" />
-
-              <YishuHuanfuActivityPanel v-if="!yishuEnded" v-model:automation="automation" />
-
-              <!-- 琼酿换万金（上游 2026-12-18 新增活动）：黑布林种子 + 三轮酿造 + 分享出售。 -->
-              <section class="border border-[color-mix(in_srgb,var(--ui-success)_40%,transparent)] rounded-lg p-4 space-y-3">
-                <div>
-                  <div class="text-sm text-[var(--theme-text)] font-medium">
-                    琼酿换万金
-                  </div>
-                  <div class="mt-1 text-xs text-[var(--muted-text)]">
-                    10 分钟检查一次；黑布林种子按天领取，领过不会重复发请求。有黑布林时自动全选投入，逐轮酿造至第 3 轮后执行分享并以 1.5 倍奖励出售；若上次中途中断，会从当前轮次继续完成。
-                  </div>
-                </div>
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <BaseSwitch v-model="automation.automation.qingmei_auto_claim_seed" label="每天自动领取黑布林种子" />
-                  <BaseSwitch v-model="automation.automation.qingmei_auto_brew_sell" label="自动三轮酿造并在分享后出售" />
-                  <BaseSwitch v-model="automation.automation.qingmei_auto_plant" label="自动巡田时优先在空地播种黑布林" />
-                </div>
-              </section>
             </div>
           </div>
           <footer class="flex justify-end gap-2 border-t bg-[color-mix(in_srgb,var(--surface-2)_70%,transparent)] px-5 py-4 sm:px-6">

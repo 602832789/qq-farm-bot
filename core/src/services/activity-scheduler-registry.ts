@@ -357,10 +357,6 @@ function startActivitySchedulerSupervisor(scheduler: any, options: { intervalMs?
         return getActivitySchedulerSnapshot();
     }
     supervisor = scheduler;
-    try {
-        const { bindActivityScheduler } = require('./activity-automation');
-        bindActivityScheduler(scheduler);
-    } catch {}
 
     if (!activityChangedListener) {
         activityChangedListener = () => {
@@ -459,28 +455,16 @@ function unregisterActivityScheduler(key: string): void {
     states.delete(name);
 }
 
-/** 内置的「活动奖励巡检」分组定义（从 activity-automation 的活动分组表自动生成）。 */
+/**
+ * 内置「活动奖励巡检」分组定义。
+ *
+ * 历史实现从 activity-automation.ts 的活动分组表自动生成，每个活动一条巡检调度。
+ * 仓库现在只保留川蜀纪行（走 travel-auto 的 dedicated 调度），巡检分组表已随活动
+ * 裁剪一并移除，因此这里保持空表；reconcile 只盘查已注册的 dedicated 定义。
+ */
 function ensureBuiltinDefinitions(): void {
     if (builtinsLoaded) return;
     builtinsLoaded = true;
-    try {
-        const automation = require('./activity-automation');
-        const groups = automation.ACTIVITY_GROUPS || {};
-        for (const [key, meta] of Object.entries(groups)) {
-            registerActivityScheduler({
-                key,
-                label: String((meta as any)?.label || key),
-                kind: 'patrol',
-                activityIds: Array.isArray((meta as any)?.activityIds) ? (meta as any).activityIds : [],
-                enabled: () => automation.isGroupEnabled(key, getAutomationSnapshot()),
-                run: () => automation.runActivityAutomationGroup(key),
-                dispose: () => automation.disposeActivityGroup(key),
-            });
-        }
-    } catch {
-        // 协议实现尚未加载时保持空表，下次 reconcile 会重试。
-        builtinsLoaded = false;
-    }
 }
 
 /** 面板 / 测试用的调度器快照。 */
@@ -548,5 +532,6 @@ module.exports = {
     getActivitySchedulerSnapshot,
     // 供单测直接校验判定规则。
     evaluateDefinition,
-    ACTIVITY_GROUP_KEYS: () => Object.keys(require('./activity-automation').ACTIVITY_GROUPS || {}),
+    // 巡检分组表已随活动裁剪移除（仓库只剩川蜀纪行的 dedicated 调度）。
+    ACTIVITY_GROUP_KEYS: () => [],
 };

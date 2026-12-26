@@ -1,54 +1,33 @@
 <script setup lang="ts">
-import type { ActivityTab } from '@/components/activity/BottomNav.vue'
-import type { ActivityDirectoryItemDto, ActivityGameplayKey } from '@/stores/activity-center'
+import type { ActivityDirectoryItemDto } from '@/stores/activity-center'
 import { useNotification } from 'naive-ui/es/notification'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import EmailOverviewPanel from '@/components/activity/EmailOverviewPanel.vue'
 import { resolveActivityGameplay } from '@/components/activity/gameplays'
-import PetGuardCollectionPage from '@/components/activity/PetGuardCollectionPage.vue'
-import ShareRewardActivity from '@/components/activity/ShareRewardActivity.vue'
-import { ACCOUNT_SWITCH_WINDOW_MS, isAccountSwitching } from '@/composables/useAccountSwitchScroll'
 import { useAccountStore } from '@/stores/account'
 import { useActivityCenterStore } from '@/stores/activity-center'
 import { useAppStore } from '@/stores/app'
-import { useFriendStore } from '@/stores/friend'
 import ActivityDirectoryPage from './activity-center/ActivityDirectoryPage.vue'
-import AutumnActivityPage from './activity-center/AutumnActivityPage.vue'
-import CharityActivityPage from './activity-center/CharityActivityPage.vue'
 import ChuanShuActivityPage from './activity-center/ChuanShuActivityPage.vue'
-import MilkTeaPage from './activity-center/MilkTeaPage.vue'
-import MugePage from './activity-center/MugePage.vue'
-import PetDiaryPage from './activity-center/PetDiaryPage.vue'
-import QingMeiActivityPage from './activity-center/QingMeiActivityPage.vue'
-import QixiActivityPage from './activity-center/QixiActivityPage.vue'
-import StellarActivityPage from './activity-center/StellarActivityPage.vue'
-import WeatherActivityPage from './activity-center/WeatherActivityPage.vue'
-import YishuHuanfuActivityPage from './activity-center/YishuHuanfuActivityPage.vue'
 
-import SolarCalendarPage from './SolarCalendar.vue'
+type CenterActivity = 'chuanshu' | 'email'
 
-type CenterActivity = ActivityGameplayKey | 'solar' | 'email' | 'guard'
-
-// space：农场目录走 /api/activity-center/activities，牧场目录走 /api/activity-center/ranch-activities（liyang 版）。
+// space：农场目录走 /api/activity-center/activities，牧场目录走 /api/activity-center/ranch-activities。
 const props = withDefaults(defineProps<{ space?: 'farm' | 'ranch' }>(), { space: 'farm' })
 
 const router = useRouter()
 const notification = useNotification()
 const accountStore = useAccountStore()
 const activityStore = useActivityCenterStore()
-const friendStore = useFriendStore()
 const { currentAccountId } = storeToRefs(accountStore)
-const { season, shop, solarTerms, constellation, notice, actionError } = storeToRefs(activityStore)
+const { notice, actionError } = storeToRefs(activityStore)
 const selectedActivity = ref<CenterActivity | null>(null)
-const selectedInstanceId = ref('')
 const appStore = useAppStore()
 watch(selectedActivity, (value) => {
   appStore.activityDetailOpen = !!value
 }, { immediate: true })
-const stellarEntryTab = ref<ActivityTab>('travel')
-const stellarDetailsAvailable = computed(() => !!(season.value || shop.value || constellation.value || solarTerms.value))
 
 function accountId() {
   return String(currentAccountId.value || '')
@@ -58,39 +37,11 @@ async function openActivity(activity: ActivityDirectoryItemDto) {
   const gameplay = resolveActivityGameplay(activity)
   if (!gameplay)
     return
-  if (gameplay.module.key === 'stellar')
-    stellarEntryTab.value = gameplay.entryTab as ActivityTab
-
-  selectedActivity.value = gameplay.module.key
-  selectedInstanceId.value = activity.instanceId || activity.activityIds.find(id => ['2026092501', '2026110104'].includes(id)) || ''
-  await loadActivitySideData(gameplay.module.key)
-}
-
-/** 打开活动或切换账号后，为需要按账号拉取详情的活动重载数据；
- *  milk/wish/happy/pet/solar 页面自带账号监听，自行刷新。 */
-async function loadActivitySideData(key: CenterActivity) {
-  // 川蜀纪行自带 travel store 拉取，不依赖 activityStore.loadDetails。
-  if (['pet', 'wish', 'happy', 'milk', 'muge', 'solar', 'chuanshu'].includes(key))
-    return
-  const detailsLoaded = await activityStore.loadDetails(accountId(), key as ActivityGameplayKey)
-  if (key === 'qixi' && currentAccountId.value) {
-    await friendStore.fetchFriends(String(currentAccountId.value))
-  }
-  else if (key === 'weather' && currentAccountId.value && detailsLoaded) {
-    void activityStore.loadWeatherFriends(String(currentAccountId.value))
-  }
-}
-
-function openSolarCalendar() {
-  selectedActivity.value = 'solar'
+  selectedActivity.value = 'chuanshu'
 }
 
 function openEmailOverview() {
   selectedActivity.value = 'email'
-}
-
-function openGuardCollection() {
-  selectedActivity.value = 'guard'
 }
 
 function goBack() {
@@ -102,11 +53,8 @@ function goBack() {
 }
 
 watch(currentAccountId, () => {
-  // 切换账号后保持在当前活动页面（含奶茶热销中），只重拉当前活动的新账号数据。
+  // 切换账号后保持在当前页面，只重拉新账号数据；川蜀纪行自带 travel store 拉取。
   activityStore.refresh(accountId())
-  const key = selectedActivity.value
-  if (key)
-    void loadActivitySideData(key)
 }, { flush: 'post' })
 
 watch([notice, actionError], ([successMessage, failureMessage]) => {
@@ -136,30 +84,10 @@ watch([notice, actionError], ([successMessage, failureMessage]) => {
   activityStore.clearActionMessages()
 })
 
-let stellarAvailabilityTimer: number | undefined
-
-watch(stellarDetailsAvailable, (available) => {
-  if (selectedActivity.value !== 'stellar' || available)
-    return
-  // 切号会先清空活动快照，此时数据短暂不可用；等切号窗口结束再复核，
-  // 避免把用户从当前活动页踢回活动目录。
-  if (isAccountSwitching()) {
-    window.clearTimeout(stellarAvailabilityTimer)
-    stellarAvailabilityTimer = window.setTimeout(() => {
-      if (selectedActivity.value === 'stellar' && !stellarDetailsAvailable.value)
-        selectedActivity.value = null
-    }, ACCOUNT_SWITCH_WINDOW_MS + 200)
-    return
-  }
-  selectedActivity.value = null
-})
-
 onMounted(() => {
   activityStore.refresh(accountId())
-  // 与 liyang 版一致：进活动中心先看活动目录，不自动跳进奶茶热销中。
 })
 onUnmounted(() => {
-  window.clearTimeout(stellarAvailabilityTimer)
   appStore.activityDetailOpen = false
 })
 </script>
@@ -170,51 +98,13 @@ onUnmounted(() => {
     :space="props.space"
     @back="goBack"
     @open="openActivity"
-    @open-solar="openSolarCalendar"
     @open-email="openEmailOverview"
-    @open-guard="openGuardCollection"
   />
-  <MugePage v-else-if="selectedActivity === 'muge'" @back="goBack" />
-  <SolarCalendarPage v-else-if="selectedActivity === 'solar'" @back="goBack" />
   <EmailOverviewPanel v-else-if="selectedActivity === 'email'" :account-id="accountId()" @back="goBack" />
-  <PetGuardCollectionPage v-else-if="selectedActivity === 'guard'" :account-id="accountId()" @back="goBack" />
-  <MilkTeaPage v-else-if="selectedActivity === 'milk'" @back="goBack" />
-  <ShareRewardActivity v-else-if="selectedActivity === 'happy'" :activity-id="selectedInstanceId" @back="goBack" />
-  <AutumnActivityPage
-    v-else-if="selectedActivity === 'wish'"
-    kind="wish"
-    @back="goBack"
-  />
-  <StellarActivityPage
-    v-else-if="selectedActivity === 'stellar'"
-    :entry-tab="stellarEntryTab"
-    @back="goBack"
-  />
-  <QixiActivityPage
-    v-else-if="selectedActivity === 'qixi'"
-    @back="goBack"
-  />
-  <QingMeiActivityPage
-    v-else-if="selectedActivity === 'qingmei'"
-    @back="goBack"
-  />
-  <YishuHuanfuActivityPage
-    v-else-if="selectedActivity === 'yishuhuanfu'"
-    @back="goBack"
-  />
   <ChuanShuActivityPage
     v-else-if="selectedActivity === 'chuanshu'"
     @back="goBack"
   />
-  <CharityActivityPage
-    v-else-if="selectedActivity === 'charity'"
-    @back="goBack"
-  />
-  <WeatherActivityPage
-    v-else-if="selectedActivity === 'weather'"
-    @back="goBack"
-  />
-  <PetDiaryPage v-else-if="selectedActivity === 'pet'" @back="goBack" />
 </template>
 
 <style>

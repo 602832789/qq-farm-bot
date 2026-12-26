@@ -9,15 +9,11 @@ import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import HourInput from '@/components/ui/HourInput.vue'
-import { MILK_TEA_ACTIVITY_WINDOW, MILK_TEA_AUTOMATION_OPTIONS } from '@/constants/activity-windows'
 import { useAccountStore } from '@/stores/account'
 import { useActivityCenterStore } from '@/stores/activity-center'
 import { useFriendStore } from '@/stores/friend'
-import { isActivityGameplayEnded } from '@/utils/activity-visibility'
-import MilkTeaActivityPanel from './MilkTeaActivityPanel.vue'
 import RanchCubPriority from './RanchCubPriority.vue'
 import SettingsSection from './SettingsSection.vue'
-import YishuHuanfuActivityPanel from './YishuHuanfuActivityPanel.vue'
 
 export type AutomationSettingsFormModel = Pick<
   SettingsState,
@@ -182,118 +178,6 @@ watch(() => settings.value.automation.mystery_shop_auto_buy, (enabled) => {
     settings.value.automation.mystery_shop_arrival_notify = false
     settings.value.automation.mystery_shop_purchase_notify = false
   }
-})
-
-// ── 限时活动可见性：奶茶活动开关按目录真实 endTime 显示/隐藏（v3.50.26 决策）──
-const activityCenterStore = useActivityCenterStore()
-const {
-  activities: activityDirectory,
-  serverClockOffset: activityServerClockOffset,
-  loadedAccountId: activityLoadedAccountId,
-  loading: activityDirectoryLoading,
-} = storeToRefs(activityCenterStore)
-
-/** 每秒走一次的表针：目录 endTime 到达当秒就算结束，与 ActivityDirectoryPage 对齐。 */
-const activityClockNow = ref(Date.now())
-const activityClockTimer = setInterval(() => {
-  activityClockNow.value = Date.now()
-}, 1000)
-onBeforeUnmount(() => clearInterval(activityClockTimer))
-
-async function ensureActivityDirectory(): Promise<void> {
-  const accountId = effectiveAccountId.value
-  if (!accountId)
-    return
-  try {
-    await activityCenterStore.lazyLoad(accountId)
-  }
-  catch {
-    // 目录拿不到不影响设置表单主流程；严格目录策略的活动暂时隐藏。
-  }
-}
-
-onMounted(() => {
-  void ensureActivityDirectory()
-})
-watch(effectiveAccountId, () => {
-  void ensureActivityDirectory()
-})
-
-const activityDirectorySource = computed(() => ({
-  activities: activityDirectory.value as any[],
-  nowMs: activityClockNow.value + (Number(activityServerClockOffset.value) || 0),
-}))
-
-/** 目录查不到时的兜底：窗口常量仍保留，但只在目录不可用时生效。 */
-const ACTIVITY_FALLBACK_WINDOWS: Record<string, { startMs: number, endMs: number }> = {
-  milk: MILK_TEA_ACTIVITY_WINDOW,
-}
-
-function activityEnded(
-  gameplayKey: string,
-  identity?: { activityIds?: readonly string[], names?: readonly string[], unknownIsEnded?: boolean },
-) {
-  return isActivityGameplayEnded(
-    gameplayKey,
-    activityDirectorySource.value,
-    ACTIVITY_FALLBACK_WINDOWS[gameplayKey] || null,
-    identity,
-  )
-}
-
-/** 奶茶活动：目录已加载但匹配不到条目（往期/下架）时隐藏，不能拿 unknown 当有效活动。 */
-const milkTeaEnded = computed(() => {
-  const accountId = effectiveAccountId.value
-  const directoryReady = !!accountId
-    && String(activityLoadedAccountId.value || '') === accountId
-    && !activityDirectoryLoading.value
-  if (!directoryReady)
-    return false
-  return activityEnded('milk')
-})
-
-/** 奶茶自动化选项（面板内部再按主开关联动禁用附加项）。 */
-const milkTeaSettings = MILK_TEA_AUTOMATION_OPTIONS
-/** 主开关未开启时，附加开关不计入「已开 N 项」这类有效计数。 */
-function milkTeaOptionEffective(option: { requires?: string }) {
-  return !option.requires || !!(settings.value.automation as Record<string, boolean | undefined>)[option.requires]
-}
-const milkTeaEffectiveCount = computed(() =>
-  milkTeaEnded.value
-    ? 0
-    : milkTeaSettings.filter(setting => milkTeaOptionEffective(setting) && (settings.value.automation as Record<string, boolean | undefined>)[setting.key]).length,
-)
-
-/** 快乐不独享：与奶茶同一套目录可见性判定（目录 ready 才判，未 ready 先显示）。 */
-const shareRewardEnded = computed(() => {
-  const accountId = effectiveAccountId.value
-  const directoryReady = !!accountId
-    && String(activityLoadedAccountId.value || '') === accountId
-    && !activityDirectoryLoading.value
-  if (!directoryReady)
-    return false
-  return activityEnded('happy', { unknownIsEnded: true })
-})
-
-const shareRewardSettings = [
-  ['share_reward_share', '自动分享'],
-  ['share_reward_daily', '自动领取每日快乐值'],
-  ['share_reward_milestones', '自动领取档位奖励'],
-] as const
-
-/** 以薯换福：目录已加载但匹配不到条目（往期/下架）时隐藏，与奶茶同一套判定。 */
-const yishuEnded = computed(() => {
-  const accountId = effectiveAccountId.value
-  const directoryReady = !!accountId
-    && String(activityLoadedAccountId.value || '') === accountId
-    && !activityDirectoryLoading.value
-  if (!directoryReady)
-    return false
-  return activityEnded('yishuhuanfu', {
-    activityIds: ['2026111707', '2026111708', '2026111709'],
-    names: ['以薯换福'],
-    unknownIsEnded: true,
-  })
 })
 
 // 神秘商人：已允许货币汇总（自动购买开启时展示，替代旧 AccountFeatureSettings 的汇总行）
@@ -1130,49 +1014,6 @@ const ranchFeedStages = [
       <p v-else class="mt-3 text-xs text-[var(--muted-text)]">
         到货提醒可单独开启；购买提醒需先打开自动购买。
       </p>
-    </SettingsSection>
-
-    <!-- ==================== 农场：限时活动 ==================== -->
-    <SettingsSection
-      v-if="!inRanch && !milkTeaEnded"
-      id="auto-milk-tea"
-      :data-nav="nav ? '奶茶活动' : undefined"
-      title="奶茶活动"
-      :subtitle="milkTeaEffectiveCount > 0 ? `已开启 ${milkTeaEffectiveCount} / ${milkTeaSettings.length} 项` : '活动进行中，独立开关默认关闭，保存后生效'"
-      icon="i-carbon-coffee"
-      tone="amber"
-    >
-      <MilkTeaActivityPanel v-model:automation="settings" />
-    </SettingsSection>
-
-    <!-- ==================== 农场：快乐不独享 ==================== -->
-    <SettingsSection
-      v-if="!inRanch && !shareRewardEnded"
-      id="auto-share-reward"
-      :data-nav="nav ? '快乐不独享' : undefined"
-      title="快乐不独享"
-      subtitle="自动分享领取首次分享快乐值，无需好友点击；自动领取每日快乐值和已达成的档位奖励。"
-      icon="i-carbon-smiley"
-      tone="amber"
-    >
-      <div class="automation-grid">
-        <div v-for="[key, label] in shareRewardSettings" :key="key" class="automation-setting-item">
-          <BaseSwitch v-model="settings.automation[key]" :label="label" />
-        </div>
-      </div>
-    </SettingsSection>
-
-    <!-- ==================== 农场：以薯换福 ==================== -->
-    <SettingsSection
-      v-if="!inRanch && !yishuEnded"
-      id="auto-yishu"
-      :data-nav="nav ? '以薯换福' : undefined"
-      title="以薯换福"
-      subtitle="自动完成种植、分享与委托奖励，按比价自动出售红薯"
-      icon="i-carbon-pot"
-      tone="rose"
-    >
-      <YishuHuanfuActivityPanel v-model:automation="settings" />
     </SettingsSection>
 
     <div v-if="!hideSave" class="flex justify-end">

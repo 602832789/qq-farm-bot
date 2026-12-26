@@ -37,7 +37,6 @@ const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats 
 const { ATTRIBUTION_LOGIN_SYNC, observeBalance: observeLedgerBalance } = require('../services/currency-ledger');
 const { startPetFeedCheckTimer, stopPetFeedCheckTimer } = require('../services/pet-feed');
 const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
-const { createQingMeiAutomation, isQingMeiAutomationEnabled, QINGMEI_CHECK_INTERVAL_MS } = require('../services/qingmei-auto');
 const { startCloseFriendTimer } = require('../services/close-friend-auto');
 const { startTravelTimer, startChuanshuAutomationTimer } = require('../services/travel-auto');
 const { startPetCareTimer } = require('../services/pet-care-auto');
@@ -76,8 +75,6 @@ const workerConfig = CONFIG as WorkerRuntimeConfig;
 const SOLAR_CALENDAR_CHECK_PHASE_MS = 19 * 60 * 1000;
 // 稀有商店 30 分钟一轮，相位取 7 分钟，避开节令(19)/神秘商人(37)。
 const RARE_SHOP_CHECK_PHASE_MS = 7 * 60 * 1000;
-// 琼酿换万金 10 分钟一轮，相位取 46 分钟，避开节令(19)/神秘商人(37)/稀有商店(7)/旅行(3) 的到期时刻。
-const QINGMEI_CHECK_PHASE_MS = 46 * 60 * 1000;
 
 if (parentPort && workerData && workerData.accountId && !process.env.FARM_ACCOUNT_ID) {
     process.env.FARM_ACCOUNT_ID = String(workerData.accountId);
@@ -855,7 +852,6 @@ ranchAutomation.bind(
 
 function stopUnifiedScheduler(): void {
     unifiedSchedulerRunning = false;
-    stopMugeAutomationTimer();
     // 三个「运行中」标记必须一起清：漏掉的那个在下一轮登录后会一直为 true，
     // 对应的 tick 会被自己的守卫永久挡住（偷菜尤其明显，只能重启容器才恢复）。
     farmTaskRunning = false;
@@ -882,109 +878,6 @@ function stopMysteryShopTimer(): void {
     workerScheduler.clear('mystery_shop_interval');
     workerScheduler.clear('mystery_shop_after_save');
 }
-
-/**
- * 活动调度器管理器入口（活动级调度 + 结束销毁 / 恢复重建）。
- *
- * 以前这里直接 startActivityAutomation 建一条 5 分钟大循环，所有活动共用一次预算；
- * 现在交给 activity-scheduler-registry 按活动拆成独立任务，并负责：
- * - 活动结束 / 下架：销毁该活动的调度任务与运行态；
- * - 活动恢复 / 新周期：自动重建；
- * - 60 秒盘查 + activitiesChanged 即时盘查。
- *
- * 幂等：内部按调度器实际任务名去重，保存设置不会把周期清零。
- */
-function startActivityAutomationTimer(): void {
-    if (!loginReady) return;
-    const { startActivitySchedulerSupervisor } = require('../services/activity-scheduler-registry');
-    startActivitySchedulerSupervisor(workerScheduler);
-}
-
-// ==================== 牧歌初启自动化（BUGDey 版） ====================
-// BUGDey 同款：独立 5 分钟定时器 + 世代守卫 + 指纹去重 + guard/beforeWrite 护栏；
-// 不走 activity-automation 的窗口闸门——牧歌窗口完全以服务端回包（state.active）为准。
-//
-// 调度生命周期由 activity-scheduler-registry 统一管理（kind='dedicated'）：
-// 牧歌与「活动奖励巡检」是两条互不相干的调度，牧歌结束/报错不会影响奖励巡检，反之亦然；
-// 牧歌活动窗口结束或下架时，注册表会把这条专属调度销毁，恢复或换期时自动重建。
-
-let mugeAutomationRunning = false;
-/** 跨 tick（含重连）共享的指纹去重集合：activityId + 起止时间 + 动作 + 已达成条目。 */
-const mugeSubmitted = new Set<string>();
-/** 牧歌活动窗口 ID（与 activity-gameplay-registry 的 muge 适配器保持一致）。 */
-const MUGE_ACTIVITY_IDS = ['2026111700', '2026111702', '2026111703', '2026111704', '2026111705'];
-
-function stopMugeAutomationTimer(): void {
-    const { unregisterActivityScheduler } = require('../services/activity-scheduler-registry');
-    unregisterActivityScheduler('muge');
-    // 兼容历史任务名：老版本直接注册的 muge_automation。
-    workerScheduler.clear('muge_automation');
-    mugeAutomationRunning = false;
-}
-
-function startMugeAutomationTimer(): void {
-    const { AUTO_ACTIONS } = require('../services/muge-automation');
-    const {
-        registerActivityScheduler,
-        reconcileActivitySchedulers,
-    } = require('../services/activity-scheduler-registry');
-
-    registerActivityScheduler({
-        key: 'muge',
-        label: '牧歌初启',
-        kind: 'dedicated',
-        intervalMs: 5 * 60 * 1000,
-        activityIds: MUGE_ACTIVITY_IDS,
-        enabled: () => {
-            const automation = getAutomation() || {};
-            return Object.keys(AUTO_ACTIONS).some((key: string) => automation[key] === true);
-        },
-        isReady: () => loginReady,
-        run: () => tickMugeAutomation(),
-        dispose: () => {
-            // 销毁时清掉「正在跑」标记与去重指纹：新一期从干净状态开始。
-            mugeAutomationRunning = false;
-            mugeSubmitted.clear();
-        },
-    });
-    // 只盘查这一条专属调度：reward 巡检的任务已在 supervisor 启动时建好，不重建。
-    reconcileActivitySchedulers(workerScheduler, 'muge_register');
-}
-
-async function tickMugeAutomation(): Promise<void> {
-    const { AUTO_ACTIONS, createMugeAutomation } = require('../services/muge-automation');
-    if (!loginReady || mugeAutomationRunning) return;
-    const automation = getAutomation() || {};
-    if (!Object.keys(AUTO_ACTIONS).some((key: string) => automation[key] === true)) return;
-    const generation = runtimeGeneration;
-    mugeAutomationRunning = true;
-    try {
-        // runExclusiveAutomationTask 已在文件顶部从 '../services/automation-lock' 引入，
-        // 这里不要再 require('./automation-lock')——worker 在 core/ 目录下，相对路径会找不到模块。
-        await runExclusiveAutomationTask('muge_automation', async () => {
-            // 排队期间可能停号或重登，旧世代不能再进活动接口。
-            if (generation !== runtimeGeneration || !loginReady) return;
-            const service = require('../services/muge-activity');
-            const runner = createMugeAutomation({
-                getState: () => service.getMugeActivity(),
-                operate: (action: string, input?: any, options?: any) => service.operateMugeActivity(action, input, options),
-                getAutomation: () => getAutomation() || {},
-                isReady: () => generation === runtimeGeneration && loginReady,
-                submitted: mugeSubmitted,
-            });
-            await runner();
-        });
-    }
-    catch (error: any) {
-        if (error?.code !== 'MUGE_AUTO_STOPPED') {
-            logWarn('活动', `牧歌初启自动任务失败: ${String(error?.message || error)}`, { event: '牧歌初启自动任务', result: 'error' });
-        }
-    }
-    finally {
-        mugeAutomationRunning = false;
-    }
-}
-
 
 /**
  * 登录完成后的启动序列。
@@ -1030,9 +923,6 @@ async function runStartupSequence(canContinue: () => boolean = () => loginReady)
             startMysteryShopTimer();
             startRareShopTimer();
             startSolarCalendarTimer();
-            startQingMeiTimer();
-            startActivityAutomationTimer();
-            startMugeAutomationTimer();
             startCloseFriendTimer(workerScheduler, () => loginReady);
             startTravelTimer(workerScheduler, () => loginReady);
             startChuanshuAutomationTimer(workerScheduler, () => loginReady);
@@ -1086,71 +976,6 @@ function startSolarCalendarTimer(): void {
     workerScheduler.setIntervalTask('solar_calendar_interval', SOLAR_CALENDAR_CHECK_INTERVAL_MS, () => {
         runExclusiveAutomationTask('solar_calendar_interval', runSolarCalendarTick).catch(() => null);
     }, { phaseMs: SOLAR_CALENDAR_CHECK_PHASE_MS });
-}
-
-let qingMeiAutomation: any = null;
-
-async function runQingMeiTick(): Promise<void> {
-    if (!loginReady) return;
-    const automation = getAutomation() || {};
-    const qingmeiPlantOn = automation.qingmei_auto_plant === true;
-    if (!isQingMeiAutomationEnabled(automation) && !qingmeiPlantOn) return;
-    if (qingmeiPlantOn) {
-        try {
-            await require('../services/qingmei-planter').runQingmeiPlanting({ apply: true, log });
-        } catch (e: any) {
-            log('活动', `琼酿播种器失败: ${e && e.message}`, { module: 'activity', event: '琼酿播种', result: 'error' });
-        }
-    }
-    if (!isQingMeiAutomationEnabled(automation)) return;
-    if (!qingMeiAutomation) {
-        const {
-            getCurrentQingMeiActivity,
-            claimQingMeiDailySeed,
-            startQingMeiBrew,
-            continueQingMeiBrew,
-            settleQingMeiBrew,
-        } = require('../services/activity-center');
-        const { getServerTimeSec } = require('../utils/utils');
-        qingMeiAutomation = createQingMeiAutomation({
-            getActivity: getCurrentQingMeiActivity,
-            claimSeed: claimQingMeiDailySeed,
-            startBrew: (ingredients: Array<{ uid: string, count: number }>) => startQingMeiBrew(ingredients),
-            continueBrew: continueQingMeiBrew,
-            settleBrew: settleQingMeiBrew,
-            getServerTimeSec,
-            log,
-        });
-    }
-    try {
-        await qingMeiAutomation.runQingMeiAutomation({
-            claimSeed: automation.qingmei_auto_claim_seed === true,
-            brewSell: automation.qingmei_auto_brew_sell === true,
-        });
-    } catch (e: any) {
-        log('活动', `琼酿换万金自动任务失败: ${e.message}`, {
-            module: 'activity',
-            event: '琼酿换万金自动',
-            result: 'error',
-        });
-    }
-}
-
-function stopQingMeiTimer(): void {
-    workerScheduler.clear('qingmei_initial');
-    workerScheduler.clear('qingmei_interval');
-}
-
-function startQingMeiTimer(): void {
-    stopQingMeiTimer();
-    if (!loginReady || !isQingMeiAutomationEnabled(getAutomation())) return;
-    // 首跑 260s，避开登录后节令/旅行/宠物等首轮同步。
-    workerScheduler.setTimeoutTask('qingmei_initial', 260000, () => {
-        runExclusiveAutomationTask('qingmei', runQingMeiTick).catch(() => null);
-    });
-    workerScheduler.setIntervalTask('qingmei_interval', QINGMEI_CHECK_INTERVAL_MS, () => {
-        runExclusiveAutomationTask('qingmei', runQingMeiTick).catch(() => null);
-    }, { phaseMs: QINGMEI_CHECK_PHASE_MS });
 }
 
 function stopRareShopTimer(): void {
@@ -1342,9 +1167,6 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
                 });
             }
             startSolarCalendarTimer();
-            startQingMeiTimer();
-            startActivityAutomationTimer();
-            startMugeAutomationTimer();
             startCloseFriendTimer(workerScheduler, () => loginReady);
             startTravelTimer(workerScheduler, () => loginReady);
             startChuanshuAutomationTimer(workerScheduler, () => loginReady);
@@ -1377,17 +1199,6 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
                 });
             }
 
-            // 对齐老版 star_activity_claim_after_save：保存自动化配置后 2 秒立即跑一轮，
-            // 新开启的开关清掉冷却，本轮即可生效，不用等下一个 5 分钟周期。
-            try {
-                const { scheduleActivityAutomationAfterSave, resetCooldownsForEnabledKeys } = require('../services/activity-automation');
-                const nextAutoAll = getAutomation();
-                resetCooldownsForEnabledKeys(Object.keys(nextAutoAll)
-                    .filter(key => nextAutoAll[key] === true && !(prevAuto && prevAuto[key] === true)));
-                scheduleActivityAutomationAfterSave(workerScheduler);
-            } catch {
-                // 活动自动化未初始化时忽略
-            }
 
             // 对齐老版：放黄金虫开关从关变开时，保存后 2 秒立即投放一轮（force）。
             const goldenBugEnabled = !!(nextAuto && nextAuto.friend_golden_bug === true)
@@ -1654,12 +1465,6 @@ async function startBot(config: any): Promise<void> {
         }
         onFarmHarvested = async () => {
             try { ranchAutomation.onGrassHarvest?.(); } catch { /* farm sale remains independent */ }
-            // 收获后 2 秒补一次活动自动化（老版 rain_poem_after_harvest）：
-            // 雷雨期间的收获进度决定要不要续下一场雨，必须排在出售守卫之前。
-            if (getAutomation().rain_poem_summon_use === true) {
-                const { scheduleActivityAutomationAfterHarvest } = require('../services/activity-automation');
-                scheduleActivityAutomationAfterHarvest();
-            }
             if (harvestSellRunning) return;
             if (!getAutomation().sell) return;
             harvestSellRunning = true;
@@ -1851,11 +1656,6 @@ function quiesceBot(reason: string): void {
         // 种植引擎尚未加载时无需复位
     }
     workerScheduler.clearAll();
-    // 活动调度器管理器还要清掉内存状态（各活动的 running/retired 记录与运行态），
-    // 否则重登后旧账号的「已销毁」判定会被带进新会话。
-    try {
-        require('../services/activity-scheduler-registry').stopActivitySchedulerSupervisor();
-    } catch {}
     detachRuntimeListeners();
     cleanup(reason);
     syncStatus(true);
@@ -1952,19 +1752,6 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getRanchAutomation',
     'getRanchActivityDirectorySnapshot',
     'getActivityDirectorySnapshot',
-    'getActivityCenterSnapshot',
-    'getCurrentSeasonEvent',
-    'getCurrentStellarActivity',
-    'getCurrentStarSandShop',
-    'getCurrentSolarTerms',
-    'getCurrentQixiActivity',
-    'getCurrentCharityRedFlowerActivity',
-    'getCurrentWeatherActivity',
-    'getCurrentQingMeiActivity',
-    'getCurrentYishuHuanfuActivity',
-    'getPetDiary',
-    'getPetDiaryRecords',
-    'getPetDiaryFriend',
     'getTravelActivity',
     'getTravelTrip',
     'getTravelMemory',
@@ -1980,19 +1767,11 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     // 主进程没有游戏连接（utils/network 的 userState 在主进程恒为空、visit-strategy
     // 顶层还会连带拉进 farm / career / warehouse），所以这三个标量由 worker 一次带回。
     'getPetTravelContext',
-    'getWeatherFriends',
-    'getAutumnActivity',
-    'getMugeActivity',
-    'getMilkTeaActivity',
-    'getShareRewardActivity',
     'getPropsShop',
     'getMallCatalog',
     'getRareShop',
     'getMysteryShop',
     'getCloseFriendOverview',
-    'queryYishuHuanfuCatalog',
-    'queryYishuHuanfuRecords',
-    'queryYishuHuanfuShop',
 ]);
 
 // 处理来自 Admin 面板的直接调用请求 (如: 购买种子、开关设置等)
@@ -2297,135 +2076,6 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'getRanchActivityDirectorySnapshot':
                     result = await require('../services/activity-center').getRanchActivityDirectorySnapshot();
                     break;
-                case 'getActivityCenterSnapshot':
-                    result = await require('../services/activity-center').getActivityCenterSnapshot();
-                    break;
-                case 'getCurrentSeasonEvent':
-                    result = await require('../services/activity-center').getCurrentSeasonEvent();
-                    break;
-                case 'getCurrentStellarActivity':
-                    result = await require('../services/activity-center').getCurrentStellarActivity();
-                    break;
-                case 'getCurrentStarSandShop':
-                    result = await require('../services/activity-center').getCurrentStarSandShop();
-                    break;
-                case 'getCurrentSolarTerms':
-                    result = await require('../services/activity-center').getCurrentSolarTerms();
-                    break;
-                case 'getCurrentQixiActivity':
-                    result = await require('../services/activity-center').getCurrentQixiActivity();
-                    break;
-                case 'getCurrentCharityRedFlowerActivity':
-                    result = await require('../services/activity-center').getCurrentCharityRedFlowerActivity();
-                    break;
-                case 'getPetDiary':
-                    result = await require('../services/activity-center').getPetDiary();
-                    break;
-                case 'operatePetDiary':
-                    result = await require('../services/activity-center').operatePetDiary(args[0], args[1]);
-                    break;
-                case 'getPetDiaryRecords':
-                    result = await require('../services/activity-center').getPetDiaryRecords(args[0]);
-                    break;
-                case 'getPetDiaryFriend':
-                    result = await require('../services/activity-center').getPetDiaryFriend(args[0]);
-                    break;
-                case 'claimCharityRedFlowerSeeds':
-                    result = await require('../services/activity-center').claimCharityRedFlowerSeeds();
-                    break;
-                case 'donateCharityRedFlowerLove':
-                    result = await require('../services/activity-center').donateCharityRedFlowerLove();
-                    break;
-                case 'claimCharityRedFlowerDailyGift':
-                    result = await require('../services/activity-center').claimCharityRedFlowerDailyGift();
-                    break;
-                case 'claimCharityRedFlowerProgressReward':
-                    result = await require('../services/activity-center').claimCharityRedFlowerProgressReward(args[0]);
-                    break;
-                case 'getCurrentWeatherActivity':
-                    result = await require('../services/activity-center').getCurrentWeatherActivity();
-                    break;
-                case 'buyWeatherBottle':
-                    result = await require('../services/activity-center').buyWeatherBottle(args[0]);
-                    break;
-                case 'collectWeatherBottle':
-                    result = await require('../services/activity-center').collectWeatherBottle(args[0]);
-                    break;
-                case 'lightWeatherResearch':
-                    result = await require('../services/activity-center').lightWeatherResearch(args[0]);
-                    break;
-                case 'summonWeatherRain':
-                    result = await require('../services/activity-center').summonWeatherRain();
-                    break;
-                case 'claimBattlePassRewards':
-                    result = await require('../services/activity-center').claimBattlePassRewards();
-                    break;
-                case 'exchangeStarSandGoods':
-                    result = await require('../services/activity-center').exchangeStarSandGoods(args[0], args[1]);
-                    break;
-                case 'lightConstellation':
-                    result = await require('../services/activity-center').lightConstellation();
-                    break;
-                case 'claimSolarTerm':
-                    result = await require('../services/activity-center').claimSolarTerm(String(args[0] || ''));
-                    break;
-                case 'getCurrentQingMeiActivity':
-                    result = await require('../services/activity-center').getCurrentQingMeiActivity();
-                    break;
-                case 'claimQingMeiDailySeed':
-                    result = await require('../services/activity-center').claimQingMeiDailySeed();
-                    break;
-                case 'startQingMeiBrew':
-                    result = await require('../services/activity-center').startQingMeiBrew(args[0]);
-                    break;
-                case 'continueQingMeiBrew':
-                    result = await require('../services/activity-center').continueQingMeiBrew();
-                    break;
-                case 'settleQingMeiBrew':
-                    result = await require('../services/activity-center').settleQingMeiBrew();
-                    break;
-                case 'getCurrentYishuHuanfuActivity':
-                    result = await require('../services/activity-center').getCurrentYishuHuanfuActivity();
-                    break;
-                case 'queryYishuHuanfuCatalog':
-                    result = await require('../services/activity-center').queryYishuHuanfuCatalog();
-                    break;
-                case 'queryYishuHuanfuRecords':
-                    result = await require('../services/activity-center').queryYishuHuanfuRecords();
-                    break;
-                case 'claimYishuHuanfuCommission':
-                    result = await require('../services/activity-center').claimYishuHuanfuCommission();
-                    break;
-                case 'claimYishuHuanfuSeeds':
-                    result = await require('../services/activity-center').claimYishuHuanfuSeeds();
-                    break;
-                case 'sellYishuHuanfuSweetPotato':
-                    result = await require('../services/activity-center').sellYishuHuanfuSweetPotato(args[0], args[1]);
-                    break;
-                case 'queryYishuHuanfuShop':
-                    result = await require('../services/activity-center').queryYishuHuanfuShop(args[0]);
-                    break;
-                case 'scanYishuHuanfuFriendShops':
-                    result = await require('../services/activity-center').scanYishuHuanfuFriendShops(args[0]);
-                    break;
-                case 'exchangeYishuHuanfuGoods':
-                    result = await require('../services/activity-center').exchangeYishuHuanfuGoods(args[0], args[1]);
-                    break;
-                case 'refreshYishuHuanfuQuote':
-                    result = await require('../services/activity-center').refreshYishuHuanfuQuote();
-                    break;
-                case 'shareYishuHuanfuShop':
-                    result = await require('../services/activity-center').shareYishuHuanfuShop();
-                    break;
-                case 'claimQixiBridgeRewards':
-                    result = await require('../services/activity-center').claimQixiBridgeRewards();
-                    break;
-                case 'importYishuHuanfuShareKey':
-                    result = await require('../services/activity-center').importYishuHuanfuShareKey(args[0], args[1]);
-                    break;
-                case 'forgetYishuHuanfuShareKey':
-                    result = await require('../services/activity-center').forgetYishuHuanfuShareKey(args[0]);
-                    break;
                 // 川蜀纪行 · 宠物旅行（活动 2026122501）。服务端签名首参为 accountId 占位，worker 侧传 undefined。
                 case 'getTravelActivity':
                     result = await require('../services/activity-center').getTravelActivity();
@@ -2544,9 +2194,6 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'exchangeWeatherCollectorBottle':
                     result = await require('../services/activity-center').exchangeWeatherCollectorBottle();
                     break;
-                case 'getWeatherFriends':
-                    result = await require('../services/activity-center').getWeatherFriends();
-                    break;
                 case 'scanWeatherFriends':
                     result = await require('../services/activity-center').scanWeatherFriends(args[0]);
                     break;
@@ -2564,39 +2211,6 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'advanceWeatherResearch':
                     result = await require('../services/activity-center').advanceWeatherResearch(args[0]);
-                    break;
-                case 'getAutumnActivity':
-                    result = await require('../services/autumn-activities').getAutumnActivity(args[0]);
-                    break;
-                case 'getMugeActivity':
-                    result = await require('../services/muge-activity').getMugeActivity();
-                    break;
-                case 'operateMugeActivity':
-                    result = await require('../services/muge-activity').operateMugeActivity(args[0], args[1]);
-                    break;
-                case 'getMilkTeaActivity':
-                    result = await require('../services/milk-tea').getMilkTeaActivity(args[0], args[1]);
-                    break;
-                case 'operateMilkTeaActivity':
-                    result = await require('../services/milk-tea').operateMilkTeaActivity(args[0], args[1]);
-                    break;
-                case 'getMilkTeaLegacy':
-                    result = await require('../services/milk-tea-legacy').getMilkTea();
-                    break;
-                case 'operateMilkTeaLegacy':
-                    result = await require('../services/milk-tea-legacy').operateMilkTea(args[0], args[1]);
-                    break;
-                case 'milkTeaRecordsLegacy':
-                    result = await require('../services/milk-tea-legacy').milkTeaRecords(args[0], args[1]);
-                    break;
-                case 'getShareRewardActivity':
-                    result = await require('../services/share-reward-activity').getShareRewardActivity(args[0]);
-                    break;
-                case 'operateShareRewardActivity':
-                    result = await require('../services/share-reward-activity').operateShareRewardActivity(args[0], args[1], args[2]);
-                    break;
-                case 'operateAutumnActivity':
-                    result = await require('../services/autumn-activities').operateAutumnActivity(args[0], args[1], args[2]);
                     break;
                 case 'getPropsShop':
                     result = await require('../services/commerce').getPropsShop();
@@ -2658,9 +2272,6 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'getSchedulers':
                     result = {
                         ...getSchedulerRegistrySnapshot(),
-                        // 活动级调度（每个活动一条任务）：面板/排障时能看到
-                        // 哪个活动在跑、哪个已因结束/下架被销毁、销毁原因是什么。
-                        activitySchedulers: require('../services/activity-scheduler-registry').getActivitySchedulerSnapshot(),
                     };
                     break;
                 case 'getDecorState':
@@ -2833,59 +2444,6 @@ async function getDailyGiftOverview(propagateErrors: boolean = false): Promise<a
     };
 }
 
-/**
- * 奶茶热销中：把「活动自动化」的真实调度状态折算成首页倒计时用的结构。
- * 旧版由活动自动检查循环提供；新版这些开关统一走 activity_automation_interval 定时任务，
- * 所以这里直接读该任务的下次到期时间，开关全关时返回 disabled，避免首页显示假倒计时。
- */
-const MILK_TEA_AUTOMATION_KEYS = [
-    'milk_tea_auto_open',
-    'milk_tea_share',
-    'milk_tea_share_daily',
-    'milk_tea_share_rewards',
-    'milk_tea_fund_rewards',
-    'milk_tea_cashier',
-    'milk_tea_wages',
-    'milk_tea_upgrade',
-    'milk_tea_craft',
-    'milk_tea_boost',
-    'milk_tea_interact',
-    'milk_tea_hire',
-    'milk_tea_seed_buy',
-    // 两个化肥开关是独立的调度动作；金币果/经验蘑菇种子只是购种的附加范围，
-    // 不是独立动作，主开关关闭时不应让首页显示「已有自动化待执行」。
-    'milk_tea_fertilizer_buy_normal',
-    'milk_tea_fertilizer_buy_organic',
-];
-
-function getMilkTeaAutoCheckStatus(): any {
-    const automation = getAutomation() || {};
-    const enabledActionCount = MILK_TEA_AUTOMATION_KEYS.filter(key => automation[key] === true).length;
-    const base = { intervalSec: 300, enabledActionCount, nextRunAt: null };
-    if (!enabledActionCount) return { ...base, state: 'disabled' };
-    let tasks: any[] = [];
-    try {
-        const snapshot = workerScheduler.getSnapshot ? workerScheduler.getSnapshot() : null;
-        tasks = Array.isArray(snapshot && snapshot.tasks) ? snapshot.tasks : [];
-    } catch {
-        tasks = [];
-    }
-    // 与老版一致：轮询、启动首轮、保存后一轮和三个事件唤醒都算「下一次触发」，取最近的。
-    const triggers = new Set([
-        'activity_automation_initial',
-        'activity_automation_interval',
-        'activity_automation_after_save',
-        'rain_poem_weather_renew',
-        'rain_poem_after_harvest',
-        'pet_diary_treasure_ready',
-    ]);
-    const nextRunAt = Math.min(...tasks
-        .filter(item => item && triggers.has(String(item.name)) && !item.running && Number(item.nextRunAt) > 0)
-        .map(item => Number(item.nextRunAt)));
-    if (!Number.isFinite(nextRunAt)) return { ...base, state: 'idle' };
-    return { ...base, state: 'scheduled', nextRunAt };
-}
-
 function syncStatus(force: boolean = false): void {
     if (!process.send && !parentPort) return;
 
@@ -2942,7 +2500,6 @@ function syncStatus(force: boolean = false): void {
         helpEnabled: automation.friend_help !== false,
         stealEnabled,
         friendEnabled: automation.friend !== false,
-        milkTea: getMilkTeaAutoCheckStatus(),
     };
     // 自家最近一块成熟作物的倒计时（evolution 概览页「最近收获」）；没有成熟计划时不下发。
     if (connected && getOwnFarmMaturityAtSec() > 0) {
