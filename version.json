@@ -1,12 +1,20 @@
 {
   "major": 3,
   "minor": 77,
-  "patch": 2,
-  "build": 599,
-  "version": "3.77.2",
-  "updatedAt": "2026-12-26T19:05:12.966Z",
+  "patch": 3,
+  "build": 600,
+  "version": "3.77.3",
+  "updatedAt": "2026-12-26T19:11:37.411Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.77.3",
+      "build": 600,
+      "date": "2026-12-27",
+      "summary": "只保留川蜀纪行：删除其余 11 个活动的完整链路（188 文件 / 4.6 万行）",
+      "commit": "—",
+      "type": "patch"
+    },
     {
       "version": "3.77.2",
       "build": 599,
