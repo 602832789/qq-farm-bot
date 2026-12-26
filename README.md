@@ -11,7 +11,7 @@
 <kbd>🌱 Node.js 20.19+</kbd> &nbsp; <kbd>📦 pnpm 10</kbd> &nbsp; <kbd>💚 Vue 3</kbd> &nbsp; <kbd>🐳 Docker Compose</kbd>
 
 <br><br>
-<img src="web/public/activity/star-festival/star-farm.png" width="320" alt="农场主题插画：绿植环绕的小屋与庭院">
+<img src="docs/images/star-farm.png" width="320" alt="农场主题插画：绿植环绕的小屋与庭院">
 
 [🌾 看看功能](#功能) · [🤖 AI 安装](#ai安装) · [🚜 源码部署](#源码部署) · [🐳 Docker 部署](#docker-部署) · [🔑 账号登录](#账号登录) · [📖 使用文档](#文档)
 
@@ -42,7 +42,7 @@
 <p>作物图鉴、超变图鉴与土地状态<br>等级、进度、收藏与属性加成一目了然</p>
 </td>
 <td align="center" width="33%">
-<img src="web/public/activity/star-festival/star-token.png" height="64" alt="活动道具图标">
+<img src="docs/images/star-token.png" height="64" alt="活动道具图标">
 <br><br><b>🎉 看看任务与活动</b>
 <p>任务、商城、背包与已适配活动<br>奖励预览、领取和兑换都能操作</p>
 </td>
