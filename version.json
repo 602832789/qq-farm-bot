@@ -1,12 +1,20 @@
 {
   "major": 3,
-  "minor": 76,
-  "patch": 18,
-  "build": 596,
-  "version": "3.76.18",
-  "updatedAt": "2026-12-26T17:10:54.667Z",
+  "minor": 77,
+  "patch": 0,
+  "build": 597,
+  "version": "3.77.0",
+  "updatedAt": "2026-12-26T17:39:45.714Z",
   "lastCommit": "—",
   "history": [
+    {
+      "version": "3.77.0",
+      "build": 597,
+      "date": "2026-12-27",
+      "summary": "精简活动素材：删除 459 个未接入运行链路的文件（B 方案第二批）",
+      "commit": "—",
+      "type": "minor"
+    },
     {
       "version": "3.76.18",
       "build": 596,

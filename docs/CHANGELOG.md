@@ -15,6 +15,7 @@
 
 | 版本 | 更新序号 | 日期 | 更新内容 | 提交 |
 | --- | --- | --- | --- | --- |
+| v3.77.0 | #597 | 2026-12-27 | 精简活动素材：删除 459 个未接入运行链路的文件（B 方案第二批） | — |
 | v3.76.18 | #596 | 2026-12-27 | 清理 0 引用活动素材并修复闪电图标 404（B 方案第一批） | — |
 | v3.76.17 | #595 | 2026-12-27 | 清理过期活动素材与孤儿数据（不影响运行） | — |
 | v3.76.16 | #593 | 2026-12-27 | 图片资源重压缩优化体积（不影响运行） | — |
@@ -443,6 +444,21 @@ flowchart TB
 ```
 
 ## 详细记录
+
+### 2026-12-27 · v3.77.0（#597） · 精简活动素材：删除 459 个未接入运行链路的文件（B 方案第二批）
+
+- **`web/public/activity/milk-tea/`：353 → 25 个文件（8.41MB → 1.02MB，删除 328 个）**。保留集按三条动态取值链路反向枚举得出，不是按文件名猜：
+  - `teaImage()` 字面量 7 个：`hamster-idle.png`、`icon_s4_boost.png`、`icon_s4_ticket.png`、`img_S4_rule1.png`、`img_s4Main_logo.png`、`img_s4TeaUI_tea.png`、`img_s4TeaUpLv_house.png`（`web/src/utils/milk-tea.ts:160` 的 `` `/activity/milk-tea/${name}.png` ``）。
+  - 后端配色配方 9 个：`icon_s4_milktea_1.png` … `icon_s4_milktea_9.png`。来源是 `core/src/services/milk-tea.ts:107` 与 `milk-tea-legacy.ts:112` 的 `recipeImageFromIcon()`，从 `drink_icon` 正则 `/(\w+)\/spriteFrame$/` 提取 `icon_s4_milktea_N` 后拼路径。
+  - 前端模板字符串 5 个：`icon_S4MyJob_interact_1.png` … `_5.png`（`` `icon_S4MyJob_interact_${interaction.interaction_id}` ``）。
+  - 另有 4 项非散图：`assets.json`、`workbench/tea-atelier.jpg`、`workbench/assets.json`、`workbench/art-prompt.txt`。**`assets.json`（172KB，349 条素材溯源表，含 CDN URL / cocosPath / rect / sha256）明确保留**——它是这批图的唯一溯源依据，删掉后就再也无法还原每张图来自哪个 cocos 资源的哪一块矩形。
+  - `MilkTeaShopDialogs.vue:125` 的 `:src="teaImage(drink.image || \`icon_s4_milktea_${drink.recipe_id}\`)"` 双来源（后端下发 `image` 与按 `recipe_id` 兜底）已分别覆盖，不存在第三种键名。
+- **`web/public/activity-assets/pet-diary/`：159 → 28 个文件（7.0MB → 1.0MB，删除 131 个）**。保留 28 项 = `pet-diary-assets.json` 映射的 27 个 `.webp` + `ActivityDirectoryPage.vue:283` 硬编码的 `S3Open_dog_1.png`。
+  - 删除族：`img_s3BattlePass_*`、`img_s3PhotoWall_*`、`img_s3Treasure_*`、`img_s3main_*`、`img_S3Jieqi_*`、`img_S3Shop_*`、`img_S3Open_bg`、`img_exchange_item*`、以及 11 个 `scene-*` 背景图。
+  - `scene-*` 可安全删除的依据：`PetDiaryPage.vue` 全篇使用后端下发字段渲染，没有任何 `background-image` 或静态图片路径；`git grep` 对 5 个 `scene-` 前缀 0 命中。
+- **为什么运行时不会出现空图**：`core/src/services/activity-center/pet-diary.ts` 的 `localImage()` 用 `assetPaths` Map（仅 27 条，由 `pet-diary-assets.json` 构建）做查表，`json(g.desc).res` 与 `desc.photo` 两处数据来自服务器，键值不在表内时一律返回空串——本来就不会落到被删文件上；`charmDto` 的 `config?.icon_path` 同理。换言之被删的 131 个文件在运行时从未被拼进任何 URL。
+- **结果**：跟踪文件 5708 → **5249**（删除 459 个）；两目录合计 16.2MB → 2.0MB。原件与 `deleted-manifest.json` 归档至 `.local-private/archived-20261227-013508/B-plan-rest/`（460 项 / 16MB）。
+- **验证链**：`core` 的 `tsc --noEmit` exit 0 → 前端 `vite build` ✓ 33.06s exit 0 → 构建产物逐文件比对：`activity/milk-tea/` 23 项、`activity-assets/pet-diary/` 28 项，与引用集**零缺失、零多余** → 归档抽查 20 个文件 sha256 全部与删除前一致。
 
 ### 2026-12-27 · v3.76.18（#596） · 清理 0 引用活动素材并修复闪电图标 404（B 方案第一批）
 
