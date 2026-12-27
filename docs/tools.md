@@ -1,20 +1,42 @@
 # 工具脚本
 
-`tools/` 收录游戏配置、图片下载和协议抓包分析脚本。下载脚本只使用 Node.js 内置模块；协议分析脚本还会复用 `core` 的依赖、协议定义和已编译模块。
+`tools/` 收录构建打包、部署运维、游戏资源同步与协议辅助脚本。所有脚本保持平铺路径以兼容现有部署脚本与发布流水线，命令默认在仓库根目录执行。
 
 ## 脚本索引
 
+### 构建与发版
+
+| 脚本 / 目录 | 用途 |
+| --- | --- |
+| `clean-dist.cjs` | 清理各工作区编译产物目录（`dist/`） |
+| `record-build.cjs` | 记录内核编译指纹与宿主版本信息 |
+| `package-release.cjs` | 打包 Linux x64 / macOS x64 / macOS arm64 独立可执行文件 |
+| `build-win-gui.cjs` + `win-launcher/` | 本地编译并封装 Windows 单文件无黑框图形化 `Farm-Helper.exe`（含内置运行环境、4 套材质与 Windows 原生通知桥接） |
+| `check-release-runtime.cjs` | 对独立可执行文件或 Docker 运行实例执行只读启动自检 |
+
+### 部署与运维
+
 | 脚本 | 用途 |
 | --- | --- |
-| `build-win-gui.cjs` | 编译并封装 Windows 单文件无黑框图形化 `Farm-Helper.exe`（含内置运行环境与 Windows 原生通知桥接） |
-| `download-game-config.js` | 从微信小程序 CDN 定位、下载并校验游戏 JSON 配置 |
-| `check-game-config.cjs` | 比对候选配置与仓库数据，校验差异及引用 |
-| `download-game-images.js` | 根据游戏配置和 Cocos manifest 下载准确的 PNG 资源 |
-| `decode-latest-protocols.js` | 解码选定的 WebSocket 抓包并保留未知 protobuf 字段 |
-| `decode-shop-protocols.js` | 解码神秘商人、商城列表、购买响应及相关通知 |
-| `audit-qingmei-flow.js` | 按时间顺序输出青梅活动抓包的精简审计记录 |
+| `service-control.mjs` | 源码部署启停、状态检查、在线更新与回滚核心控制器（由 `start.sh` / `stop.sh` / `status.sh` / `update.sh` / `rollback.sh` / `clean.sh` 调用） |
+| `state-backup.cjs` | 数据目录与运行状态的 AES-256-GCM 加密备份、校验与恢复 |
+| `copy-deployment.cjs` | 复制源码部署目录（排除临时运行锁与缓存文件） |
 
-所有命令均在仓库根目录执行。
+### 游戏配置与资源同步
+
+| 脚本 | 用途 |
+| --- | --- |
+| `download-game-config.js` | 从微信小程序 CDN 定位、下载并校验游戏 JSON 配置（仅用 Node.js 内置模块） |
+| `check-game-config.cjs` | 比对候选配置与仓库数据，校验主键、引用与数值差异 |
+| `download-game-images.js` | 根据游戏配置与 Cocos manifest 精确下载作物、物品与动物 PNG 资源 |
+| `download-mutant-images.js` | 下载变异果实与特殊状态图片资源 |
+
+### 协议与登录辅助
+
+| 脚本 | 用途 |
+| --- | --- |
+| `analyze-keepalive-capture.js` | 对保活与登录握手抓包执行脱敏协议兼容性对比（同时供后端单测复用） |
+| `wx-import-identity.cjs` | 从官方客户端抓包 HAR 导入微信扫码通道所需的设备指纹配置 |
 
 ## 发布产物验证
 
@@ -201,38 +223,3 @@ node tools/download-game-images.js --help
 - 下载或替换失败：保留原文件。
 
 工具不会删除输出目录中已有的额外图片。
-
-## 协议抓包分析
-
-这些脚本需要先安装工作区依赖并编译后端，因为它们会加载 `protobufjs` 和 TSDK 运行时：
-
-```bash
-pnpm install
-pnpm build:core
-```
-
-### 通用协议解码
-
-```bash
-pnpm -C core exec node ../tools/decode-latest-protocols.js "D:\path\to\captures"
-```
-
-脚本会读取目录中的 `.bin` WebSocket 帧，解码背包、物品使用、任务、赛季和活动操作等已选协议，同时输出无法匹配到类型的原始 protobuf 字段。
-
-### 商城协议解码
-
-```bash
-pnpm -C core exec node ../tools/decode-shop-protocols.js "D:\path\to\captures"
-```
-
-用于核对神秘商人、商城列表、商品购买、背包变更和商城刷新通知。输出中的 `roundtrip: true` 表示消息解码后重新编码的字节与原业务 body 一致。字段说明见[商城协议文档](shop-protocols.md)。
-
-### 青梅活动流程审计
-
-```bash
-pnpm -C core exec node ../tools/audit-qingmei-flow.js "D:\path\to\captures" "ws_202608121522"
-```
-
-脚本按文件顺序输出青梅酿酒和分享流程的关键请求、响应、错误码、活动轮次及未知字段，适合对照一次完整操作链路。
-
-> 抓包可能包含账号凭据、网关 Token 和游戏数据。分析前应保存副本，输出或提交日志前应先清理敏感信息。

@@ -72,6 +72,7 @@ cleanup.bat
 # Local protocol captures and generated runtime analysis
 protocol-captures/
 /docs/performance-analysis/
+/tools/local/
 
 /runtime/
 /releases/
@@ -82,3 +83,5 @@ protocol-captures/
 /.agents/
 /ANTIGRAVITY_HANDOFF.md
 /ARCHITECTURE_REVIEW.md
+/DESIGN.md
+/docs/functional-specification.md
