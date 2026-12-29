@@ -85,7 +85,7 @@ async function signedRequest(endpoint: string, value: unknown, cookies?: WxCrede
     try {
         response = await fetch(BASE + endpoint, { method: 'POST', body, headers, redirect: 'error', signal: AbortSignal.timeout(35000) });
     } catch { throw new WxCredentialStageError('微信授权服务暂时无法连接', stage, null); }
-    // HTTP 403 可能是上游临时风控/网关拒绝，不直接注销已保存凭据；仅 401 或明确业务拒绝视为授权失效。
+    // HTTP 403 可能是服务端临时风控/网关拒绝，不直接注销已保存凭据；仅 401 或明确业务拒绝视为授权失效。
     if (response.status === 401) throw new WxAuthorizationExpired('微信授权已失效，请重新扫码', { wxStage: stage, wxCode: 401 });
     if (!response.ok) throw new WxCredentialStageError(`微信授权服务暂时不可用 (HTTP ${response.status})`, stage, response.status);
     let data: any;

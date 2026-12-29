@@ -89,7 +89,7 @@ function forCurrentAccount() {
         if(retained.length!==records.length)save(retained);
         return records.length-retained.length;
     }
-    // 调用方已持有上游自动操作锁，整个报价与写入共用同一串行任务。
+    // 调用方已持有服务端自动操作锁，整个报价与写入共用同一串行任务。
     return { withLock: <T>(run: () => Promise<T>) => run(), spend, reserved, pending, acknowledge, reconcile };
 }
 

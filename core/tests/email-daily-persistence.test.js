@@ -195,7 +195,7 @@ test('损坏的当日状态必须暴露读取错误，后续调用也不能绕�
     assert.equal(h.methods.length, 2);
 });
 
-test('上游 Worker 的登录与跨日强制任务遵守邮箱时刻，同日整点只运行邮箱', async (t) => {
+test('服务端 Worker 的登录与跨日强制任务遵守邮箱时刻，同日整点只运行邮箱', async (t) => {
     const h = emailHarness(t);
     const email = h.load();
     const filename = path.resolve(__dirname, '../dist/core/worker.js');
