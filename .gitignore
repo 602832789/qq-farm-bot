@@ -6,6 +6,7 @@ bun.lock
 /dist/
 
 # Local environment overrides
+.env
 .env.local
 .env.*.local
 /.env.*
@@ -17,9 +18,9 @@ core/client.js
 
 # Runtime data (contains user credentials and logs)
 core/data/
-/farm-helper-data/
-/farm-helper-logs/
-/farm-helper-runtime/
+/qq-farm-bot-data/
+/qq-farm-bot-logs/
+/qq-farm-bot-runtime/
 
 # Debug/test scripts
 core/scripts/

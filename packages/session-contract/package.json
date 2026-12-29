@@ -1,7 +1,7 @@
 {
-  "name": "@farm-helper/session-contract",
+  "name": "@qq-farm-bot/session-contract",
   "version": "1.0.0",
-  "description": "Shared IPC protocol, runtime paths, and process locks for Farm-Helper session-host and backend",
+  "description": "Shared IPC protocol, runtime paths, and process locks for QQ-Farm-Bot session-host and backend",
   "license": "SEE LICENSE IN ../../LICENSE",
   "private": true,
   "type": "commonjs",

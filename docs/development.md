@@ -8,7 +8,7 @@
 | 后端 | Node.js、TypeScript、Express。Express 提供管理 API，Socket.IO 向面板推送账号状态和日志，Winston 记录服务端日志。 |
 | 游戏连接与账号任务 | `ws` 建立游戏 WebSocket 连接，`protobufjs` 编解码 Protobuf 消息。Node.js 子进程和 Worker 线程承载账号任务及游戏连接，独立会话宿主通过本地 IPC 与后端通信。 |
 | 数据存储 | 账号及设置保存在实例的本地数据目录。 |
-| 构建与发布 | pnpm Workspace 管理多包仓库，Turborepo 调度构建任务。Docker Compose 用于容器部署，`tools/build-win-gui.cjs` 构建 Windows 单文件无黑框图形化 `Farm-Helper.exe`，`pkg` 用于生成 Linux/macOS 独立可执行文件。 |
+| 构建与发布 | pnpm Workspace 管理多包仓库，Turborepo 调度构建任务。Docker Compose 用于容器部署，`tools/build-win-gui.cjs` 构建 Windows 单文件无黑框图形化 `QQ-Farm-Bot.exe`，`pkg` 用于生成 Linux/macOS 独立可执行文件。 |
 | 开发与检查 | ESLint 检查代码，`tsc` 和 `vue-tsc` 检查类型，前后端测试使用 Node.js 内置的 `node:test`。 |
 
 ## 项目结构
@@ -16,7 +16,7 @@
 Web 面板调用后端 API 管理账号，通过 Socket.IO 接收状态和日志。后端为各账号启动独立 Worker 执行业务任务。配置了独立会话宿主时，由宿主维持游戏连接，Worker 通过本地通信接入。
 
 ```text
-Farm-Helper/
+QQ-Farm-Bot/
 ├── core/                       # 后端与游戏连接
 │   ├── src/
 │   │   ├── controllers/        # 面板 API、鉴权和实时通信
@@ -38,7 +38,7 @@ Farm-Helper/
 ├── napcat/                     # 可选 Docker 伴生 NapCat 容器与内置 qq-miniapp-openauth 插件
 ├── tools/                      # 部署管理、Windows 图形化启动器、资源下载和协议分析
 │   ├── win-launcher/           # Windows 单文件无黑框图形化启动器源码（WPF + 4 套材质 + 原生通知 + 系统托盘）
-│   └── build-win-gui.cjs       # Windows 单文件图形化 Farm-Helper.exe 打包脚本
+│   └── build-win-gui.cjs       # Windows 单文件图形化 QQ-Farm-Bot.exe 打包脚本
 ├── docs/                       # 功能说明、专题文档和脱敏截图
 ├── docker-compose.yml          # 双服务及可选 napcat profile 部署配置
 ├── pnpm-workspace.yaml         # 工作区配置
@@ -74,7 +74,7 @@ pnpm build
 | `pnpm build:web` / `pnpm build:core` | 分别构建网页和后端。 |
 | `pnpm -C web build:compressed` / `pnpm -C web build:analyze` | 构建时额外输出预压缩文件或包体分析报告。 |
 | `pnpm -C core test` / `pnpm -C web test` | 分别执行后端和前端测试。 |
-| `pnpm package:win-gui` | 构建 Windows 单文件无黑框图形化 `Farm-Helper.exe`（输出至 `releases/Farm-Helper.exe`）。 |
+| `pnpm package:win-gui` | 构建 Windows 单文件无黑框图形化 `QQ-Farm-Bot.exe`（输出至 `releases/QQ-Farm-Bot.exe`）。 |
 | `pnpm package:release` | 生成各平台的独立可执行文件。 |
 
 ### 清理工作区
@@ -102,4 +102,4 @@ pnpm build
 
 ## 使用许可
 
-本项目自有代码适用根目录 [LICENSE](../LICENSE) 中的《经典农场助手（Farm-Helper）非商业使用许可》，仅允许为个人非商业目的或向本仓库提交 Pull Request 而查看、下载、Fork 与修改。
+本项目自有代码适用根目录 [LICENSE](../LICENSE) 中的《非商业使用许可》，仅允许为个人非商业目的或向本仓库提交 Pull Request 而查看、下载、Fork 与修改。

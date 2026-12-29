@@ -265,7 +265,7 @@ test('sidebar dropdown stacking stays unbroken, segmented controls use concentri
   assert.doesNotMatch(dashboardSrc, /class="overview-button"/)
   assert.match(dashboardSrc, /<BaseButton/)
 
-  const launcherSrc = readFileSync(new URL('../../tools/win-launcher/FarmHelperLauncher.cs', import.meta.url), 'utf8')
+  const launcherSrc = readFileSync(new URL('../../tools/win-launcher/QQFarmBotLauncher.cs', import.meta.url), 'utf8')
   assert.match(launcherSrc, /CornerRadius'\s+Value='20'/)
   assert.match(launcherSrc, /surfaceTheme/)
   assert.match(launcherSrc, /twilight/)

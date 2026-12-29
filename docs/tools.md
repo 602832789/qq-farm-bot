@@ -11,7 +11,7 @@
 | `clean-dist.cjs` | 清理各工作区编译产物目录（`dist/`） |
 | `record-build.cjs` | 记录内核编译指纹与宿主版本信息 |
 | `package-release.cjs` | 打包 Linux x64 / macOS x64 / macOS arm64 独立可执行文件 |
-| `build-win-gui.cjs` + `win-launcher/` | 本地编译并封装 Windows 单文件无黑框图形化 `Farm-Helper.exe`（含内置运行环境、4 套材质与 Windows 原生通知桥接） |
+| `build-win-gui.cjs` + `win-launcher/` | 本地编译并封装 Windows 单文件无黑框图形化 `QQ-Farm-Bot.exe`（含内置运行环境、4 套材质与 Windows 原生通知桥接） |
 | `check-release-runtime.cjs` | 对独立可执行文件或 Docker 运行实例执行只读启动自检 |
 
 ### 部署与运维
@@ -40,12 +40,12 @@
 
 ## 发布产物验证
 
-Linux 与 macOS 三个平台的可执行文件由 GitHub Actions 发布任务打包并执行独立运行验证；Windows 单文件图形化版本 `Farm-Helper.exe` 在本地通过 `pnpm package:win-gui` 打包并验证。独立运行验证会把文件复制到临时目录启动，核对面板脚本、内置物品配置、同级数据目录与内置工作进程，测试数据只写入临时目录。
+Linux 与 macOS 三个平台的可执行文件由 GitHub Actions 发布任务打包并执行独立运行验证；Windows 单文件图形化版本 `QQ-Farm-Bot.exe` 在本地通过 `pnpm package:win-gui` 打包并验证。独立运行验证会把文件复制到临时目录启动，核对面板脚本、内置物品配置、同级数据目录与内置工作进程，测试数据只写入临时目录。
 
 Windows 本地可在仓库根目录用 CMD 验证新打包的单文件图形化启动器（复制到空目录测试冷/热启动与原生通知）：
 
 ```cmd
-releases\Farm-Helper.exe --smoke-test
+releases\QQ-Farm-Bot.exe --smoke-test
 ```
 
 Docker 发布任务先等待 Compose 两个服务通过健康检查，再用 `node tools/check-release-runtime.cjs http 3007 --require-session-host` 核对本机面板、脚本、物品配置和登录要求，并确认面板能连到会话宿主。独立面板可省略 `--require-session-host`。该模式只发起读取请求。

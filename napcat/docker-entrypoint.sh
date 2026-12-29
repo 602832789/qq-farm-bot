@@ -19,7 +19,7 @@ fi
 
 rm -rf /app/napcat/plugins/qq-miniapp-openauth
 mkdir -p /app/napcat/plugins
-cp -a /opt/farm-helper/qq-miniapp-openauth /app/napcat/plugins/
+cp -a /opt/qq-farm-bot/qq-miniapp-openauth /app/napcat/plugins/
 
 if ! grep -Fq '"qq-miniapp-openauth"' /app/napcat/napcat.mjs; then
   grep -Fq '"napcat-plugin-qce"' /app/napcat/napcat.mjs || {

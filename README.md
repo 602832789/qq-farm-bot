@@ -1,146 +1,211 @@
-<p align="center">
-  <img src="web/public/icon.png" width="112" height="112" alt="经典农场助手">
-</p>
+<div align="center">
 
-<h1 align="center">经典农场助手</h1>
+<img src="web/public/icon.png" width="72" alt="QQ Farm Bot 农场图标">
 
-<p align="center">
-  多账号打理农场与牧场，按自己的节奏巡查、种养和照顾好友。<br>
-  成熟前派宠物看护，空闲时准备旅行，把日常任务、库存与通知放到同一个面板。
-</p>
+# QQ Farm Bot
 
-<p align="center">
-  <a href="https://github.com/602832789/qq-farm-bot/releases/latest"><strong>下载最新正式版</strong></a>
-  &nbsp;·&nbsp; <a href="#docker-compose">Docker 部署</a>
-  &nbsp;·&nbsp; <a href="docs/features.md">功能与截图</a>
-  &nbsp;·&nbsp; <a href="CHANGELOG.md">更新日志</a>
-</p>
+**把日常农活交给小帮手，给每一次丰收留点期待。**
 
-![经典农场助手新版农场概览，账号名为测试](docs/images/current/farm-overview.jpg)
+多账号管理 · 日常农活 · 作物图鉴 · Web 控制面板
 
-## 功能概览
+<kbd>🌱 Node.js 20.19+</kbd> &nbsp; <kbd>📦 pnpm 10</kbd> &nbsp; <kbd>💚 Vue 3</kbd> &nbsp; <kbd>🐳 Docker Compose</kbd>
 
-全新光学液态玻璃控制中心，按原版游戏心智将农场、牧场与餐厅划分为「游戏日常」「自动托管」「系统管理」三层架构。顶部支持「农场 / 牧场 / 餐厅」一键瞬切与三空间活动独立分流；首页采用 6 大模块自由编排看板，自动控制采用三列等高卡片网格，支持 4 套表面材质（清霜薄荷、晴空琉璃、素雅云灰、松影暮夜）、6 套强调色（深浅独立记忆）与独立外观实时调参。
+<br><br>
+<img src="docs/images/star-farm.png" width="320" alt="农场主题插画：绿植环绕的小屋与庭院">
 
-| 打理农牧场与餐厅 | 好友与宠物 | 查看与管理 |
-| --- | --- | --- |
-| 按账号设置种植、养殖、施肥与餐厅巡查策略 | 偷取、帮忙、密友互助、分组、禁偷与好友偷师 | 仓库、三空间图鉴、珍藏室、节令日历与收益分析 |
-| 批量操作、静默时段、大小号收获联动 | 护主犬好友专属帮忙与独立巡查间隔 | 6 大可编排首页模块、运行监控与多模块日志筛选 |
-| 背包智能比较、全量优先种子、顺序轮养、自动上菜补货 | 宠物看护喂食、装扮与精细化宠物旅行 | 农场/牧场/餐厅活动一键领奖、商店、闪耀装扮与装修 |
+[🌾 看看功能](#功能) · [🤖 AI 安装](#ai安装) · [🚜 源码部署](#源码部署) · [🐳 Docker 部署](#docker-部署) · [🔑 账号登录](#账号登录) · [📖 使用文档](#文档)
 
-微信扫码支持应用宝、手游助手与腾讯电脑管家，已保存授权支持掉线自动重连、持续续期提醒及重启后自动恢复；QQ 支持手动 Code 登录与管理员开启的 QQ 扫码登录（支持可选 **Docker 伴生 NapCat 容器 + 内置 OpenAuth 插件**，同时保留外接 NapCat 网关）。面板同时提供用户与卡密管理（注册卡支持配置初始账号额度）、验证器二次验证、双栏多渠道通知、结构化安全审计与全链路运行日报。
+</div>
 
-页面截图与操作细节见[功能与截图](docs/features.md)，验证范围见[使用限制](docs/feature-expansion.md)。
+> [!WARNING]
+> 本项目仅供学习和研究。自动化操作可能违反游戏服务条款，账号限制、数据丢失等风险由使用者自行承担。请勿用于商业运营、破坏游戏公平性或其他违法违规用途。
 
-## 开始使用
+> [!IMPORTANT]
+> 首次启动会创建默认管理员 `admin` / `admin`，Web 面板默认端口 `3007`。登录后请立即修改密码，不要把未加防护的管理端口直接暴露到公网。
 
-| 运行方式 | 环境要求 |
-| --- | --- |
-| 独立可执行文件 | Windows x64、Linux x64、macOS Intel 或 Apple 芯片，运行机器无需另装 Node.js。 |
-| Docker | Docker 与 Docker Compose v2，镜像支持 Linux amd64、arm64。 |
-| 源码 | Node.js 22.12 及以上版本（推荐 22.24.0 LTS）、pnpm 10.30.2；Git 用于获取与更新源码，Linux 管理脚本需要 Bash。 |
+基于 Node.js 的 QQ 农场自动化工具：TypeScript 后端直接对接游戏 WebSocket 与 Protobuf 协议，Vue 3 单页面板兼顾桌面与移动端。账号、策略、日志和数据都保存在本机，不依赖任何第三方托管服务。
 
-面板默认端口为 `3007`。首次登录、扫码、后台运行及升级步骤见[部署指南](docs/deployment.md)。
+<a name="功能"></a>
 
-### 下载运行
+## 🌾 能做什么
 
-从 [Releases](https://github.com/602832789/qq-farm-bot/releases/latest) 选择对应系统文件。Windows 下载单文件图形化版 `Farm-Helper.exe`，无需解压、无需安装 Node.js，直接双击运行（无命令行黑框，支持修改端口、开关局域网共享、一键启动/停止，并将面板通知同步推送至 Windows 原生通知中心），默认地址 `http://127.0.0.1:3007`。
-
-> **提示**：Windows 单文件版**首次启动需解压内置运行环境，耗时约 3～10 秒**，界面会显示初始化进度；之后再次启动将直接秒开，无需重复等待。
-
-其他平台的启动命令见[部署指南](docs/deployment.md)。
-
-### Docker Compose
-
-```bash
-git clone https://github.com/602832789/qq-farm-bot.git
-cd Farm-Helper
-docker compose pull
-docker compose up -d --no-build
-docker compose ps
-```
-
-打开 `http://服务器IP:3007`。默认镜像为 `602832789/farm-helper:latest`，面板与会话宿主使用同一镜像。修改 `.env` 中的 `PORT` 可调整宿主机端口。
-
-如需启用内置 **Docker 伴生 NapCat 容器**支持 QQ 扫码登录（默认不启动、零额外开销），可执行：
-
-```bash
-docker compose --profile napcat up -d --build
-```
-
-升级沿用原 Compose 项目名、挂载目录和数据卷。固定版本、群晖迁移及从源码构建镜像见[部署与升级](docs/deployment.md#docker-更新与镜像迁移)。
-
-### 源码运行
-
-```bash
-git clone https://github.com/602832789/qq-farm-bot.git
-cd Farm-Helper
-corepack enable
-pnpm install --frozen-lockfile
-pnpm dev
-```
-
-打开 `http://localhost:3007`。前后端分开开发、类型检查和构建命令见[开发参考](docs/development.md)。
-
-## 环境变量
-
-| 变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `ADMIN_PORT` | `3007` | 源码与独立文件的面板端口，通过进程环境变量或 Windows 启动器界面设置。 |
-| `ADMIN_HOST` | `0.0.0.0` | 面板监听地址（`127.0.0.1` 仅本机，`0.0.0.0` 允许局域网访问）；Windows 启动器默认仅本机，可一键切换局域网共享。 |
-| `PORT` | `3007` | Compose 宿主机映射端口。 |
-| `FARM_IMAGE` | `602832789/farm-helper:latest` | 两个 Compose 服务共用的镜像，可固定发布版本。 |
-| `TZ` | `Asia/Shanghai` | Compose 容器时区（游戏任务与日常巡查统一采用北京时间）。 |
-| `FARM_DATA_DIR` | 见下表 | 自定义后端数据目录。 |
-| `FARM_RUNTIME_DIR` | 源码默认根目录 `runtime/` | 会话与部署运行目录，迁移时和数据一起保留。 |
-| `FARM_ADMIN_INITIAL_PASSWORD` | 由部署者设置 | 初始化管理员密码。 |
-| `FARM_UPDATE_CHECK_URL` | 空（自动使用内置多源降级） | 可选，自定义版本检查 JSON 地址，适用于网络受限环境。 |
-| `FARM_PANEL_PUBLIC_URL` | 空 | 重新登录通知使用的面板访问地址。 |
-| `LOG_LEVEL` | `info` | 后端日志级别。Compose 覆盖时加入服务的 `environment`。 |
-
-根目录 `.env` 用于 Compose 插值。可从 [环境变量示例](.env.example) 复制一份 `.env.local`，通过 `docker compose --env-file .env.local …` 加载本地配置。源码与独立文件使用进程环境变量，例如 Windows CMD 的 `set ADMIN_PORT=3008`。
-
-账号策略、静默时段、通知渠道和宠物设置见[面板配置](docs/settings.md)。镜像源码构建变量见[部署指南](docs/deployment.md#从源码构建镜像)。
-
-## 数据与备份
-
-| 运行方式 | 默认位置 |
-| --- | --- |
-| 源码 | 数据在 `core/data/`，运行状态在根目录 `runtime/`。 |
-| Docker Compose | 数据、日志和运行状态分别保存在 `farm-helper-data`、`farm-helper-logs`、`farm-helper-runtime` 卷。 |
-| 独立可执行文件 | 程序同级的 `data/` 与 `runtime/`。 |
-
-迁移前停止面板与会话宿主，成套保存数据和运行目录。使用加密备份时单独保存备份密钥。具体命令见[备份与恢复](docs/tools.md#备份与恢复)。
-
-## 项目文档
-
-| 了解与使用 | 部署与维护 |
-| --- | --- |
-| [功能与截图](docs/features.md) · [配置指南](docs/settings.md) | [部署与升级](docs/deployment.md) · [开发参考](docs/development.md) |
-| [使用限制与验证范围](docs/feature-expansion.md) | [工具与专题索引](docs/README.md) · [更新日志](CHANGELOG.md) |
-
----
-
-<h2 align="center">支持项目</h2>
-
-<p align="center"><strong>谢谢你使用经典农场助手！</strong></p>
-
-<p align="center">
-  如果它帮你省下了打理农场和牧场的时间，欢迎送我点token。<br>
-  你的支持会用在后续的开发、测试和维护上。
-</p>
-
-<table align="center">
-  <tbody>
-    <tr>
-      <td align="center"><a href="docs/images/sponsor/wechat-pay.jpg"><img src="docs/images/sponsor/wechat-pay.jpg" alt="微信支付捐赠二维码" width="180"></a></td>
-      <td align="center"><a href="docs/images/sponsor/alipay.jpg"><img src="docs/images/sponsor/alipay.jpg" alt="支付宝捐赠二维码" width="180"></a></td>
-    </tr>
-  </tbody>
+<table>
+<tr>
+<td align="center" width="33%">
+<img src="core/src/gameConfig/seed_images_named/10007_浇水_icon_watering.png" height="64" alt="浇水壶图标">
+<br><br><b>🌱 打理日常农活</b>
+<p>收获、种植、浇水、除草、除虫<br>自动施肥、批量操作与多种种植策略</p>
+</td>
+<td align="center" width="33%">
+<img src="core/src/gameConfig/seed_images_named/42254.png" height="64" alt="作物图鉴图标">
+<br><br><b>🌻 认识每株作物</b>
+<p>作物图鉴、超变图鉴与土地状态<br>等级、进度、收藏与属性加成一目了然</p>
+</td>
+<td align="center" width="33%">
+<img src="docs/images/star-token.png" height="64" alt="活动道具图标">
+<br><br><b>🎉 看看任务与活动</b>
+<p>任务、商城、背包与已适配活动<br>奖励预览、领取和兑换都能操作</p>
+</td>
+</tr>
 </table>
 
-<p align="center">也感谢每一位点 Star、反馈问题、分享使用体验的朋友。</p>
+- 👨‍🌾 **照看多座农场**：账号独立运行、分别配置策略与间隔，支持启停、状态监控、实时日志和下线提醒。
+- 🤝 **串门与帮忙**：自动拜访好友、帮忙与偷菜，支持好友黑名单、安静时段和互动经验上限。
+- 🎒 **背包与交易**：查看和使用背包物品，浏览商城限购与折扣并执行购买。
+- ⚙️ **Web 控制面板**：概览、个人、活动、好友、分析、商城与设置等页面，Socket.IO 实时状态，桌面与移动端均已适配。
+
+活动支持随游戏更新而变化，部分活动仅提供只读展示；可用的领取与兑换操作以面板为准。
+
+<a name="ai安装"></a>
+
+## 🤖 让 AI 帮你安装
+
+不想逐项配置？把下面这段话发给能操作本机终端的 AI 助手（Claude Code、Codex、Cursor、WorkBuddy 等），让它先读仓库里的说明，再完成安装和验证：
+
+```text
+请帮我在当前机器安装 GitHub 项目 602832789/qq-farm-bot。
+
+先克隆仓库，阅读根目录 README.md，按「源码部署」章节执行：
+1. 检查 Node.js >= 20.19、pnpm 10.x，缺失时用 corepack enable 启用；
+2. 执行 pnpm install 与 pnpm build:web；
+3. 后台常驻启动：Linux/macOS 用 bash ./start.sh，Windows 用 start.bat；
+   确认 3007 端口已监听、日志无报错；
+4. 告诉我访问地址、进程怎么停、运行数据存在哪个目录；
+5. 提醒我首次登录用 admin / admin，并在面板里改掉默认密码。
+
+注意：不要删除仓库根目录的 .npmrc（node-linker=hoisted），
+否则 core 的 tsc 会因 TS2742 无法推断类型而构建失败。
+```
+
+助手会复用已有依赖和构建产物，只重建缺失或过期的部分；修改密码、微信扫码和账号登录仍由你在面板里完成。
+
+<a name="源码部署"></a>
+
+## 🚜 源码部署
+
+需要 Node.js 20.19+、Git 和 pnpm 10（本项目锁定 `10.30.2`），推荐 Node.js 24 LTS 或 22 LTS。
+
+> [!NOTE]
+> 本仓库是私密仓库，clone 与 pull 都需要认证：SSH 用 `git@github.com:602832789/qq-farm-bot.git`（需先配好密钥）；走 HTTPS 则在提示时填写个人访问令牌（PAT，需 `repo` 读权限）。
+
+```bash
+git clone git@github.com:602832789/qq-farm-bot.git
+cd qq-farm-bot
+
+corepack enable
+corepack prepare pnpm@10.30.2 --activate
+pnpm install
+pnpm build:web
+pnpm dev:core
+```
+
+启动后访问 `http://localhost:3007`，用 `admin` / `admin` 登录。
+
+| 场景 | 做法 |
+| --- | --- |
+| 后台常驻（Linux / macOS） | `bash ./start.sh`，日志 `tail -f app_dev.log`，停止 `bash ./stop.sh` |
+| 后台常驻（Windows） | 双击 `start.bat`，用 `stop.bat` 停止 |
+| 完整重建 | `bash ./start.sh --rebuild` |
+| 开发模式 | 两个终端分别跑 `pnpm dev:web` 与 `pnpm dev:core` |
+| 免装 Node.js | 从 [Releases](https://github.com/602832789/qq-farm-bot/releases)（仅仓库成员可见）下载二进制，或执行 `pnpm package:release` 自行构建 |
+
+`pnpm dev:core` 只启动后端，需先构建一次前端；`pnpm dev` 会先构建前端再启动后端。更新时先停服务，`git pull --ff-only` 后重新执行 `pnpm install` 与 `pnpm build:web`。
+
+> [!TIP]
+> 根目录 `.npmrc` 的 `node-linker=hoisted` 让 `node_modules` 使用扁平布局。删除后 `tsc` 会因 TS2742 无法推断 Express 类型而中断 `core` 构建，请保留它。
+
+<a name="docker-部署"></a>
+
+## 🐳 Docker 部署
+
+需要 Git 和 Docker Compose。
+
+```bash
+git clone git@github.com:602832789/qq-farm-bot.git
+cd qq-farm-bot
+docker compose up -d --build
+```
+
+启动后访问 `http://localhost:3007`，用 `admin` / `admin` 登录，并立即修改默认密码。
+
+| 项目 | 位置 |
+| --- | --- |
+| 管理面板 | 端口 `3007`，由根目录 `.env` 的 `PORT` 控制宿主机映射（该文件不入库，需 `cp .env.example .env` 后修改；不建也能启动，默认即 3007） |
+| 持久化数据 | `qq-farm-data` 命名卷（容器内 `/app/core/data`） |
+| 运行日志 | `qq-farm-logs` 命名卷 |
+
+常用操作：
+
+```bash
+docker compose ps          # 查看运行状态
+docker compose logs -f     # 查看实时日志
+docker compose down        # 停止并移除容器
+```
+
+`docker compose down` 不会删除命名卷；加 `-v` 会连账号数据一起删掉，请勿使用。备份与迁移见[数据与备份](#数据)。
+
+QQ 扫码登录所需的 NapCat 服务默认不随 Compose 启动，需要时用 `napcat/Dockerfile` 自行构建。其余环境变量与构建参数见 `.env.compose.example` 与 `docker-compose.yml`。
+
+<a name="账号登录"></a>
+
+## 🔑 账号登录
+
+1. 打开面板，用 `admin` / `admin` 登录，先到「设置 → 系统设置」修改管理员密码。
+2. 在「添加账号」选择登录方式，配置种植、自动化与好友策略。
+3. 启动账号，在概览页确认连接状态、农场数据和实时日志。
+
+| 方式 | 说明 |
+| --- | --- |
+| 抓包 Code | 填入游戏 Code，或粘贴包含 Code 的 WebSocket 地址 |
+| 微信扫码 | 面板内直接扫码授权，无需另行部署扫码服务 |
+| QQ 扫码 | 需自建 [qq-miniapp-auth](https://github.com/liyangpengs/qq-miniapp-auth) 服务，并在登录设置里填写地址与接口签名 |
+
+Code 有时效性，登录失败时先重新获取或重新扫码。QQ 扫码所需 NapCat 容器见 `napcat/` 目录。
+
+<a name="命令"></a>
+
+## 🛠️ 常用命令
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm dev:core` | 启动后端和已构建的面板 |
+| `pnpm dev:web` | 启动前端开发服务器 |
+| `pnpm build:web` | 构建前端 |
+| `pnpm lint` | 检查前后端代码 |
+| `pnpm typecheck:web` | 前端类型检查 |
+
+完整的构建、打包与清理命令见根目录 `package.json` 的 `scripts` 字段。
+
+<a name="数据"></a>
+
+## 🧺 数据与备份
+
+| 运行方式 | 数据位置 |
+| --- | --- |
+| 源码运行 | `core/data/` |
+| 二进制运行 | 可执行文件同级的 `data/` |
+| Docker | `qq-farm-data` 命名卷 |
+
+升级或迁移前先停止服务，备份整个数据目录或命名卷；不要只复制单个 JSON 文件，也不要把数据目录、`.env`、日志或密钥提交到公开仓库。
+
+<a name="文档"></a>
+
+## 📖 继续逛逛
+
+- [更新记录](docs/CHANGELOG.md) —— 按日期记录的功能、修复与上游同步
+
+本项目沿用 [PolyForm Noncommercial License 1.0.0](LICENSE)，仅限非商业用途。
 
 ---
 
-<p align="center"><strong>使用许可与免责声明：本项目自有代码适用 <a href="LICENSE">非商业使用许可（LICENSE）</a>，仅供个人非商业学习与研究。未经书面许可，禁止用于商业用途、收费分发、付费代挂/托管，亦不得复制或改写并入其他项目或另行对外分发源码、安装包及容器镜像。请遵守游戏服务条款，并自行承担使用风险。</strong></p>
+<div align="center">
+
+<img src="core/src/gameConfig/seed_images_named/1001_金币_golds.png" height="44" alt="金币图标"> &nbsp;
+<img src="core/src/gameConfig/seed_images_named/10001_收获_icon_harvest.png" height="44" alt="收获图标"> &nbsp;
+<img src="core/src/gameConfig/seed_images_named/41435.png" height="44" alt="作物果实图标">
+
+**一块小田，一点期待。🌿**
+
+感谢所有上游开源项目与参与反馈的使用者。如果觉得有用，欢迎点一个 Star。
+
+</div>

@@ -5,7 +5,7 @@ import vm from 'node:vm'
 
 test('home screen manifest uses project branding and a correctly sized local image', () => {
   const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'))
-  assert.equal(manifest.name, '经典农场助手')
+  assert.equal(manifest.name, 'QQ Farm Bot')
   assert.equal(manifest.display, 'standalone')
   assert.equal(manifest.start_url, '/')
   for (const icon of manifest.icons) {

@@ -81,7 +81,7 @@ function download() {
   const url = URL.createObjectURL(new Blob([issued.value], { type: 'text/plain;charset=utf-8' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = 'farm-helper-vouchers.txt'
+  link.download = 'qq-farm-bot-vouchers.txt'
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

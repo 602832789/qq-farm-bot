@@ -33,7 +33,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE_REPOSITORY: farm-helper
+  IMAGE_REPOSITORY: qq-farm-bot
   DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
 
 jobs:
@@ -75,13 +75,13 @@ jobs:
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --label "org.opencontainers.image.version=$VERSION" \
-            --tag farm-helper:latest .
+            --tag qq-farm-bot:latest .
       - uses: actions/setup-node@v4
         with:
           node-version: 22.24.0
       - name: 验证 Compose 双服务
         env:
-          FARM_IMAGE: farm-helper:latest
+          FARM_IMAGE: qq-farm-bot:latest
         run: |
           docker compose up -d --no-build --wait --wait-timeout 90
           node tools/check-release-runtime.cjs http 3007 --require-session-host
@@ -94,7 +94,7 @@ jobs:
           done
       - name: 推送平台镜像
         run: |
-          docker tag farm-helper:latest "$IMAGE:$VERSION-$ARCH"
+          docker tag qq-farm-bot:latest "$IMAGE:$VERSION-$ARCH"
           docker push "$IMAGE:$VERSION-$ARCH"
 
   publish:
