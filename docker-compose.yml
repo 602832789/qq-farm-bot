@@ -1,7 +1,7 @@
 services:
-  farm-helper:
-    image: &app-image ${FARM_IMAGE:-602832789/farm-helper:latest}
-    container_name: farm-helper
+  qq-farm-bot:
+    image: &app-image ${FARM_IMAGE:-602832789/qq-farm-bot:latest}
+    container_name: qq-farm-bot
     restart: unless-stopped
     ports:
       - "${PORT:-3007}:3007"
@@ -9,10 +9,10 @@ services:
       session-host:
         condition: service_healthy
     volumes:
-      - farm-helper-runtime:/app/runtime
-      - farm-helper-data:/app/core/data
-      - farm-helper-logs:/app/core/data/logs
-      - farm-helper-napcat-auth:/app/napcat-auth:ro
+      - qq-farm-bot-runtime:/app/runtime
+      - qq-farm-bot-data:/app/core/data
+      - qq-farm-bot-logs:/app/core/data/logs
+      - qq-farm-bot-napcat-auth:/app/napcat-auth:ro
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - NODE_ENV=production
@@ -43,7 +43,7 @@ services:
     command: ["node", "dist/session/host.js"]
     restart: unless-stopped
     volumes:
-      - farm-helper-runtime:/app/runtime
+      - qq-farm-bot-runtime:/app/runtime
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - FARM_HOST_DATA_DIR=/app/runtime/session-host-data
@@ -62,18 +62,18 @@ services:
       dockerfile: napcat/Dockerfile
       args:
         NAPCAT_IMAGE: ${NAPCAT_IMAGE:-mlikiowa/napcat-docker:v4.18.19}
-    image: ${FARM_NAPCAT_IMAGE:-farm-helper-napcat:latest}
-    container_name: farm-helper-napcat
-    hostname: ${NAPCAT_DEVICE_NAME:-Farm-Helper-NapCat}
+    image: ${FARM_NAPCAT_IMAGE:-qq-farm-bot-napcat:latest}
+    container_name: qq-farm-bot-napcat
+    hostname: ${NAPCAT_DEVICE_NAME:-QQ-Farm-Bot-NapCat}
     restart: unless-stopped
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - NAPCAT_UID=${NAPCAT_UID:-1000}
       - NAPCAT_GID=${NAPCAT_GID:-1000}
     volumes:
-      - farm-helper-napcat-config:/app/napcat/config
-      - farm-helper-napcat-qq:/app/.config/QQ
-      - farm-helper-napcat-auth:/app/napcat-auth
+      - qq-farm-bot-napcat-config:/app/napcat/config
+      - qq-farm-bot-napcat-qq:/app/.config/QQ
+      - qq-farm-bot-napcat-auth:/app/napcat-auth
     logging:
       driver: "json-file"
       options:
@@ -81,15 +81,15 @@ services:
         max-file: "3"
 
 volumes:
-  farm-helper-runtime:
-    name: farm-helper-runtime
-  farm-helper-data:
-    name: farm-helper-data
-  farm-helper-logs:
-    name: farm-helper-logs
-  farm-helper-napcat-auth:
-    name: farm-helper-napcat-auth
-  farm-helper-napcat-config:
-    name: farm-helper-napcat-config
-  farm-helper-napcat-qq:
-    name: farm-helper-napcat-qq
+  qq-farm-bot-runtime:
+    name: qq-farm-bot-runtime
+  qq-farm-bot-data:
+    name: qq-farm-bot-data
+  qq-farm-bot-logs:
+    name: qq-farm-bot-logs
+  qq-farm-bot-napcat-auth:
+    name: qq-farm-bot-napcat-auth
+  qq-farm-bot-napcat-config:
+    name: qq-farm-bot-napcat-config
+  qq-farm-bot-napcat-qq:
+    name: qq-farm-bot-napcat-qq

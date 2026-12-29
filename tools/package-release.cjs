@@ -9,9 +9,9 @@ const requireCore = createRequire(join(core, 'package.json'));
 const pkgManifest = requireCore.resolve('@yao-pkg/pkg/package.json');
 const pkgMain = resolve(dirname(pkgManifest), require(pkgManifest).bin.pkg);
 const targets = {
-  'node22-linux-x64': 'Farm-Helper-linux-x64',
-  'node22-macos-x64': 'Farm-Helper-macos-x64',
-  'node22-macos-arm64': 'Farm-Helper-macos-arm64',
+  'node22-linux-x64': 'QQ-Farm-Bot-linux-x64',
+  'node22-macos-x64': 'QQ-Farm-Bot-macos-x64',
+  'node22-macos-arm64': 'QQ-Farm-Bot-macos-arm64',
 };
 
 function packageTarget(target, output, env = process.env) {

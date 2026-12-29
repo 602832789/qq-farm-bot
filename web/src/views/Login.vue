@@ -244,7 +244,7 @@ async function submit(renewing: boolean) {
         <div>
 
           <h1 class="logo-title">
-            经典农场助手
+            QQ Farm Bot
           </h1>
           <p class="logo-subtitle">
             <span v-if="isAdminEntryMode" class="admin-entry-tag">
@@ -342,7 +342,7 @@ async function submit(renewing: boolean) {
         </div>
         <a href="https://github.com/602832789/qq-farm-bot" target="_blank" rel="noopener noreferrer" class="repo-link">
           <span class="i-carbon-logo-github" aria-hidden="true" />
-          <span>Farm-Helper</span>
+          <span>QQ-Farm-Bot</span>
         </a>
       </footer>
     </section>

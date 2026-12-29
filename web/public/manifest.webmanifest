@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "经典农场助手",
-  "short_name": "农场助手",
+  "name": "QQ Farm Bot",
+  "short_name": "QQ Farm Bot",
   "description": "管理农场、牧场与宠物的日常事务。",
   "lang": "zh-CN",
   "start_url": "/",
@@ -10,6 +10,6 @@
   "background_color": "#f5f5f7",
   "theme_color": "#f5f5f7",
   "icons": [
-    { "src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    { "src": "/icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }
   ]
 }

@@ -14,9 +14,9 @@ dist
 Thumbs.db
 # Local runtime data and documentation are not build inputs
 /core/data/
-/farm-helper-data/
-/farm-helper-logs/
-/farm-helper-runtime/
+/qq-farm-bot-data/
+/qq-farm-bot-logs/
+/qq-farm-bot-runtime/
 /docs/
 web/dist
 web/node_modules

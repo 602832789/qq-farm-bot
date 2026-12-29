@@ -67,7 +67,7 @@ function copyFile(source, target) {
 
 function createBackupCipher(key, iv, relative, tag) {
     const cipher = tag ? createDecipheriv('aes-256-gcm', key, iv) : createCipheriv('aes-256-gcm', key, iv);
-    cipher.setAAD(Buffer.from(`Farm-Helper backup v2:${relative}`));
+    cipher.setAAD(Buffer.from(`QQ-Farm-Bot backup v2:${relative}`));
     if (tag) cipher.setAuthTag(tag);
     return cipher;
 }

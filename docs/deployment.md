@@ -38,7 +38,7 @@ Linux 管理脚本会启动独立的会话宿主。仅更新后端并接回已�
 
 ## Docker 更新与镜像迁移
 
-在原 Compose 项目目录操作，并继续使用原项目名和数据卷。由 Git 管理的 Compose 文件先更新到新版本。使用自定义 Compose 文件或 `.env` 时，确认 `farm-helper` 和 `session-host` 最终都使用 `602832789/farm-helper:latest`。
+在原 Compose 项目目录操作，并继续使用原项目名和数据卷。由 Git 管理的 Compose 文件先更新到新版本。使用自定义 Compose 文件或 `.env` 时，确认 `qq-farm-bot` 和 `session-host` 最终都使用 `602832789/qq-farm-bot:latest`。
 
 > **老用户升级提醒**：如果升级自早期版本的 Compose 文件，请继续沿用原有数据卷名或宿主机目录挂载，不要直接用新版默认命名卷覆盖，避免挂载到新的空卷导致看不到原有数据。
 
@@ -49,7 +49,7 @@ docker compose up -d --no-build
 docker compose ps
 ```
 
-如需固定版本，在 `.env` 设置 `FARM_IMAGE=602832789/farm-helper:v1.4.1`。两个服务使用同一个镜像，面板会等待会话宿主就绪。
+如需固定版本，在 `.env` 设置 `FARM_IMAGE=602832789/qq-farm-bot:v1.4.1`。两个服务使用同一个镜像，面板会等待会话宿主就绪。
 
 ### 从源码构建镜像
 
@@ -64,12 +64,12 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --no-buil
 
 | Compose 数据卷 | 用途 |
 | --- | --- |
-| `farm-helper-data` | 面板数据、账号配置与授权 |
-| `farm-helper-logs` | 运行日志 |
-| `farm-helper-runtime` | 会话宿主使用的数据与运行目录 |
-| `farm-helper-napcat-auth` | 启用 `--profile napcat` 时伴生容器与面板只读共享的认证凭据 |
-| `farm-helper-napcat-config` | 启用 `--profile napcat` 时伴生 NapCat 配置与插件配置 |
-| `farm-helper-napcat-qq` | 启用 `--profile napcat` 时伴生容器的 QQ 运行目录 |
+| `qq-farm-bot-data` | 面板数据、账号配置与授权 |
+| `qq-farm-bot-logs` | 运行日志 |
+| `qq-farm-bot-runtime` | 会话宿主使用的数据与运行目录 |
+| `qq-farm-bot-napcat-auth` | 启用 `--profile napcat` 时伴生容器与面板只读共享的认证凭据 |
+| `qq-farm-bot-napcat-config` | 启用 `--profile napcat` 时伴生 NapCat 配置与插件配置 |
+| `qq-farm-bot-napcat-qq` | 启用 `--profile napcat` 时伴生容器的 QQ 运行目录 |
 
 ### 镜像构建变量
 
@@ -85,13 +85,13 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --no-buil
 
 ### Windows 单文件图形化版本（推荐）
 
-下载单文件 `Farm-Helper.exe` 到任意目录直接双击运行（无需额外目录、无需安装 Node.js、无命令行黑框）：
+下载单文件 `QQ-Farm-Bot.exe` 到任意目录直接双击运行（无需额外目录、无需安装 Node.js、无命令行黑框）：
 
-> **首次启动说明**：单文件版**首次启动时会自动将内置运行环境解压至系统本地缓存目录，耗时约 3～10 秒**（界面会提示并显示进度）；初始化完成后，后续启动均会直接秒开。账号配置与运行数据仍保存在 `Farm-Helper.exe` 同级的 `data/` 与 `runtime/` 目录中。
+> **首次启动说明**：单文件版**首次启动时会自动将内置运行环境解压至系统本地缓存目录，耗时约 3～10 秒**（界面会提示并显示进度）；初始化完成后，后续启动均会直接秒开。账号配置与运行数据仍保存在 `QQ-Farm-Bot.exe` 同级的 `data/` 与 `runtime/` 目录中。
 
 - **修改端口**：默认 `3007`，支持修改为 `1024–65535` 内任意可用端口并自动记忆。
 - **局域网共享**：默认仅本机（`127.0.0.1`）访问；打开开关后切换为 `0.0.0.0`，界面自动展示并支持一键复制本机与局域网访问地址。
-- **Windows 原生通知**：默认开启，自动监听面板通知中心并将账号下线、微信重新授权、活动截止提醒、神秘商人到货、牧场福利及运行日报推送到 Windows 10/11 系统通知中心（以「经典农场助手」及项目图标归组），界面提供一键「测试」按钮。
+- **Windows 原生通知**：默认开启，自动监听面板通知中心并将账号下线、微信重新授权、活动截止提醒、神秘商人到货、牧场福利及运行日报推送到 Windows 10/11 系统通知中心（以「QQ Farm Bot」及项目图标归组），界面提供一键「测试」按钮。
 - **启动 / 停止 / 重启与外观材质**：内置服务状态指示、一键打开浏览器面板、可折叠运行日志、系统托盘最小化，以及与 WebUI 同源的 4 套表面材质（清霜 / 晴空 / 云灰 / 松影）和浅色 / 深色 / 跟随系统切换；退出启动器时自动清理后台服务进程。
 - **项目与数据入口**：内置永久仓库链接（`https://github.com/602832789/qq-farm-bot`）、版本信息与数据目录（同级 `data/`、`runtime/`）快捷打开按钮。
 
@@ -102,11 +102,11 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --no-buil
 Linux/macOS 在终端进入文件所在目录，添加执行权限后启动。Linux x64 示例：
 
 ```bash
-chmod +x ./Farm-Helper-linux-x64
-./Farm-Helper-linux-x64
+chmod +x ./QQ-Farm-Bot-linux-x64
+./QQ-Farm-Bot-linux-x64
 ```
 
-macOS 对应使用 `Farm-Helper-macos-x64` 或 `Farm-Helper-macos-arm64`。面板默认地址为 `http://localhost:3007`，运行数据保存在程序同级目录。
+macOS 对应使用 `QQ-Farm-Bot-macos-x64` 或 `QQ-Farm-Bot-macos-arm64`。面板默认地址为 `http://localhost:3007`，运行数据保存在程序同级目录。
 
 
 ## 运行环境基线

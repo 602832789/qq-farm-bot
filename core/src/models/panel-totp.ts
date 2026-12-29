@@ -7,7 +7,7 @@ import { renderQrSvg } from '../utils/qr-svg';
 const { getDataFile } = require('../config/runtime-paths');
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-const TOTP_ISSUER = '经典农场助手';
+const TOTP_ISSUER = 'QQ Farm Bot';
 const TOTP_PERIOD_SEC = 30;
 const TOTP_DIGITS = 6;
 
