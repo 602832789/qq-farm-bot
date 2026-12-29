@@ -37,7 +37,7 @@ importers:
 
   core:
     dependencies:
-      '@farm-helper/session-contract':
+      '@qq-farm-bot/session-contract':
         specifier: workspace:*
         version: link:../packages/session-contract
       axios:

@@ -23,7 +23,7 @@ const currentPage = computed(() => allMenuRoutes.find(item => item.name === rout
 const pageTitle = computed(() => {
   if (route.meta.settingsSection === 'general')
     return isOrdinaryUser.value ? '面板设置' : '管理后台'
-  return currentPage.value?.label || '经典农场助手'
+  return currentPage.value?.label || 'QQ Farm Bot'
 })
 const navigationExpanded = computed(() => isDesktop.value ? !sidebarCollapsed.value : sidebarOpen.value)
 const navigationToggleLabel = computed(() => navigationExpanded.value ? '收起侧栏' : '展开侧栏')

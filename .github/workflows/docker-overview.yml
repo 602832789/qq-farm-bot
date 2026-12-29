@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ inputs.version }}
-      REPOSITORY: ${{ vars.DOCKERHUB_USERNAME }}/farm-helper
+      REPOSITORY: ${{ vars.DOCKERHUB_USERNAME }}/qq-farm-bot
       OVERVIEW: dockerhub-overview.rendered.md
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$REPOSITORY" =~ ^[a-z0-9]+/farm-helper$ ]]
+          [[ "$REPOSITORY" =~ ^[a-z0-9]+/qq-farm-bot$ ]]
           git ls-remote --exit-code origin "refs/tags/$VERSION"
           docker buildx imagetools inspect --raw "$REPOSITORY:$VERSION" > "$RUNNER_TEMP/version-manifest.json"
           docker buildx imagetools inspect --raw "$REPOSITORY:latest" > "$RUNNER_TEMP/latest-manifest.json"

@@ -5,7 +5,7 @@ function assertSupportedNodeVersion(version = process.versions.node) {
     const [major, minor] = parts;
     if (parts.length !== 3 || parts.some(value => !Number.isInteger(value) || value < 0)
         || major < 22 || (major === 22 && minor < 12)) {
-        throw new Error(`经典农场助手需要 Node.js ${MIN_NODE_VERSION} 或更新版本，当前为 ${version}`);
+        throw new Error(`QQ Farm Bot需要 Node.js ${MIN_NODE_VERSION} 或更新版本，当前为 ${version}`);
     }
 }
 

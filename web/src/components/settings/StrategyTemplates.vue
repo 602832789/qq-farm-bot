@@ -51,9 +51,9 @@ async function readFile(event: Event) {
     if (file.size > 128 * 1024)
       throw new Error('策略文件超过 128 KB')
     const parsed = JSON.parse(await file.text())
-    if (parsed?.kind !== 'farm-helper-strategy' || parsed.version !== 1 || !parsed.settings
+    if (parsed?.kind !== 'qq-farm-bot-strategy' || parsed.version !== 1 || !parsed.settings
       || typeof parsed.settings !== 'object' || Array.isArray(parsed.settings)) {
-      throw new Error('不是有效的经典农场助手策略模板')
+      throw new Error('不是有效的QQ Farm Bot策略模板')
     }
     template.value = parsed
     sourceLabel.value = file.name
@@ -75,7 +75,7 @@ function download() {
   const url = URL.createObjectURL(new Blob([JSON.stringify(template.value, null, 2)], { type: 'application/json' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = 'farm-helper-strategy.json'
+  link.download = 'qq-farm-bot-strategy.json'
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

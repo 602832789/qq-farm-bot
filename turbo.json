@@ -7,17 +7,17 @@
       "inputs": ["$TURBO_ROOT$/tools/clean-dist.cjs"],
       "outputLogs": "errors-only"
     },
-    "@farm-helper/session-contract#build": {
+    "@qq-farm-bot/session-contract#build": {
       "dependsOn": ["prepare:dist"],
       "inputs": ["src/**", "runtime.cjs", "tsconfig.json", "package.json"],
       "outputs": ["dist/**"]
     },
-    "farm-helper-web#build": {
+    "qq-farm-bot-web#build": {
       "dependsOn": ["prepare:dist"],
       "inputs": ["package.json", "src/**", "public/**", "index.html", "vite.config.ts", "uno.config.ts", "tsconfig*.json", ".env", ".env.local", ".env.production", ".env.production.local"],
       "outputs": ["dist/**"]
     },
-    "farm-helper-core#host-fingerprint": {
+    "qq-farm-bot-core#host-fingerprint": {
       "dependsOn": ["^build", "prepare:dist"],
       "inputs": [
         "package.json", "src/session/**", "src/proto/**", "src/gameConfig/**", "src/utils/*.wasm",
@@ -28,7 +28,7 @@
       ],
       "outputs": ["dist/host-fingerprint"]
     },
-    "farm-helper-core#build": {
+    "qq-farm-bot-core#build": {
       "dependsOn": ["host-fingerprint"],
       "inputs": ["package.json", "src/**", "client.ts", "tsconfig*.json", "$TURBO_ROOT$/tools/record-build.cjs"],
       "outputs": ["client.js", "dist/**", "!dist/bin/**", "!dist/host-fingerprint"]

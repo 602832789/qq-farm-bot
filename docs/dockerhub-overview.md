@@ -1,4 +1,4 @@
-# 经典农场助手
+# QQ Farm Bot
 
 在自己的服务器上运行农场、牧场与餐厅三空间管理面板。全新光学液态玻璃界面与三层信息架构，顶部支持「农场 / 牧场 / 餐厅」三空间瞬切与活动独立分流，内置完整餐厅经营/研发/员工/装修/偷师/11 项自动化与离线「餐厅图鉴」，一个面板管理多个游戏账号，自由编排 6 大首页模块，分别配置农场、牧场和餐厅策略，支持每日零点错峰启动、精细化宠物旅行自动出发、大小号联动、运行监控、双栏多渠道通知，以及可选 Docker 伴生 NapCat 容器实现 QQ 扫码登录。牧场提供独立「闪耀装扮」与「牧场活动」入口、闪耀培育与五色图鉴，农场支持理论时均预估与按预算自动购买稀有种子。
 
@@ -20,10 +20,10 @@ docker compose ps
 
 | 标签 | 用途 |
 | --- | --- |
-| `602832789/farm-helper:latest` | Compose 默认使用，重新拉取时获取最新正式版 |
-| `602832789/farm-helper:{{VERSION}}` | 固定到这个版本，便于重复部署 |
+| `602832789/qq-farm-bot:latest` | Compose 默认使用，重新拉取时获取最新正式版 |
+| `602832789/qq-farm-bot:{{VERSION}}` | 固定到这个版本，便于重复部署 |
 
-如需固定版本，在 Compose 同目录的 `.env` 中加入 `FARM_IMAGE=602832789/farm-helper:{{VERSION}}`。两个服务共用该镜像。其他平台的独立文件在 [GitHub Releases](https://github.com/602832789/qq-farm-bot/releases) 下载。
+如需固定版本，在 Compose 同目录的 `.env` 中加入 `FARM_IMAGE=602832789/qq-farm-bot:{{VERSION}}`。两个服务共用该镜像。其他平台的独立文件在 [GitHub Releases](https://github.com/602832789/qq-farm-bot/releases) 下载。
 
 ## 配置与更新
 

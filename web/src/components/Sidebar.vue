@@ -417,15 +417,15 @@ async function copyToken() {
             href="https://github.com/602832789/qq-farm-bot"
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="经典农场助手项目主页（新标签页打开）"
+            aria-label="QQ Farm Bot项目主页（新标签页打开）"
           >
             <BrandMark class="brand-mark" :size="32" />
             <span v-show="!isSidebarCollapsed" class="min-w-0 truncate text-sm font-display font-semibold">
-              经典农场助手
+              QQ Farm Bot
             </span>
           </a>
         </template>
-        经典农场助手项目主页
+        QQ Farm Bot项目主页
       </NTooltip>
       <NTooltip v-if="isDesktop && !isSidebarCollapsed" :disabled="!isSidebarCollapsed" placement="right" :show-arrow="false" :theme-overrides="sidebarTooltipTheme">
         <template #trigger>

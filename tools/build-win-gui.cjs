@@ -17,7 +17,7 @@ const corePkg = JSON.parse(fs.readFileSync(path.join(CORE_DIR, 'package.json'), 
 const webPkg = JSON.parse(fs.readFileSync(path.join(WEB_DIST, 'version.json'), 'utf8'))
 const version = String(corePkg.version || '0.0.0').trim()
 const webVersion = String(webPkg.appVersion || version).trim()
-const outExe = path.join(RELEASES_DIR, 'Farm-Helper.exe')
+const outExe = path.join(RELEASES_DIR, 'QQ-Farm-Bot.exe')
 const shaPath = path.join(RELEASES_DIR, `SHA256SUMS-${version}.txt`)
 
 function findCsc() {
@@ -37,19 +37,19 @@ function compileLauncherStub(outStubPath) {
   const wpfDir = path.join(fwDir, 'WPF')
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'farm-launcher-compile-'))
   try {
-    const srcTemplate = fs.readFileSync(path.join(LAUNCHER_DIR, 'FarmHelperLauncher.cs'), 'utf8')
+    const srcTemplate = fs.readFileSync(path.join(LAUNCHER_DIR, 'QQFarmBotLauncher.cs'), 'utf8')
     const patchedSrc = srcTemplate
-      .replace(/__FARM_HELPER_VERSION__/g, version)
-      .replace(/__FARM_HELPER_WEB_VERSION__/g, webVersion)
-    const patchedCs = path.join(tempDir, 'FarmHelperLauncher.cs')
+      .replace(/__QQ_FARM_BOT_VERSION__/g, version)
+      .replace(/__QQ_FARM_BOT_WEB_VERSION__/g, webVersion)
+    const patchedCs = path.join(tempDir, 'QQFarmBotLauncher.cs')
     fs.writeFileSync(patchedCs, patchedSrc, 'utf8')
 
     const asmInfo = path.join(tempDir, 'AssemblyInfo.cs')
     fs.writeFileSync(asmInfo, [
       'using System.Reflection;',
-      '[assembly: AssemblyTitle("经典农场助手")]',
-      `[assembly: AssemblyDescription("经典农场助手 Windows 单文件图形化版本 (Core v${version} / Web v${webVersion})")]`,
-      '[assembly: AssemblyProduct("经典农场助手 (Farm-Helper)")]',
+      '[assembly: AssemblyTitle("QQ Farm Bot")]',
+      `[assembly: AssemblyDescription("QQ Farm Bot Windows 单文件图形化版本 (Core v${version} / Web v${webVersion})")]`,
+      '[assembly: AssemblyProduct("QQ Farm Bot (QQ-Farm-Bot)")]',
       '[assembly: AssemblyCompany("https://github.com/602832789/qq-farm-bot")]',
       `[assembly: AssemblyInformationalVersion("${version}")]`,
       '[assembly: AssemblyVersion("1.0.0.0")]',
@@ -64,7 +64,7 @@ function compileLauncherStub(outStubPath) {
       `/out:${outStubPath}`,
       `/win32icon:${ICON_ICO}`,
       `/win32manifest:${path.join(LAUNCHER_DIR, 'app.manifest')}`,
-      `/resource:${ICON_PNG},FarmHelper.icon.png`,
+      `/resource:${ICON_PNG},QQFarmBot.icon.png`,
       `/r:${path.join(wpfDir, 'PresentationFramework.dll')}`,
       `/r:${path.join(wpfDir, 'PresentationCore.dll')}`,
       `/r:${path.join(wpfDir, 'WindowsBase.dll')}`,
@@ -220,12 +220,12 @@ function main() {
     throw new Error('请先构建 web（web/dist/index.html 不存在）')
   }
 
-  console.log(`[pack] 开始构建 Windows 单文件图形化版本 Farm-Helper.exe (Core v${version} / Web v${webVersion})`)
+  console.log(`[pack] 开始构建 Windows 单文件图形化版本 QQ-Farm-Bot.exe (Core v${version} / Web v${webVersion})`)
   fs.mkdirSync(RELEASES_DIR, { recursive: true })
 
   // Remove old multi-file portable directory / zip artifacts from releases/
-  const legacyDir = path.join(RELEASES_DIR, `Farm-Helper-win-x64-${version}`)
-  const legacyZip = path.join(RELEASES_DIR, `Farm-Helper-win-x64-${version}.zip`)
+  const legacyDir = path.join(RELEASES_DIR, `QQ-Farm-Bot-win-x64-${version}`)
+  const legacyZip = path.join(RELEASES_DIR, `QQ-Farm-Bot-win-x64-${version}.zip`)
   fs.rmSync(legacyDir, { recursive: true, force: true })
   fs.rmSync(legacyZip, { force: true })
   fs.rmSync(outExe, { force: true })
@@ -262,7 +262,7 @@ function main() {
       }
     }
 
-    // 4. Stage production node_modules + @farm-helper/session-contract
+    // 4. Stage production node_modules + @qq-farm-bot/session-contract
     const dstModules = path.join(dstCore, 'node_modules')
     copyProdDependencies(CORE_DIR, dstModules)
 
@@ -278,10 +278,10 @@ function main() {
     ], { stdio: 'inherit' })
     console.log(`[zip] 内置包体积: ${(fs.statSync(payloadZip).size / 1024 / 1024).toFixed(1)} MB`)
 
-    // 7. Assemble final single-file standalone Farm-Helper.exe
+    // 7. Assemble final single-file standalone QQ-Farm-Bot.exe
     assembleSingleFileExe(stubExe, payloadZip, outExe)
     const finalSha = sha256Buffer(outExe).toString('hex')
-    fs.writeFileSync(shaPath, `${finalSha}  Farm-Helper.exe\n`, 'utf8')
+    fs.writeFileSync(shaPath, `${finalSha}  QQ-Farm-Bot.exe\n`, 'utf8')
 
     console.log('[done] Windows 单文件图形化版本构建完成：')
     console.log(`  文件: ${outExe} (${(fs.statSync(outExe).size / 1024 / 1024).toFixed(1)} MB)`)

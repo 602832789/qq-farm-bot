@@ -27,13 +27,13 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using WinForms = System.Windows.Forms;
 
-namespace FarmHelperLauncher
+namespace QQFarmBotLauncher
 {
     public static class LauncherMeta
     {
-        public const string AppName = "经典农场助手";
-        public const string Version = "__FARM_HELPER_VERSION__";
-        public const string WebVersion = "__FARM_HELPER_WEB_VERSION__";
+        public const string AppName = "QQ Farm Bot";
+        public const string Version = "__QQ_FARM_BOT_VERSION__";
+        public const string WebVersion = "__QQ_FARM_BOT_WEB_VERSION__";
         public const string RepoUrl = "https://github.com/602832789/qq-farm-bot";
         public const string ReleasesUrl = "https://github.com/602832789/qq-farm-bot/releases/latest";
         public const string DocsUrl = "https://github.com/602832789/qq-farm-bot/blob/master/docs/features.md";
@@ -51,11 +51,11 @@ namespace FarmHelperLauncher
     }
 
     /// <summary>
-    /// Dispatches native Windows 10/11 Action Center Toast Notifications under "经典农场助手" with app icon.
+    /// Dispatches native Windows 10/11 Action Center Toast Notifications under "QQ Farm Bot" with app icon.
     /// </summary>
     internal static class WindowsNativeNotifier
     {
-        public const string AppId = "602832789.FarmHelper";
+        public const string AppId = "602832789.QQFarmBot";
         private static bool _registered = false;
         private static string _iconPath = "";
         private static readonly object _sync = new object();
@@ -74,13 +74,13 @@ namespace FarmHelperLauncher
                 {
                     string appDir = Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "FarmHelper");
+                        "QQFarmBot");
                     Directory.CreateDirectory(appDir);
                     string iconFile = Path.Combine(appDir, "app-icon.png");
                     if (!File.Exists(iconFile))
                     {
                         var asm = Assembly.GetExecutingAssembly();
-                        using (Stream s = asm.GetManifestResourceStream("FarmHelper.icon.png"))
+                        using (Stream s = asm.GetManifestResourceStream("QQFarmBot.icon.png"))
                         {
                             if (s != null)
                             {
@@ -455,7 +455,7 @@ namespace FarmHelperLauncher
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (string.IsNullOrEmpty(localAppData)) localAppData = Path.GetTempPath();
-            return Path.Combine(localAppData, "FarmHelper", "runtime-cache");
+            return Path.Combine(localAppData, "QQFarmBot", "runtime-cache");
         }
 
         public static EmbeddedPayloadInfo Detect()
@@ -1116,7 +1116,7 @@ namespace FarmHelperLauncher
 
           <StackPanel Grid.Column='1' VerticalAlignment='Center'>
             <StackPanel Orientation='Horizontal' VerticalAlignment='Center'>
-              <TextBlock Text='经典农场助手' FontSize='17' FontWeight='Bold' Foreground='{DynamicResource InkPrimary}'/>
+              <TextBlock Text='QQ Farm Bot' FontSize='17' FontWeight='Bold' Foreground='{DynamicResource InkPrimary}'/>
               <Border Background='{DynamicResource AccentSoftBg}' BorderBrush='{DynamicResource AccentSoftBorder}' BorderThickness='1' CornerRadius='8' Padding='6,2' Margin='8,0,0,0' VerticalAlignment='Center'>
                 <TextBlock x:Name='VersionBadgeText' Text='v0.0.0' FontSize='11' FontWeight='SemiBold' Foreground='{DynamicResource AccentText}' FontFamily='Cascadia Mono, Consolas'/>
               </Border>
@@ -1664,7 +1664,7 @@ namespace FarmHelperLauncher
         private ImageSource LoadEmbeddedIcon()
         {
             var asm = Assembly.GetExecutingAssembly();
-            using (Stream stream = asm.GetManifestResourceStream("FarmHelper.icon.png"))
+            using (Stream stream = asm.GetManifestResourceStream("QQFarmBot.icon.png"))
             {
                 if (stream == null) return null;
                 var bmp = new BitmapImage();
@@ -2016,7 +2016,7 @@ namespace FarmHelperLauncher
             workingDir = "";
             errorMsg = "";
 
-            // Priority 1: Single-file extracted runtime cache (%LOCALAPPDATA%\FarmHelper\runtime-cache\<ver>-<sha>)
+            // Priority 1: Single-file extracted runtime cache (%LOCALAPPDATA%\QQFarmBot\runtime-cache\<ver>-<sha>)
             if (_embeddedPayload != null && EmbeddedPayloadManager.IsReady(_embeddedPayload))
             {
                 string cachedNode = Path.Combine(_embeddedPayload.CacheDir, "runtime", "node.exe");
@@ -2054,7 +2054,7 @@ namespace FarmHelperLauncher
                 return true;
             }
 
-            errorMsg = "未找到可用的内置运行环境，请重新下载完整的单文件版 Farm-Helper.exe。";
+            errorMsg = "未找到可用的内置运行环境，请重新下载完整的单文件版 QQ-Farm-Bot.exe。";
             return false;
         }
 
@@ -2852,8 +2852,8 @@ namespace FarmHelperLauncher
             }
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string mutexName = "Global\\FarmHelperLauncher_" + ComputePathHash(baseDir);
-            string eventName = "Global\\FarmHelperLauncherWake_" + ComputePathHash(baseDir);
+            string mutexName = "Global\\QQFarmBotLauncher_" + ComputePathHash(baseDir);
+            string eventName = "Global\\QQFarmBotLauncherWake_" + ComputePathHash(baseDir);
 
             bool createdNew;
             using (var mutex = new Mutex(true, mutexName, out createdNew))
