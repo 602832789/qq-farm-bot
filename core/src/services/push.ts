@@ -10,6 +10,20 @@ const pushoo = require('pushoo').default;
 
 const DINGTALK_WEBHOOK_PREFIX = 'https://oapi.dingtalk.com/robot/send?access_token=';
 const MEOW_DEFAULT_BASE_URL = 'https://api.chuckfang.com';
+const QQ_BOT_API_BASE = 'https://api.bot.qq.com';
+
+interface QqBotTokenCacheEntry {
+    token: string;
+    expiresAt: number;
+}
+
+const qqBotTokenCache = new Map<string, QqBotTokenCacheEntry>();
+let qqBotMessageSeq = 0;
+
+function nextQqBotMsgSeq(): number {
+    qqBotMessageSeq = (qqBotMessageSeq % 900_000) + 1;
+    return qqBotMessageSeq;
+}
 
 function assertRequiredText(name: string, value: any): string {
     const text: string = String(value || '').trim();
@@ -112,13 +126,95 @@ async function sendMeowMessage(payload: any): Promise<any> {
     return data;
 }
 
+async function getQqBotAccessToken(appIdInput: any, appSecretInput: any, force = false): Promise<string> {
+    const appId = assertRequiredText('QQ 机器人 AppID', appIdInput);
+    const appSecret = assertRequiredText('QQ 机器人 AppSecret', appSecretInput);
+    const secretHash = crypto.createHash('sha256').update(appSecret).digest('hex');
+    const cacheKey = `${appId}:${secretHash}`;
+    const now = Date.now();
+    const cached = qqBotTokenCache.get(cacheKey);
+    if (!force && cached && cached.expiresAt - now > 60_000) return cached.token;
+    const response = await axios.post(`${QQ_BOT_API_BASE}/app/getAppAccessToken`, {
+        appId,
+        clientSecret: appSecret,
+    }, { timeout: 15000, proxy: false });
+    const data: any = response && response.data && typeof response.data === 'object' ? response.data : {};
+    const token = String(data.access_token || '').trim();
+    if (!token) throw new Error(`获取 QQ 机器人 access_token 失败: ${String(data.message || data.msg || '响应缺少 access_token').slice(0, 200)}`);
+    const expiresIn = Number(data.expires_in) > 0 ? Number(data.expires_in) : 7200;
+    qqBotTokenCache.set(cacheKey, { token, expiresAt: now + expiresIn * 1000 });
+    return token;
+}
+
+async function postQqBotMessage(openid: string, token: string, payload: Record<string, any>): Promise<any> {
+    const response = await axios.post(
+        `${QQ_BOT_API_BASE}/v2/users/${encodeURIComponent(openid)}/messages`,
+        { ...payload, msg_seq: nextQqBotMsgSeq() },
+        {
+            timeout: 15000,
+            proxy: false,
+            headers: {
+                Authorization: `QQBot ${token}`,
+                'Content-Type': 'application/json; charset=utf-8',
+            },
+        },
+    );
+    const data: any = response && response.data && typeof response.data === 'object' ? response.data : {};
+    if (data.code !== undefined && Number(data.code) !== 0) {
+        throw new Error(`QQ 机器人接口返回错误: ${String(data.message || data.msg || data.code).slice(0, 200)}`);
+    }
+    return data;
+}
+
+/**
+ * 发送 QQ 官方机器人单聊推送。
+ * 使用 AppID/AppSecret 换取 access_token，优先发送 Markdown，失败时回退纯文本。
+ */
+async function sendQqBotMessage(payload: any): Promise<any> {
+    const openid = assertRequiredText('QQ 机器人接收 OpenID', payload.openid ?? payload.endpoint);
+    const appId = assertRequiredText('QQ 机器人 AppID', payload.appId ?? payload.token);
+    const appSecret = assertRequiredText('QQ 机器人 AppSecret', payload.appSecret ?? payload.secret);
+    const title = assertRequiredText('title', payload.title);
+    const content = assertRequiredText('content', payload.content);
+    const timeText = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+    const markdown = `## ${title}\n> ${timeText}\n\n${content}`.trim().slice(0, 4000);
+    const text = `${title}\n${content}`.trim().slice(0, 2000);
+    const payloads: Record<string, any>[] = [
+        { msg_type: 2, markdown: { content: markdown } },
+        { msg_type: 0, content: text },
+    ];
+    let lastError = '';
+    for (const messagePayload of payloads) {
+        let token = await getQqBotAccessToken(appId, appSecret, false);
+        try {
+            return await postQqBotMessage(openid, token, messagePayload);
+        } catch (error: any) {
+            const status = Number(error?.response?.status || 0);
+            if (status === 401 || status === 403) {
+                try {
+                    token = await getQqBotAccessToken(appId, appSecret, true);
+                    return await postQqBotMessage(openid, token, messagePayload);
+                } catch (retryError: any) {
+                    error = retryError;
+                }
+            }
+            const responseData = error?.response?.data;
+            const detail = responseData
+                ? (typeof responseData === 'string' ? responseData : JSON.stringify(responseData))
+                : (error?.message || '请求失败');
+            lastError = `QQ ${status ? `HTTP ${status}: ` : ''}${String(detail).slice(0, 240)}`;
+        }
+    }
+    throw new Error(lastError || 'QQ 机器人推送失败');
+}
+
 /**
  * 发送推送
  * @param payload
  * @param payload.channel 必填 推送渠道（pushoo 平台名，如 webhook）
- * @param payload.endpoint Webhook 接口地址（webhook、dingtalk 渠道使用）
- * @param payload.token 除 webhook、dingtalk 外的渠道必填；兼容旧版钉钉 access token
- * @param payload.secret 钉钉机器人加签密钥（可选）
+ * @param payload.endpoint Webhook 接口地址（webhook、dingtalk 使用）；QQ 机器人渠道为接收 OpenID
+ * @param payload.token 除 webhook、dingtalk 外的渠道必填；QQ 机器人渠道为 AppID
+ * @param payload.secret 钉钉机器人加签密钥（可选）；QQ 机器人渠道为 AppSecret
  * @param payload.title 必填 推送标题
  * @param payload.content 必填 推送内容
  * @returns 推送结果
@@ -133,6 +229,15 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
         : assertRequiredText('token', rawToken);
     const title: string = assertRequiredText('title', payload.title);
     const content: string = assertRequiredText('content', payload.content);
+
+    if (channel === 'qqbot') {
+        try {
+            const raw = await sendQqBotMessage({ openid: endpoint, appId: rawToken, appSecret: secret, title, content });
+            return { ok: true, code: 'ok', msg: 'ok', raw };
+        } catch (error) {
+            return { ok: false, code: 'error', msg: error instanceof Error ? error.message : String(error), raw: null };
+        }
+    }
 
     const options: any = {};
     if (channel === 'webhook') {
@@ -170,6 +275,9 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
 
 function pushChannelError(entry: OfflineReminderChannel, required: boolean): string {
     if (!PUSHOO_CHANNELS.has(entry.channel)) return '不支持的推送渠道';
+    if (entry.channel === 'qqbot' && required && !isPushChannelConfigured(entry)) {
+        return 'QQ 机器人渠道需要填写 AppID、AppSecret 和接收 OpenID';
+    }
     if (required && !isPushChannelConfigured(entry)) {
         if (entry.channel === 'webhook') return 'Webhook 渠道需要填写接口地址';
         if (entry.channel === 'dingtalk') return '钉钉渠道需要填写 Webhook 地址';
@@ -205,5 +313,6 @@ module.exports = {
     buildDingTalkWebhook,
     createDingTalkSign,
     sendMeowMessage,
+    sendQqBotMessage,
     sendPushooMessage,
 };

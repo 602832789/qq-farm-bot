@@ -103,14 +103,17 @@ const editingWasConfigured = computed(() => isPushChannelConfigured(editingExist
 const isDingTalk = computed(() => editingChannel.value === 'dingtalk')
 const isWebhook = computed(() => editingChannel.value === 'webhook')
 const isMeow = computed(() => editingChannel.value === 'meow')
-const usesEndpoint = computed(() => isWebhook.value || isDingTalk.value || isMeow.value)
+const isQqBot = computed(() => editingChannel.value === 'qqbot')
+const usesEndpoint = computed(() => isWebhook.value || isDingTalk.value || isMeow.value || isQqBot.value)
 
-const endpointLabel = computed(() => isDingTalk.value ? 'Webhook 地址' : isMeow.value ? '接口地址（可选）' : '接口地址')
+const endpointLabel = computed(() => isDingTalk.value ? 'Webhook 地址' : isQqBot.value ? '接收 OpenID' : isMeow.value ? '接口地址（可选）' : '接口地址')
 const endpointPlaceholder = computed(() => isDingTalk.value
   ? '从钉钉群机器人设置页复制完整 Webhook'
-  : '接收消息的接口地址')
-const tokenLabel = computed(() => isMeow.value ? '昵称' : 'Token')
-const tokenPlaceholder = computed(() => isMeow.value ? 'MeoW 注册昵称' : '接收端 token')
+  : isQqBot.value
+    ? 'QQ 机器人单聊用户 openid'
+    : '接收消息的接口地址')
+const tokenLabel = computed(() => isQqBot.value ? 'AppID' : isMeow.value ? '昵称' : 'Token')
+const tokenPlaceholder = computed(() => isQqBot.value ? 'QQ 机器人 AppID' : isMeow.value ? 'MeoW 注册昵称' : '接收端 token')
 
 const dingTalkInlineError = computed(() => {
   if (!isDingTalk.value || !draftEndpoint.value.trim())
@@ -125,6 +128,7 @@ const isDraftConfigured = computed(() => {
     channel: editingChannel.value,
     endpoint: draftEndpoint.value,
     token: draftToken.value,
+    secret: draftSecret.value,
   })
 })
 
@@ -185,9 +189,11 @@ async function handleTestChannel() {
       ? '请填写钉钉机器人 Webhook 地址'
       : isWebhook.value
         ? '请填写 Webhook 接口地址'
-        : isMeow.value
-          ? '请填写 MeoW 昵称'
-          : '请填写接收端 Token'
+        : isQqBot.value
+          ? '请填写 AppID、AppSecret 和接收 OpenID'
+          : isMeow.value
+            ? '请填写 MeoW 昵称'
+            : '请填写接收端 Token'
     return
   }
   if (isDingTalk.value) {
@@ -204,7 +210,7 @@ async function handleTestChannel() {
       channel: editingChannel.value,
       endpoint: draftEndpoint.value.trim(),
       token: isDingTalk.value ? '' : draftToken.value.trim(),
-      secret: isDingTalk.value ? draftSecret.value.trim() : '',
+      secret: (isDingTalk.value || isQqBot.value) ? draftSecret.value.trim() : '',
       title: props.config.title || '账号下线提醒',
       msg: props.config.msg || '账号下线',
     })
@@ -233,9 +239,11 @@ function handleSaveChannel() {
       ? '请填写钉钉机器人 Webhook 地址；如需移除该渠道，请点击左下角“清空配置”'
       : isWebhook.value
         ? '请填写接口地址；如需移除该渠道，请点击左下角“清空配置”'
-        : isMeow.value
-          ? '请填写昵称；如需移除该渠道，请点击左下角“清空配置”'
-          : '请填写 Token；如需移除该渠道，请点击左下角“清空配置”'
+        : isQqBot.value
+          ? '请填写 AppID、AppSecret 和接收 OpenID；如需移除该渠道，请点击左下角“清空配置”'
+          : isMeow.value
+            ? '请填写昵称；如需移除该渠道，请点击左下角“清空配置”'
+            : '请填写 Token；如需移除该渠道，请点击左下角“清空配置”'
     return
   }
 
@@ -253,7 +261,7 @@ function handleSaveChannel() {
     qrImages: draftQrImages.value,
     endpoint: usesEndpoint.value ? draftEndpoint.value.trim() : '',
     token: isDingTalk.value ? '' : draftToken.value.trim(),
-    secret: isDingTalk.value ? draftSecret.value.trim() : '',
+    secret: (isDingTalk.value || isQqBot.value) ? draftSecret.value.trim() : '',
   })
   if (!normalized) {
     channelActionError.value = '推送渠道配置无效'
@@ -480,13 +488,23 @@ function handleClearChannel() {
           v-if="!isDingTalk"
           id="push-channel-token"
           v-model="draftToken"
-          :type="isMeow ? 'text' : 'password'"
+          :type="(isMeow || isQqBot) ? 'text' : 'password'"
           :label="tokenLabel"
           :placeholder="tokenPlaceholder"
           :disabled="modalBusy"
         />
 
-        <template v-else>
+        <BaseInput
+          v-if="isQqBot"
+          id="push-channel-qqbot-secret"
+          v-model="draftSecret"
+          label="AppSecret"
+          type="password"
+          placeholder="QQ 机器人 AppSecret"
+          :disabled="modalBusy"
+        />
+
+        <template v-if="isDingTalk">
           <BaseInput
             id="push-channel-secret"
             v-model="draftSecret"

@@ -42,3 +42,14 @@ test('buildDingTalkWebhook rejects non-DingTalk endpoints', () => {
         /钉钉 Webhook 地址格式无效/,
     );
 });
+
+test('qqbot channel requires OpenID, AppID and AppSecret', () => {
+    const { isPushChannelConfigured } = require('../dist/config/push-channels');
+    const { pushChannelError, sendQqBotMessage } = require('../dist/services/push');
+    const complete = { channel: 'qqbot', endpoint: 'openid-fixture', token: '1906714806', secret: 'secret-fixture', enabled: true };
+    assert.equal(isPushChannelConfigured(complete), true);
+    assert.equal(isPushChannelConfigured({ ...complete, secret: '' }), false);
+    assert.equal(pushChannelError({ ...complete, endpoint: '' }, true), 'QQ 机器人渠道需要填写 AppID、AppSecret 和接收 OpenID');
+    return assert.rejects(() => sendQqBotMessage({ channel: 'qqbot', token: '1906714806', secret: 'secret-fixture', title: 't', content: 'c' }), /OpenID/);
+});
+

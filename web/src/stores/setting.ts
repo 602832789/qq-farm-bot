@@ -241,6 +241,7 @@ export interface PushChannelOption {
 
 export const PUSH_CHANNEL_OPTIONS: PushChannelOption[] = [
   { label: 'Webhook(自定义接口)', value: 'webhook', docUrl: '' },
+  { label: 'QQ 机器人', value: 'qqbot', docUrl: 'https://bot.q.qq.com/wiki/' },
   { label: 'Qmsg 酱', value: 'qmsg', docUrl: 'https://qmsg.zendee.cn/' },
   { label: 'Server 酱', value: 'serverchan', docUrl: 'https://sct.ftqq.com/' },
   { label: 'Push Plus', value: 'pushplus', docUrl: 'https://www.pushplus.plus/' },
@@ -312,10 +313,13 @@ export function isPushChannelConfigured(input?: Partial<OfflineChannelConfig>): 
     return false
   const endpoint = String(input.endpoint || '').trim()
   const token = String(input.token || '').trim()
+  const secret = String(input.secret || '').trim()
   if (channel === 'webhook')
     return endpoint.length > 0
   if (channel === 'dingtalk')
     return endpoint.length > 0 || token.length > 0
+  if (channel === 'qqbot')
+    return endpoint.length > 0 && token.length > 0 && secret.length > 0
   return token.length > 0
 }
 
@@ -357,7 +361,7 @@ export function normalizeChannelEntry(raw: Partial<OfflineChannelConfig> | null 
     token = ''
   }
 
-  const configured = isPushChannelConfigured({ channel, endpoint, token })
+  const configured = isPushChannelConfigured({ channel, endpoint, token, secret })
   if (!configured && !endpoint && !token && !secret)
     return null
 
