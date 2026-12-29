@@ -201,7 +201,7 @@ export function openWsPingKeepAlive(
 ): Promise<WsKeepAlive> {
     const target = parseWsUrl(rawUrl);
     const payloadBuf = Buffer.from(payload, 'utf8');
-    // 本项目订阅用于短期扫码会话，保留已验证的 15 秒间隔；不照搬上游长会话的 300 秒。
+    // 本项目订阅用于短期扫码会话，保留已验证的 15 秒间隔；不照搬服务端长会话的 300 秒。
     const keepAliveIntervalMs = options.keepAliveIntervalMs ?? 15_000;
     const pongTimeoutMs = options.pongTimeoutMs ?? 15_000;
     const maxLifetimeMs = options.maxLifetimeMs ?? 180_000;

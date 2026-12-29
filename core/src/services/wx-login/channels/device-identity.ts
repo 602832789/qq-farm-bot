@@ -3,7 +3,7 @@ export {};
 /**
  * 官方客户端（应用宝 / 腾讯手游助手）的 qq.com 设备身份 Cookie。
  *
- * 2026-12-15 抓包与上游复核：pcyyb_oauth / syzs_oauth 回调除了微信 code 外，
+ * 2026-12-15 抓包与服务端复核：pcyyb_oauth / syzs_oauth 回调除了微信 code 外，
  * 还需要携带官方客户端在 qrconnect 前就存在的 qq.com 设备 Cookie（guid / qimei36 /
  * yybClient-id / _qimei_* / nutty_uuid / pgv_pvid 等），且应用宝 state 必须等于 guid。
  *

@@ -13,7 +13,10 @@
 <br><br>
 <img src="docs/images/star-farm.png" width="320" alt="农场主题插画：绿植环绕的小屋与庭院">
 
-[🌾 看看功能](#功能) · [🤖 AI 安装](#ai安装) · [🚜 源码部署](#源码部署) · [🐳 Docker 部署](#docker-部署) · [🔑 账号登录](#账号登录) · [📖 使用文档](#文档) · [❤️ 赞助支持](#赞助支持)
+<p align="center">
+<a href="#功能">🌾&nbsp;看看功能</a>&nbsp;· <a href="#ai安装">🤖&nbsp;AI&nbsp;安装</a>&nbsp;· <a href="#源码部署">🚜&nbsp;源码部署</a>&nbsp;· <a href="#docker-部署">🐳&nbsp;Docker&nbsp;部署</a><br>
+<a href="#账号登录">🔑&nbsp;账号登录</a>&nbsp;· <a href="#文档">📖&nbsp;使用文档</a>&nbsp;· <a href="#赞助支持">❤️&nbsp;赞助支持</a>
+</p>
 
 </div>
 
@@ -194,27 +197,30 @@ Code 有时效性，登录失败时先重新获取或重新扫码。QQ 扫码所
 
 - [更新记录](docs/CHANGELOG.md) —— 按日期记录的功能迭代、问题修复与体验优化
 
+<a name="sponsor"></a>
 <a name="赞助支持"></a>
 
 ## ❤️ 赞助支持
 
 <div align="center">
 
-**谢谢你使用 QQ Farm Bot！**
+**感谢你使用 QQ Farm Bot！**
 
-如果它帮你省下了打理农场和牧场的时间，欢迎送我点 token。<br>
-你的支持会用在后续的开发、测试和维护上。
+每一次功能迭代、每一次问题排查，背后都在悄悄消耗大模型的 Token。<br>
+这些成本一直由作者自掏腰包扛着，项目也始终免费开源、不设门槛。<br>
+如果它帮你省下了打理农场和牧场的时间，欢迎随手打赏一点「Token 钱」，<br>
+让这份持续的开发与维护，能一直稳稳地跑下去。
 
 <table>
   <tbody>
     <tr>
-      <td align="center"><a href="docs/images/sponsor-wechat.png"><img src="docs/images/sponsor-wechat.png" alt="微信支付捐赠二维码" width="180"></a><br><b>💚 微信支付</b></td>
-      <td align="center"><a href="docs/images/sponsor-alipay.png"><img src="docs/images/sponsor-alipay.png" alt="支付宝捐赠二维码" width="180"></a><br><b>💙 支付宝</b></td>
+      <td align="center"><a href="docs/images/sponsor-wechat.png"><img src="docs/images/sponsor-wechat.png" alt="赞助二维码" width="180"></a></td>
+      <td align="center"><a href="docs/images/sponsor-alipay.png"><img src="docs/images/sponsor-alipay.png" alt="赞助二维码" width="180"></a></td>
     </tr>
   </tbody>
 </table>
 
-也感谢每一位点 Star、反馈问题、分享使用体验的朋友。
+同样感谢每一位点亮 Star、提出建议、分享使用心得的伙伴。
 
 </div>
 
@@ -230,6 +236,6 @@ Code 有时效性，登录失败时先重新获取或重新扫码。QQ 扫码所
 
 **一块小田，一点期待。🌿**
 
-感谢所有上游开源项目与参与反馈的使用者。如果觉得有用，欢迎点一个 Star。
+感谢所有开源项目与参与反馈的使用者。如果觉得有用，欢迎点一个 Star。
 
 </div>

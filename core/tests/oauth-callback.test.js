@@ -22,7 +22,7 @@ test('两个渠道共用合法 JSON、Cookie 和页面固定 Cookie 赋值解析
     }
 });
 
-test('明确业务失败不能被正文或 Cookie 中的凭据覆盖，错误不带上游正文', () => {
+test('明确业务失败不能被正文或 Cookie 中的凭据覆盖，错误不带服务端正文', () => {
     assert.throws(() => readCallbackCredential('gameassist', json({ code: -107, userInfo: valid, message: 'secret-upstream-body' }), new Map([['openid', valid.openId], ['accesstoken', valid.accessToken]]), at), error => {
         assert.equal(error.code, -107);
         assert.doesNotMatch(error.message, /test-access|secret-upstream-body/);
