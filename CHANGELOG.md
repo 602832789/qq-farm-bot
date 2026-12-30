@@ -1,5 +1,13 @@
 # 更新日志
 
+## [v3.85.5](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.5) · 2026-12-31
+
+### 自动领工资与雇佣结算奖励
+
+- **修正「自动领取兼职工资」到账记录**：`ClaimWageResponse` 的到账字段是单个 `wage`（`corepb.Item`），而非 `rewards` 列表，旧逻辑漏记到账金额；现按 `wage` 归一到收益统计。
+- **修复「自动领取兼职工资」长期领不到历史兼职工资**：旧实现只扫 `EmployeeState.active`，已结束的兼职（待领工资落在 `EmployeeState.history`、`status===2`）永远扫描不到 → 用户明明显式开启却「两份工资一直未领取」。现 `autoStaffClaim()` 同时扫描 `active + history`，按 `employment_id` 去重后对 `status===2 && employment_id>0` 者一律发起 `ClaimWage`（对齐 zhengchalei Go `append(active, history...)`）。
+- **新增自动领取「雇佣结算奖励」**：结算奖励与工资是两条不同到账链路（走 `ClaimEmploymentReward`，非 `ClaimWage`）。旧自动化完全没有这条，面板「待领雇佣结算奖励」会一直堆积。现扫描 `GetEmploymentRecords.records` 中 `claimed_at===0 && claimable_rewards非空` 的记录并自动领取。前端「我的兼职 → 一键领工资」同步改为扫描 `active + history`，已结束兼职的待领工资不再漏领。
+
 ## [v3.85.3](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.3) · 2026-12-31
 
 ### 餐厅自动化

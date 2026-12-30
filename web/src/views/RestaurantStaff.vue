@@ -201,9 +201,20 @@ async function confirmResign() {
   }
 }
 
-const claimableWageIds = computed(() =>
-  activeJobs.value.filter(r => Number(r.status) === 2 && Number(r.employment_id) > 0).map(r => Number(r.employment_id)),
-)
+// 待领工资可能在 active（在职中）或 history（已结束的兼职）里；两者都扫，去重。
+// 旧逻辑只扫 activeJobs，导致已结束兼职的待领工资不在「一键领工资」范围内。
+const claimableWageIds = computed(() => {
+  const seen = new Set<number>()
+  const ids: number[] = []
+  for (const r of [...activeJobs.value, ...historyJobs.value]) {
+    const id = Number(r.employment_id)
+    if (Number(r.status) === 2 && id > 0 && !seen.has(id)) {
+      seen.add(id)
+      ids.push(id)
+    }
+  }
+  return ids
+})
 </script>
 
 <template>

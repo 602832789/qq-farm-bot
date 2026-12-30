@@ -406,7 +406,9 @@ async function execute(action: string, input: any = {}): Promise<any> {
         case 'dismissStaff': return rpc('dismissStaff', { employment_id: toNum(data.employmentId ?? data.employment_id) }, true);
         case 'claimWage': {
             const reply = await rpc('claimWage', { employment_ids: (data.employmentIds || data.employment_ids || [toNum(data.employmentId ?? data.employment_id)]).map(toNum).filter(Boolean) }, true);
-            const rewards = normalizeRestaurantRewards(reply?.rewards);
+            // ClaimWageResponse 的到账字段是单个 wage(corepb.Item)，不是 rewards 列表；兼容两种回包。
+            const wage = reply?.wage;
+            const rewards = normalizeRestaurantRewards(wage ? [wage] : reply?.rewards);
             recordRestaurantRewards('领取兼职工资', rewards);
             return { ...toPlainMessage(reply), rewards };
         }

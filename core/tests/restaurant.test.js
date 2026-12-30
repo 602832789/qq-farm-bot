@@ -1494,3 +1494,166 @@ test('自动偷师按好友菜系与餐厅等级剪枝，该等级下菜谱已�
     const highLevel = rstCfg.parseRestaurantCondition(higherDish.cond).restaurantLevel;
     assert.equal(rstAuto.hasUnmasteredDishForCuisineLevel(cuisineId, highLevel, myProf), true, '好友升级解锁新菜后应自动恢复查看');
 });
+
+test('菜谱进度：服务端把 dish_id 只放在 map 键上（value.dish_id=0）时，仍能正确映射到菜品状态', async () => {
+    const network = require('../dist/utils/network');
+    const { loadProto, types } = require('../dist/utils/proto');
+    await loadProto();
+
+    const rstCfg = require('../dist/config/restaurantConfig');
+    const prevSend = network.sendMsgAsync;
+    try {
+        // 关键：map 键承载权威 dish_id（value 不填 dish_id）。protobufjs 会把这些 int64 键
+        // 解成原始 8 字节串，故必须由解码逻辑还原。
+        // 注意：配餐(配餐/饮料)本身不可研发、recipe_state 语义与主餐不同（真实服务端多为 0），
+        // 所以这里用两道【主餐】验证解码，避免“配餐可研发”的错误假设。
+        const mainDishes = rstCfg.dishes.filter(d => d.dish_type === '主餐').slice(0, 2);
+        const mainId = Number(mainDishes[0].dish_id);
+        const sideId = Number(mainDishes[1].dish_id);
+        network.sendMsgAsync = async (service, method) => {
+            if (method === 'GetAllRecipeProgress') {
+                return {
+                    body: types.RstRecipeProgressOverview.encode({
+                        cuisine_id: 1,
+                        recipes: {
+                            [String(mainId)]: { recipe_state: 2 }, // 已掌握
+                            [String(sideId)]: { recipe_state: 1 }, // 可研发
+                        },
+                    }).finish(),
+                };
+            }
+            throw new Error(`unexpected ${service}.${method}`);
+        };
+
+        delete require.cache[require.resolve('../dist/services/restaurant/transport')];
+        delete require.cache[require.resolve('../dist/services/restaurant/service')];
+        const service = require('../dist/services/restaurant/service');
+
+        const created = { profile: { level: 99, name: '测试餐厅' } };
+        const data = await service.getRecipesData(created, false);
+
+        const byId = new Map(data.dishes.map(d => [Number(d.dishId), d]));
+        assert.equal(Number(byId.get(mainId).recipeState), 2, '菜品A应从 map 键还原并显示“已掌握”而非“未解锁”');
+        assert.equal(Number(byId.get(sideId).recipeState), 1, '菜品B应从 map 键还原并显示“可研发”而非“未解锁”');
+        // recipeList 也要能带上正确 dish_id，供研发/偷师匹配
+        const rows = service.recipeList({ recipes: { [String(sideId)]: { recipe_state: 1 } } });
+        assert.equal(rows.length, 1);
+        assert.equal(Number(rows[0].dish_id), sideId);
+        assert.equal(Number(rows[0].recipe_state), 1);
+    } finally {
+        network.sendMsgAsync = prevSend;
+        delete require.cache[require.resolve('../dist/services/restaurant/transport')];
+        delete require.cache[require.resolve('../dist/services/restaurant/service')];
+    }
+});
+
+test('餐厅「自动领取兼职工资」：扫描 active+history 领取待领工资，并自动领取雇佣结算奖励', async () => {
+    const network = require('../dist/utils/network');
+    const store = require('../dist/models/store');
+    const cfg = require('../dist/config/restaurant-automation');
+    const { loadProto, types } = require('../dist/utils/proto');
+    await loadProto();
+
+    const prevSend = network.sendMsgAsync;
+    const prevLoginScene = network.loginGameScene;
+    const prevGetUserState = network.getUserState;
+    const prevGetWs = network.getWs;
+    const prevGetAuto = store.getAutomation;
+    let claimedIds = null;
+    let rewardClaimIds = null;
+
+    try {
+        const fakeWs = { readyState: 1 };
+        const fakeUser = { gid: 10001, globalSceneId: 1, unlockedSceneIds: [1, 2, 3] };
+        network.getWs = () => fakeWs;
+        network.getUserState = () => fakeUser;
+        network.loginGameScene = async (id) => { fakeUser.globalSceneId = id; return { global_scene_id: id }; };
+        store.getAutomation = () => ({
+            ...cfg.RESTAURANT_AUTOMATION_DEFAULTS,
+            restaurant_auto_orders: false,
+            restaurant_auto_restock: false,
+            restaurant_auto_clean_social: false,
+            restaurant_auto_research: false,
+            restaurant_auto_speed_research: false,
+            restaurant_auto_staff_claim: true, // 仅开启自动领工资
+            restaurant_auto_trust_check: false,
+            restaurant_auto_hire: false,
+            restaurant_auto_use_takeout: false,
+            restaurant_event_claim: false,
+            restaurant_auto_tasks: false,
+            restaurant_auto_daily_gift: false,
+            restaurant_auto_share: false,
+            restaurant_auto_build: false,
+            restaurant_auto_skin: false,
+            restaurant_auto_study: false,
+            restaurant_auto_friend_interact: false,
+            restaurant_auto_send_flower: false,
+            restaurant_check_min_seconds: 300,
+            restaurant_check_max_seconds: 300,
+        });
+        network.sendMsgAsync = async (service, method, body) => {
+            if (method === 'GetRestaurant') {
+                return { body: types.RstGetRestaurantReply.encode({ restaurant: { profile: { level: 99, name: '测试餐厅' } } }).finish() };
+            }
+            if (method === 'GetEmployOverview') {
+                return { body: types.RstGetEmployOverviewResponse.encode({
+                    employee_state: {
+                        active: [
+                            { employment_id: 7001, status: 2, job: 1 }, // 在职待领工资 → 应领取
+                            { employment_id: 7002, status: 1, job: 2 }, // 工作中 → 不领
+                            { employment_id: 0, status: 2, job: 1 },    // 非法 id → 跳过
+                        ],
+                        history: [
+                            { employment_id: 7003, status: 2, job: 3 }, // 已结束待领工资 → 必须领取（旧实现漏扫 history）
+                            { employment_id: 7004, status: 3, job: 3 }, // 已领取 → 不领
+                        ],
+                    },
+                }).finish() };
+            }
+            if (method === 'GetEmploymentRecords') {
+                return { body: types.RstGetEmploymentRecordsResponse.encode({
+                    records: [
+                        { employment_id: 8001, claimed_at: 0, claimable_rewards: [{ id: 1034, count: 50 }] }, // 待领结算奖励 → 应领
+                        { employment_id: 8002, claimed_at: 1790000000, claimable_rewards: [{ id: 1034, count: 50 }] }, // 已领 → 跳过
+                        { employment_id: 8003, claimed_at: 0, claimable_rewards: [] }, // 无奖励 → 跳过
+                    ],
+                }).finish() };
+            }
+            if (method === 'ClaimWage') {
+                const req = types.RstClaimWageRequest.decode(body);
+                claimedIds = (req.employment_ids || []).map((x) => Number(x));
+                return { body: types.RstClaimWageResponse.encode({ employment_ids: req.employment_ids, wage: { id: 1034, count: 100 } }).finish() };
+            }
+            if (method === 'ClaimEmploymentReward') {
+                const req = types.RstClaimEmploymentRewardRequest.decode(body);
+                rewardClaimIds = (req.employment_ids || []).map((x) => Number(x));
+                return { body: types.RstClaimEmploymentRewardResponse.encode({ employment_ids: req.employment_ids, rewards: [{ id: 1034, count: 50 }] }).finish() };
+            }
+            throw new Error(`unexpected ${service}.${method}`);
+        };
+
+        delete require.cache[require.resolve('../dist/services/restaurant/transport')];
+        delete require.cache[require.resolve('../dist/services/restaurant/service')];
+        delete require.cache[require.resolve('../dist/services/restaurant/actions')];
+        delete require.cache[require.resolve('../dist/services/restaurant/automation')];
+        const rstAuto = require('../dist/services/restaurant/automation');
+        rstAuto.resetSchedule();
+        await rstAuto.run();
+
+        // active(status=2) + history(status=2) 两处待领工资都要领；status!=2 与非法 id 跳过
+        assert.deepEqual(claimedIds, [7001, 7003], '应扫 active+history 中 status=2 且 employment_id>0 的待领工资');
+        // 结算奖励：claimed_at===0 且 claimable_rewards 非空者才领
+        assert.deepEqual(rewardClaimIds, [8001], '应领取 claimed_at=0 且有可领奖励的雇佣结算奖励');
+    } finally {
+        network.sendMsgAsync = prevSend;
+        network.loginGameScene = prevLoginScene;
+        network.getUserState = prevGetUserState;
+        network.getWs = prevGetWs;
+        store.getAutomation = prevGetAuto;
+        delete require.cache[require.resolve('../dist/services/restaurant/transport')];
+        delete require.cache[require.resolve('../dist/services/restaurant/service')];
+        delete require.cache[require.resolve('../dist/services/restaurant/actions')];
+        delete require.cache[require.resolve('../dist/services/restaurant/automation')];
+    }
+});
+

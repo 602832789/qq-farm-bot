@@ -1138,14 +1138,50 @@ async function autoStaffClaim(delayMs = 0): Promise<number> {
         if (isLockedError(error)) { blockFeature('staff', '员工功能未解锁，暂停自动雇佣与领工资'); return 0; }
         throw error;
     }
+    let total = 0;
+    // 兼职工资（ClaimWage）可能落在 active（在职中）或 history（已结束的雇佣）里。
+    // 参考 zhengchalei Go：`active + history` 两处都扫，status===2 且 employment_id>0。
+    // 旧实现只扫 active，导致「已结束兼职的两份待领工资」永远领不到。
     const active = reply?.employee_state?.active || [];
-    const ids = active
-        .filter((row: any) => toNum(row.status) === 2 && toNum(row.employment_id) > 0)
-        .map((row: any) => toNum(row.employment_id));
-    if (!ids.length) return 0;
-    await waitOwnDelay(delayMs);
-    await execute('claimWage', { employmentIds: ids });
-    return ids.length;
+    const history = reply?.employee_state?.history || [];
+    const seen = new Set<number>();
+    const wageIds: number[] = [];
+    for (const row of [...active, ...history]) {
+        const id = toNum(row?.employment_id);
+        if (toNum(row?.status) === 2 && id > 0 && !seen.has(id)) {
+            seen.add(id);
+            wageIds.push(id);
+        }
+    }
+    if (wageIds.length) {
+        await waitOwnDelay(delayMs);
+        await execute('claimWage', { employmentIds: wageIds });
+        total += wageIds.length;
+    }
+    // 另外还有「雇佣结算奖励」（与工资是不同到账项，走 ClaimEmploymentReward）：
+    // GetEmploymentRecords.records 中 claimed_at===0 且 claimable_rewards 非空者。参考 zhengchalei。
+    // 旧实现完全没有自动领取这部分，面板「待领雇佣结算奖励」会一直堆积。
+    let recordsReply: any = null;
+    try {
+        recordsReply = await execute('getEmploymentRecords');
+    } catch (error) {
+        if (isBusyError(error)) throw error;
+        recordsReply = null;
+    }
+    const rewardIds: number[] = [];
+    for (const rec of (recordsReply?.records || [])) {
+        const id = toNum(rec?.employment_id);
+        const claimedAt = toNum(rec?.claimed_at);
+        const claimable = Array.isArray(rec?.claimable_rewards) ? rec.claimable_rewards : [];
+        if (id > 0 && claimedAt === 0 && claimable.length > 0 && !rewardIds.includes(id))
+            rewardIds.push(id);
+    }
+    if (rewardIds.length) {
+        await waitOwnDelay(delayMs);
+        await execute('claimEmploymentReward', { employmentIds: rewardIds });
+        total += rewardIds.length;
+    }
+    return total;
 }
 
 const STAFF_JOB_NAMES: Record<number, string> = { 1: '服务员', 2: '厨师', 3: '安保' };
