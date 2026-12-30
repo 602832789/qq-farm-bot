@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 已存在的版本标签，例如 v3.83.0
+        description: 已存在的版本标签，例如 v3.85.0
         required: true
         type: string
       publish_latest:
