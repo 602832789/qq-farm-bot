@@ -265,10 +265,68 @@ function levelInfo(level: number) {
     return cfg.getRestaurantLevelInfo(level) || {};
 }
 
+/**
+ * 将 `map<int64, RecipeProgress>` 的键还原为菜品 ID。
+ * protobufjs 8.x 在 keepCase 下解析 int64 映射键时，会把键退化成「8 字节小端原始字节串」
+ * （例如 1001 会被解成 "\xE9\x03\x00\x00\x00\x00\x00\x00"），而不是十进制字符串 "1001"。
+ * 服务端把 dish_id 放在 map 键上、value 里 dish_id 留 0 时，若只读 value.dish_id 会导致
+ * 所有菜谱进度丢失、面板上全部显示「未解锁」。这里兼容三种形态：
+ *   1) 正常十进制字符串 "1001"；2) 数值；3) 原始 8 字节小端字节串。
+ */
+function decodeInt64MapKey(key: any): number {
+    if (typeof key === 'number' && Number.isFinite(key)) return key;
+    if (typeof key !== 'string' || key.length === 0) return 0;
+    if (/^\d+$/.test(key)) return Number(key);
+    const buf = Buffer.from(key, 'binary');
+    if (buf.length >= 8) {
+        const lo = buf.readUInt32LE(0);
+        const hi = buf.readInt32LE(4);
+        const value = hi * 0x100000000 + (lo >>> 0);
+        if (Number.isFinite(value) && value > 0) return value;
+    }
+    const n = Number(key);
+    return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * 把 RecipeProgressOverview.recipes 展开为 [{ dishId, progress }]。
+ * 参考 muyuewang / Xb-Fishing 两个成熟实现的做法：**map 键就是权威 dish_id**，
+ * value.dish_id 只是可选的冗余字段；二者不一致说明该行不可信，直接丢弃（避免把菜品进度错配到别的菜上）。
+ * protobufjs 8.x 在 keepCase 下把 int64 映射键解码为原始字节串，需先还原。
+ */
+function recipeEntries(overview: any): Array<{ dishId: number; progress: any }> {
+    const recipes = overview?.recipes;
+    if (!recipes) return [];
+    const out: Array<{ dishId: number; progress: any }> = [];
+    const seen = new Set<number>();
+    const push = (dishId: number, progress: any) => {
+        if (!Number.isSafeInteger(dishId) || dishId <= 0 || seen.has(dishId)) return;
+        seen.add(dishId);
+        out.push({ dishId, progress });
+    };
+    if (Array.isArray(recipes)) {
+        // 极少数情况按 repeated 下发；此时只能依赖 value.dish_id。
+        for (const p of recipes) push(toNum(p?.dish_id), p);
+        return out;
+    }
+    for (const [key, p] of Object.entries(recipes as Record<string, any>)) {
+        if (!p) continue;
+        const idFromKey = decodeInt64MapKey(key);
+        const idFromValue = toNum((p as any)?.dish_id);
+        // 键为准；value 若显式填了不同的 dish_id，视为冲突行，丢弃。
+        if (idFromKey > 0 && idFromValue > 0 && idFromValue !== idFromKey) continue;
+        const dishId = idFromKey > 0 ? idFromKey : idFromValue;
+        push(dishId, p);
+    }
+    return out;
+}
+
 function recipeList(overview: any): any[] {
-    const recipes = overview?.recipes || {};
-    const entries = Array.isArray(recipes) ? recipes : Object.values(recipes);
-    return entries.map((row: any) => row).filter(Boolean);
+    // 统一成带正确 dish_id 的纯对象，供研发/偷师/熟练度等逻辑按 row.dish_id 匹配。
+    return recipeEntries(overview).map((entry) => {
+        const progressPlain = plain('RecipeProgress', entry.progress);
+        return { ...(progressPlain || {}), dish_id: entry.dishId };
+    });
 }
 
 function decorateDish(row: any, progress?: any) {
@@ -307,7 +365,9 @@ function decorateDish(row: any, progress?: any) {
 
 function dishCatalog(overview: any) {
     const progressMap = new Map<number, any>();
-    for (const p of recipeList(overview)) progressMap.set(toNum(p.dish_id), p);
+    // 用 recipeEntries 按「value.dish_id 或 map 键」解析出的 dishId 建表，
+    // 不能再用 Object.values(recipes) 后读 p.dish_id（服务端 value 可能不含 dish_id）。
+    for (const entry of recipeEntries(overview)) progressMap.set(entry.dishId, entry.progress);
     return cfg.dishes.map((row: any) => decorateDish(row, progressMap.get(toNum(row.dish_id))));
 }
 

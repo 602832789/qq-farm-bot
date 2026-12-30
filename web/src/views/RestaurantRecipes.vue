@@ -39,7 +39,11 @@ async function refresh(silent = false, force = false) {
   const id = String(currentAccountId.value || '')
   if (!id || !isOnline.value)
     return
-  await restaurantStore.loadPage(id, 'recipes', { silent, force })
+  const tasks: Promise<any>[] = [restaurantStore.loadPage(id, 'recipes', { silent, force })]
+  // 配餐按餐厅等级解锁，需要 overview.profile.level；未加载或强制刷新时顺带取一次概览。
+  if (force || !restaurantStore.pages.overview)
+    tasks.push(restaurantStore.loadPage(id, 'overview', { silent: true, force }).catch(() => null))
+  await Promise.all(tasks)
 }
 
 watch([currentAccountId, isOnline], ([id, online]) => {
@@ -57,6 +61,37 @@ const cuisineNameById = computed(() => new Map(cuisines.value.map(c => [Number(c
 const masteredCount = computed(() => dishes.value.filter(d => Number(d.recipeState) === 2).length)
 const researchableCount = computed(() => dishes.value.filter(d => Number(d.recipeState) === 1).length)
 const researchingCount = computed(() => dishes.value.filter(d => Number(d.recipeState) === 4).length)
+
+// 配餐（dish_type=配餐，多为饮料）不可研发，靠餐厅等级解锁；主餐才走菜谱研发。
+// 之前研发页把所有菜品统一按研发进度显示，配餐没有研发进度便恒显“未解锁”，造成误解。
+const restaurantLevel = computed(() => {
+  const lv = Number(data.value?.restaurantLevel)
+  if (Number.isFinite(lv) && lv > 0)
+    return lv
+  return Number(restaurantStore.pages.overview?.profile?.level || 0)
+})
+function isSideDish(dish: any): boolean {
+  const t = String(dish?.type || '')
+  return t.includes('副') || t.includes('配')
+}
+function requiredLevelOf(dish: any): number {
+  const m = String(dish?.cond || '').match(/等级[:：]\s*(\d+)/)
+  return m ? Number(m[1]) : 0
+}
+function sideDishState(dish: any): { label: string, tone: string, unlocked: boolean } {
+  const need = requiredLevelOf(dish)
+  const cur = restaurantLevel.value
+  if (need > 0 && cur >= need)
+    return { label: '已解锁', tone: 'is-done', unlocked: true }
+  return { label: need > 0 ? `Lv.${need} 解锁` : '随等级解锁', tone: '', unlocked: false }
+}
+const mainDishCount = computed(() => dishes.value.filter(d => !isSideDish(d)).length)
+const unlockedSideSlots = computed<any[]>(() => {
+  const slots = data.value?.slots
+  if (!slots)
+    return []
+  return (slots.side_slot || []).filter((s: any) => s.unlocked !== false)
+})
 
 const filteredDishes = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -147,7 +182,7 @@ const stateTabs = [
   { key: '1', label: '可研发' },
   { key: '4', label: '研发中' },
   { key: '2', label: '已掌握' },
-  { key: '3', label: '待解锁' },
+  { key: '3', label: '锁定' },
 ] as const
 
 function stateLabel(state: number) {
@@ -274,7 +309,7 @@ async function confirmSwitchCuisine() {
             <div>
               <h3>{{ currentCuisineName }}</h3>
               <p class="rst-muted">
-                已掌握 {{ masteredCount }} / {{ dishes.length }} 道 · 可研发 {{ researchableCount }} · 研发中 {{ researchingCount }}
+                主餐已掌握 {{ masteredCount }} / {{ mainDishCount }} 道 · 可研发 {{ researchableCount }} · 研发中 {{ researchingCount }} · 配餐 {{ unlockedSideSlots.length }} 个可用位
               </p>
             </div>
           </div>
@@ -330,7 +365,10 @@ async function confirmSwitchCuisine() {
             <div class="min-w-0 flex-1">
               <div class="rst-dish-card__title-row">
                 <strong class="truncate">{{ dish.name }}</strong>
-                <span class="rst-state" :class="stateTone(Number(dish.recipeState))">
+                <span v-if="isSideDish(dish)" class="rst-state" :class="sideDishState(dish).tone">
+                  {{ sideDishState(dish).label }}
+                </span>
+                <span v-else class="rst-state" :class="stateTone(Number(dish.recipeState))">
                   {{ stateLabel(Number(dish.recipeState)) }}
                 </span>
               </div>
@@ -359,21 +397,29 @@ async function confirmSwitchCuisine() {
           <div class="rst-dish-card__foot">
             <span class="rst-muted truncate">{{ dish.cond || (dish.researchCost ? `研发消耗 ${formatCostText(dish.researchCost)}` : '常规研发') }}</span>
             <div class="rst-dish-card__btns">
-              <BaseButton v-if="Number(dish.recipeState) === 1" variant="primary" size="sm" :disabled="busy" @click="researchDish(dish)">
-                研发
-              </BaseButton>
-              <BaseButton v-if="Number(dish.recipeState) === 1 && parseCandidateIngredientIds(dish).length" variant="secondary" size="sm" :disabled="busy" @click="openTrialModal(dish)">
-                试菜
-              </BaseButton>
-              <BaseButton v-if="Number(dish.recipeState) === 1" variant="text" size="sm" :disabled="busy" @click="revealDish(dish)">
-                揭示
-              </BaseButton>
-              <BaseButton v-if="Number(dish.recipeState) === 4" variant="primary" size="sm" :disabled="busy" @click="speedUpDish(dish)">
-                加速
-              </BaseButton>
-              <BaseButton v-if="Number(dish.recipeState) === 2" variant="secondary" size="sm" :disabled="busy" @click="slotPickDish = dish">
-                上架
-              </BaseButton>
+              <template v-if="isSideDish(dish)">
+                <BaseButton v-if="sideDishState(dish).unlocked" variant="secondary" size="sm" :disabled="busy" @click="slotPickDish = dish">
+                  上架
+                </BaseButton>
+                <span v-else class="rst-muted">{{ sideDishState(dish).label }}后可上架</span>
+              </template>
+              <template v-else>
+                <BaseButton v-if="Number(dish.recipeState) === 1" variant="primary" size="sm" :disabled="busy" @click="researchDish(dish)">
+                  研发
+                </BaseButton>
+                <BaseButton v-if="Number(dish.recipeState) === 1 && parseCandidateIngredientIds(dish).length" variant="secondary" size="sm" :disabled="busy" @click="openTrialModal(dish)">
+                  试菜
+                </BaseButton>
+                <BaseButton v-if="Number(dish.recipeState) === 1" variant="text" size="sm" :disabled="busy" @click="revealDish(dish)">
+                  揭示
+                </BaseButton>
+                <BaseButton v-if="Number(dish.recipeState) === 4" variant="primary" size="sm" :disabled="busy" @click="speedUpDish(dish)">
+                  加速
+                </BaseButton>
+                <BaseButton v-if="Number(dish.recipeState) === 2" variant="secondary" size="sm" :disabled="busy" @click="slotPickDish = dish">
+                  上架
+                </BaseButton>
+              </template>
             </div>
           </div>
         </article>

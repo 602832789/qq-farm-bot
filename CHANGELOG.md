@@ -1,5 +1,12 @@
 # 更新日志
 
+## [v3.85.1](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.1) · 2026-12-31
+
+### 菜谱研发与进度修复
+
+- **修复菜谱研发面板「配餐（副菜）恒显未解锁」**：`RSTRestaurantDish.json` 共 450 道，其中 **配餐 50 道（饮料）本身不可研发**（`research_cost / proficiency_cap / ingredient_count / candidate_ingredients / hint_cost` 全为 `null`、`cuisine_id=0`），仅靠 `cond:"餐厅等级:N"` 由餐厅等级解锁；旧研发页把 450 道菜统一按 `recipeState` 呈现，配餐没有研发进度便恒为 `0` → 恒显「未解锁」。现前端 `RestaurantRecipes.vue` 区分主餐/配餐：配餐按餐厅等级显示「已解锁」或「Lv.N 解锁」，仅提供「上架」按钮，不再出现研发/试菜/揭示；统计行改为「主餐已掌握 x/y · 可研发 · 研发中 · 配餐 n 个可用位」。此语义与三个成熟实现一致（muyuewang `canResearch: !isSide && status===1`、Xb-Fishing `r.dish?.type===1`、zhengchalei `d.Type != "side"`）。
+- **菜谱进度改以 `map` 键为权威 `dish_id`**：参考 muyuewang / Xb-Fishing 的做法重写 `recipeEntries()`——`map<int64, RecipeProgress>` 的**键才是权威 dish_id**，`value.dish_id` 仅为可选冗余，两者冲突则丢弃该行并去重。同时新增 `decodeInt64MapKey()` 兼容「十进制字符串 / 数值 / protobufjs 8.x `keepCase` 下退化的 8 字节小端原始字节串」三种键形态，避免服务端只把 `dish_id` 放在 map 键、`value.dish_id` 留 `0` 时全部菜谱进度失配。
+
 ## [v3.85.0](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.0) · 2026-12-31
 
 ### 餐厅自动化补全
