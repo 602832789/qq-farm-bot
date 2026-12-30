@@ -1,5 +1,13 @@
 # 更新日志
 
+## [v3.85.9](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.9) · 2026-12-31
+
+### 面板数据库崩溃二次根治
+
+- **彻底杜绝「disk I/O error」打崩主进程**：v3.85.8 的兜底只能恢复数据（打开失败重试 + 热日志回滚），但 `node-sqlite3-wasm` 抛出的 `disk I/O error` 仍会从 Worker 消息回调（`worker-manager.ts` 的 `child.on('message')` → `handleWorkerMessage`）冒泡成主进程未捕获异常并整体退出。现 `worker-manager.ts` 在 `child.on('message')` 外层包裹 `try/catch`：任何消息处理异常仅记录「消息处理异常(已兜底，不中断进程)」后继续，游戏自动化不受影响，面板读取降级到下次重试。
+- **热路径开库降频 + 读取失败不抛出**：`runtime-preferences.ts` 缓存 TTL 由 5s 提升至 30s（日志热路径每条都会读取偏好，原高频开库是多 Worker 并发触发 `disk I/O error` 的主因之一）；抽出 `safeRead()` 整体 `try/catch`，`readRuntimePreferences()` 在 DB 暂不可用时返回上次缓存或安全默认值 `{lowMemory:false}`，绝不再向上抛出。
+- **版本号升级为 3.85.9，并重建前端产物**：三处 `package.json`（根 / `core` / `web`）同步升至 `3.85.9`，重建 `web/dist` 使面板版本号（编译期内联的 `__APP_VERSION__` 与 `version.json`）与后端一致。
+
 ## [v3.85.8](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.8) · 2026-12-31
 
 ### 面板数据库稳定性

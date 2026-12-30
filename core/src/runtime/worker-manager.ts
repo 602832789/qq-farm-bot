@@ -185,7 +185,18 @@ function createWorkerManager(options: WorkerManagerOptions) {
         child.send({ type: 'config_sync', config: initialConfigSnapshot });
 
         child.on('message', (msg: any) => {
-            handleWorkerMessage(account.id, child, msg);
+            // 兜底：任何消息处理异常（尤其是 node-sqlite3-wasm 偶发 `disk I/O error`）都绝不允许
+            // 冒泡成主进程未捕获异常而整体退出。记录后继续，游戏自动化不受影响，面板读取降级到下次重试。
+            try {
+                handleWorkerMessage(account.id, child, msg);
+            } catch (err: any) {
+                try {
+                    log('错误', `账号 ${account.name} 消息处理异常(已兜底，不中断进程): ${err && err.message ? err.message : err}`, {
+                        accountId: String(account.id),
+                        accountName: account.name,
+                    });
+                } catch { /* 日志自身失败也忽略，避免二次抛出 */ }
+            }
         });
 
         child.on('error', (err: any) => {
