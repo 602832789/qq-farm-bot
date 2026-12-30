@@ -80,7 +80,29 @@ const profile = computed(() => overview.value?.profile || null)
 const restaurant = computed(() => overview.value?.restaurant || null)
 const dishes = computed<any[]>(() => overview.value?.dishes || [])
 const dishMap = computed(() => new Map(dishes.value.map(d => [Number(d.dishId), d])))
-const masteredDishes = computed(() => dishes.value.filter(d => Number(d.recipeState) === 2))
+
+// 配餐（dish_type=配餐，多为饮料）不可研发、不走 recipeState，靠餐厅等级解锁；
+// 主餐才走菜谱研发（recipeState=2 为「已掌握」）。旧逻辑把两者都按 recipeState===2 过滤，
+// 导致副餐槽位换菜候选恒为空、恒显「暂无已掌握菜品」。语义对齐 muyuewang：
+// mastered: isSide ? status !== 3 : status === 2，即配餐只要等级够即可上架。
+const restaurantLevel = computed(() => Number(profile.value?.level || 0))
+function isSideDishType(d: any): boolean {
+  const t = String(d?.type || '')
+  return t.includes('副') || t.includes('配')
+}
+function dishRequiredLevel(d: any): number {
+  const m = String(d?.cond || '').match(/等级[:：]\s*(\d+)/)
+  return m ? Number(m[1]) : 0
+}
+// 主餐：已掌握（recipeState=2）。
+const masteredDishes = computed(() => dishes.value.filter(d => !isSideDishType(d) && Number(d.recipeState) === 2))
+// 配餐：不研发，按餐厅等级解锁；等级达标即可上架。
+const unlockedSideDishes = computed(() => dishes.value.filter((d) => {
+  if (!isSideDishType(d))
+    return false
+  const need = dishRequiredLevel(d)
+  return need === 0 || restaurantLevel.value >= need
+}))
 
 const mainSlots = computed<any[]>(() => restaurant.value?.dish_slots?.main_slot || [])
 const sideSlots = computed<any[]>(() => restaurant.value?.dish_slots?.side_slot || [])
@@ -201,13 +223,8 @@ const replaceCandidates = computed(() => {
   if (!replaceSlotTarget.value)
     return []
   const wantSide = replaceSlotTarget.value.slotType === '副餐'
-  return masteredDishes.value.filter((d) => {
-    const t = String(d.type || '')
-    if (!t)
-      return true
-    const isSide = t.includes('副') || t.includes('配')
-    return wantSide ? isSide : !isSide
-  })
+  // 副餐槽位：配餐由餐厅等级解锁，不研发；主餐槽位：仅已掌握主餐。
+  return wantSide ? unlockedSideDishes.value : masteredDishes.value
 })
 
 async function confirmReplaceDish(dishId: number) {
@@ -851,7 +868,12 @@ function slotPct(slot: any) {
 
     <BaseModal :show="!!replaceSlotTarget" :title="`更换${replaceSlotTarget?.slotType || ''}槽位 #${replaceSlotTarget?.slotId || ''}`" @close="replaceSlotTarget = null">
       <div class="rst-picker-list">
-        <EmptyState v-if="!replaceCandidates.length" title="暂无已掌握菜品" description="请先在菜谱研发中掌握对应类型的菜品" icon="i-carbon-book" />
+        <EmptyState
+          v-if="!replaceCandidates.length"
+          :title="replaceSlotTarget?.slotType === '副餐' ? '暂无可用配餐' : '暂无已掌握菜品'"
+          :description="replaceSlotTarget?.slotType === '副餐' ? `当前餐厅等级 Lv.${restaurantLevel} 暂无可解锁配餐，提升餐厅等级后自动解锁` : '请先在菜谱研发中掌握对应类型的菜品'"
+          icon="i-carbon-book"
+        />
         <button
           v-for="dish in replaceCandidates"
           :key="dish.dishId"

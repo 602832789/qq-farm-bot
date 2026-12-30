@@ -1,5 +1,11 @@
 # 更新日志
 
+## [v3.85.2](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.2) · 2026-12-31
+
+### 餐厅个人页
+
+- **修复个人页「副餐槽位 → 更换菜品」恒显“暂无已掌握菜品”**：换菜候选 `masteredDishes` 只筛 `recipeState===2`（主餐已掌握），而配餐不走研发进度（`recipe_state` 多为 `0`），导致副餐槽位候选恒为空。现按槽位类型分流：**主餐槽位**取已掌握主餐；**副餐槽位**取「餐厅等级已达 `cond:"餐厅等级:N"` 要求」的配餐（同 muyuewang `mastered: isSide ? status !== 3 : status === 2` 语义），空态文案区分为「暂无可用配餐 / 提升餐厅等级后自动解锁」。
+
 ## [v3.85.1](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.1) · 2026-12-31
 
 ### 菜谱研发与进度修复
