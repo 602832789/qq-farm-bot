@@ -1657,3 +1657,57 @@ test('餐厅「自动领取兼职工资」：扫描 active+history 领取待领�
     }
 });
 
+test('餐厅概览页「在桌订单」以 GetRestaurant 为准，不被登录快照的空调度覆盖', async () => {
+    const network = require('../dist/utils/network');
+    const { loadProto, types } = require('../dist/utils/proto');
+    await loadProto();
+
+    const prevSend = network.sendMsgAsync;
+    const prevGetUserState = network.getUserState;
+    const prevGetWs = network.getWs;
+
+    try {
+        network.getWs = () => ({ readyState: 1 });
+        network.getUserState = () => ({ gid: 10001, globalSceneId: 1, unlockedSceneIds: [1, 2, 3] });
+
+        // 场景登录快照里 open_orders 为空（真实游戏快照不携带实时顾客订单）
+        const snapshotRestaurant = { profile: { level: 99, name: '快照餐厅' }, open_orders: [] };
+        // 权威 GetRestaurant 里有在桌订单
+        network.sendMsgAsync = async (service, method) => {
+            if (method === 'GetRestaurant') {
+                return { body: types.RstGetRestaurantReply.encode({
+                    restaurant: {
+                        profile: { level: 99, name: '权威餐厅' },
+                        open_orders: [
+                            { order_id: 0, place_id: 3, client_order_id: 9001, main_dish_id: 1001 },
+                            { order_id: 5001, place_id: 5, client_order_id: 0, checkout_at_ms: Date.now() + 60000 },
+                        ],
+                    },
+                }).finish() };
+            }
+            throw new Error(`unexpected ${service}.${method}`);
+        };
+
+        delete require.cache[require.resolve('../dist/services/restaurant/transport')];
+        delete require.cache[require.resolve('../dist/services/restaurant/service')];
+        const rstService = require('../dist/services/restaurant/service');
+
+        const resolved = await rstService.resolveOverviewRestaurant(snapshotRestaurant);
+        assert.equal(resolved?.open_orders?.length, 2, '概览餐厅必须采用 GetRestaurant 的实时在桌订单，而不是空快照');
+        assert.equal(resolved?.profile?.name, '权威餐厅', '应以 GetRestaurant 的餐厅主体为准');
+
+        // GetRestaurant 失败时应回退到快照，不崩溃
+        network.sendMsgAsync = async () => { throw new Error('API Timeout'); };
+        delete require.cache[require.resolve('../dist/services/restaurant/transport')];
+        delete require.cache[require.resolve('../dist/services/restaurant/service')];
+        const rstService2 = require('../dist/services/restaurant/service');
+        const fallback = await rstService2.resolveOverviewRestaurant(snapshotRestaurant);
+        assert.equal(fallback, snapshotRestaurant, 'GetRestaurant 失败时应回退到场景快照兜底');
+    } finally {
+        network.sendMsgAsync = prevSend;
+        network.getUserState = prevGetUserState;
+        network.getWs = prevGetWs;
+        delete require.cache[require.resolve('../dist/services/restaurant/transport')];
+        delete require.cache[require.resolve('../dist/services/restaurant/service')];
+    }
+});

@@ -1,5 +1,11 @@
 # 更新日志
 
+## [v3.85.6](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.6) · 2026-12-31
+
+### 在桌顾客订单
+
+- **修复「在桌顾客订单」恒显「暂无在桌订单」**：个人页概览直接使用场景登录快照（`loginGameScene` 的 `restaurant_scene_ext_data.restaurant`）里的 `open_orders`，而 `inScene` 每次结束都会把场景切回原场景、下次概览又走「切到场景 3 的登录快照」路径，快照不携带实时顾客订单 → 恒空。现概览页统一以权威 `GetRestaurant` 为准（`resolveOverviewRestaurant()`，与自动上菜/结账同一数据源，快照仅兜底），`open_orders` / `dish_slots.remaining` 均实时。参考 zhengchalei `GetRestaurant().GetOpenOrders()`、muyuewang `GetRestaurant` 的 `open_orders`。（注：若账号餐厅为自动结算模式，服务端 `open_orders` 本身即为 0，此时「暂无在桌订单」为真实状态。）
+
 ## [v3.85.5](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.5) · 2026-12-31
 
 ### 自动领工资与雇佣结算奖励

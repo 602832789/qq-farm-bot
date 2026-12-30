@@ -984,8 +984,21 @@ async function getUsableItems(existingScene3Reply?: any): Promise<any[]> {
     return data.items;
 }
 
+/**
+ * 概览页需要权威实时的 open_orders / dish_slots.remaining。
+ * 场景登录快照（loginGameScene 回包的 restaurant_scene_ext_data.restaurant）未必携带实时顾客订单，
+ * 而 inScene 每次结束都会把场景切回原场景、下一次概览又走「切到场景 3 的登录快照」路径，
+ * 直接使用快照会导致「在桌顾客订单」恒空、补货阈值判定失真。故恒以 GetRestaurant 为准，
+ * 快照仅在 GetRestaurant 失败时兜底（与「自动上菜/结账」同一数据源；参考 zhengchalei GetRestaurant、
+ * muyuewang GetRestaurant 的 open_orders）。
+ */
+async function resolveOverviewRestaurant(sceneRestaurant?: any): Promise<any> {
+    const fresh = await safe(getRestaurantRaw, null);
+    return fresh || sceneRestaurant || null;
+}
+
 async function getOverviewData(sceneRestaurant?: any): Promise<any> {
-    const restaurant = sceneRestaurant || await getRestaurantRaw();
+    const restaurant = await resolveOverviewRestaurant(sceneRestaurant);
     const created = isRestaurantCreated(restaurant);
     if (!created) {
         const [activityReply, scene3Bag] = await Promise.all([
@@ -1207,6 +1220,6 @@ module.exports = {
     isRestaurantCreated, invalidateRestaurantCache,
     getRestaurantRaw, getRecipeRaw, getEmployRaw, getStudyRaw, getStaffCandidatesRaw,
     getBuilderRaw, getActivityTaskEvents, getFriendsRaw, getFriendsPlain,
-    getOverviewData, getRecipesData, getStaffData, getBuildData, getStudyData, getEventsData, getRestaurantBagData, getRestaurantItemBalance, readRestaurantCurrencies, getUsableItems, getPage, getGrowthFundEvents, getInviteGiftEvents,
+    getOverviewData, resolveOverviewRestaurant, getRecipesData, getStaffData, getBuildData, getStudyData, getEventsData, getRestaurantBagData, getRestaurantItemBalance, readRestaurantCurrencies, getUsableItems, getPage, getGrowthFundEvents, getInviteGiftEvents,
     flattenActivityGroups, taskEventsFromReply, growthFundsFromReply, decorateDish, recipeList, plain, list, ms, toNum, cfg, errText,
 };
