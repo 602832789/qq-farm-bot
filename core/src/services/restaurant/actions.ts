@@ -272,7 +272,12 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
                 try {
                     const change: any = { added: [...added, candidate] };
                     if (moved.length) change.updated = moved;
-                    await rpc('previewSaveLayout', { layout_id: layoutId, change });
+                    await rpc(
+                        'previewSaveLayout',
+                        { layout_id: layoutId, change },
+                        false,
+                        { expectedErrorCodes: [1054405, 1054406, 1054407, 1054408] },
+                    );
                     chosen = candidate;
                     markOccupied(pos.x, pos.y, w, h);
                 } catch (error: any) {
@@ -401,13 +406,15 @@ async function execute(action: string, input: any = {}): Promise<any> {
         case 'dismissStaff': return rpc('dismissStaff', { employment_id: toNum(data.employmentId ?? data.employment_id) }, true);
         case 'claimWage': {
             const reply = await rpc('claimWage', { employment_ids: (data.employmentIds || data.employment_ids || [toNum(data.employmentId ?? data.employment_id)]).map(toNum).filter(Boolean) }, true);
-            recordRestaurantRewards('领取兼职工资', reply?.rewards);
-            return reply;
+            const rewards = normalizeRestaurantRewards(reply?.rewards);
+            recordRestaurantRewards('领取兼职工资', rewards);
+            return { ...toPlainMessage(reply), rewards };
         }
         case 'claimEmploymentReward': {
             const reply = await rpc('claimEmploymentReward', { employment_ids: (data.employmentIds || data.employment_ids || [toNum(data.employmentId ?? data.employment_id)]).map(toNum).filter(Boolean) }, true);
-            recordRestaurantRewards('领取雇佣奖励', reply?.rewards);
-            return reply;
+            const rewards = normalizeRestaurantRewards(reply?.rewards);
+            recordRestaurantRewards('领取雇佣奖励', rewards);
+            return { ...toPlainMessage(reply), rewards };
         }
         case 'resignEmployment': return rpc('resignEmployment', { employment_id: toNum(data.employmentId ?? data.employment_id) }, true);
         case 'previewResignEmployment': return rpc('previewResignEmployment', { employment_id: toNum(data.employmentId ?? data.employment_id) });
@@ -419,37 +426,57 @@ async function execute(action: string, input: any = {}): Promise<any> {
             const hostType = toNum(data.hostType ?? data.host_type);
             return withFriendRestaurant(hostGid, hostType, () => rpc('getRestaurantVisitorView', { host_gid: hostGid, host_type: hostType }));
         }
-        case 'claimTasks': return require('./tasks').claimAll();
+        case 'claimTasks': return require('./tasks').claimAllDetailed();
         case 'claimTask': return require('./tasks').claimOne(
             toNum(data.taskId ?? data.task_id),
             !!data.doShared,
             { desc: String(data.desc || ''), shareMultiple: toNum(data.shareMultiple ?? data.share_multiple) },
         );
-        case 'claimDailyGift': return require('./mall').claimDailyGift();
-        case 'claimShareGift': return require('./mall').claimRestaurantShareGift(!!data.force);
+        case 'claimDailyGift': return require('./mall').claimDailyGiftDetailed();
+        case 'claimShareGift': return require('./mall').claimRestaurantShareGiftDetailed(!!data.force);
         case 'buyMallGoods': return require('./mall').purchaseGoods(toNum(data.goodsId ?? data.goods_id), Math.max(1, toNum(data.count) || 1));
         case 'claimEventTask': {
             const reply = await executeActivity('Operate', { id: toNum(data.activityId ?? data.id), cmd: 82, task_claim: { task_id: toNum(data.taskId ?? data.task_id) } });
-            recordRestaurantRewards('领取餐厅活动任务', reply?.rewards || reply?.items);
-            return reply;
+            const rewards = normalizeRestaurantRewards([
+                ...(Array.isArray(reply?.task_claim?.awards) ? reply.task_claim.awards : []),
+                ...(Array.isArray(reply?.rewards) ? reply.rewards : []),
+                ...(Array.isArray(reply?.items) ? reply.items : []),
+            ]);
+            recordRestaurantRewards('领取餐厅活动任务', rewards);
+            return { ...toPlainMessage(reply), rewards };
         }
         case 'claimEventTier': {
             const reply = await executeActivity('Operate', { id: toNum(data.activityId ?? data.id), cmd: 83, task_tier_claim: { tier_id: toNum(data.tierId ?? data.tier_id) } });
-            recordRestaurantRewards('领取餐厅活动档位', reply?.rewards || reply?.items);
-            return reply;
+            const rewards = normalizeRestaurantRewards([
+                ...(Array.isArray(reply?.task_tier_claim?.awards) ? reply.task_tier_claim.awards : []),
+                ...(Array.isArray(reply?.rewards) ? reply.rewards : []),
+                ...(Array.isArray(reply?.items) ? reply.items : []),
+            ]);
+            recordRestaurantRewards('领取餐厅活动档位', rewards);
+            return { ...toPlainMessage(reply), rewards };
         }
         case 'claimGrowthFundTier': {
             const reply = await executeActivity('Operate', { id: toNum(data.activityId ?? data.id), cmd: 76, growth_fund_claim: { tier_id: toNum(data.tierId ?? data.tier_id) } });
-            recordRestaurantRewards('领取爆单计划奖励', reply?.rewards || reply?.items);
-            return reply;
+            const rewards = normalizeRestaurantRewards([
+                ...(Array.isArray(reply?.growth_fund_claim?.awards) ? reply.growth_fund_claim.awards : []),
+                ...(Array.isArray(reply?.rewards) ? reply.rewards : []),
+                ...(Array.isArray(reply?.items) ? reply.items : []),
+            ]);
+            recordRestaurantRewards('领取爆单计划奖励', rewards);
+            return { ...toPlainMessage(reply), rewards };
         }
         case 'claimInviteTier': {
             const tierIds = Array.isArray(data.tierIds ?? data.tier_ids)
                 ? (data.tierIds ?? data.tier_ids).map(toNum).filter(Boolean)
                 : [toNum(data.tierId ?? data.tier_id)].filter(Boolean);
             const reply = await executeActivity('Operate', { id: toNum(data.activityId ?? data.id), cmd: 110, invite_gift_claim_all: { tier_ids: tierIds } });
-            recordRestaurantRewards('领取餐厅相聚奖励', reply?.rewards || reply?.items);
-            return reply;
+            const rewards = normalizeRestaurantRewards([
+                ...(Array.isArray(reply?.invite_gift_claim_all?.awards) ? reply.invite_gift_claim_all.awards : []),
+                ...(Array.isArray(reply?.rewards) ? reply.rewards : []),
+                ...(Array.isArray(reply?.items) ? reply.items : []),
+            ]);
+            recordRestaurantRewards('领取餐厅相聚奖励', rewards);
+            return { ...toPlainMessage(reply), rewards };
         }
         case 'autoEquipBestSkins': return autoEquipBestSkins();
         case 'autoPlaceTables': return autoPlaceTables();
@@ -464,7 +491,26 @@ async function execute(action: string, input: any = {}): Promise<any> {
             return withFriendRestaurant(hostGid, hostType, () => rpc('dispatchStudy', { host_gid: hostGid, dish_id: toNum(data.dishId ?? data.dish_id), host_type: hostType }, true));
         }
         case 'recallStudy': return rpc('recallStudy', { dispatch_id: toNum(data.dispatchId ?? data.dispatch_id) }, true);
-        case 'payStudyTuition': return rpc('payStudyTuition', { dispatch_id: toNum(data.dispatchId ?? data.dispatch_id) }, true);
+        case 'payStudyTuition': {
+            const dispatchId = toNum(data.dispatchId ?? data.dispatch_id);
+            const allowDiamond = data.allowDiamond === true;
+            let tuitionItemId = toNum(data.tuitionItemId ?? data.tuition_item_id);
+            if (!allowDiamond && !tuitionItemId && dispatchId > 0) {
+                try {
+                    const dispatches = await rpc('getStudyDispatches');
+                    const matched = (Array.isArray(dispatches?.records) ? dispatches.records : [])
+                        .find((row: any) => toNum(row?.dispatch_id) === dispatchId);
+                    tuitionItemId = toNum(matched?.tuition?.id);
+                } catch {}
+            }
+            if (!allowDiamond && tuitionItemId === 1004) {
+                throw Object.assign(
+                    new Error('该偷师待缴学费需消耗钻石，未确认的操作已拦截；请在好友偷师页手动确认支付'),
+                    { code: 'STUDY_TUITION_DIAMOND_BLOCKED' },
+                );
+            }
+            return rpc('payStudyTuition', { dispatch_id: dispatchId }, true);
+        }
         case 'getStudyDispatches': return rpc('getStudyDispatches');
         case 'getHostLearners': return rpc('getHostLearners');
         case 'previewEvictLearner': return rpc('previewEvictLearner', { learner_gid: toNum(data.learnerGid ?? data.learner_gid), dispatch_id: toNum(data.dispatchId ?? data.dispatch_id) });
@@ -550,7 +596,14 @@ async function execute(action: string, input: any = {}): Promise<any> {
 
 async function executeActivity(method: 'List' | 'Operate', input: any = {}): Promise<any> {
     if (method === 'List') return rpcActivity('List', 'ActivityListRequest', 'ActivityListReply', { game_scene_id: 3 });
-    return rpcActivity('Operate', 'OperateRequest', 'OperateReply', input);
+    try {
+        return await rpcActivity('Operate', 'OperateRequest', 'OperateReply', input);
+    } finally {
+        const center = require('../activity-center');
+        if (center && typeof center.invalidateSceneActivityCache === 'function') {
+            center.invalidateSceneActivityCache(3);
+        }
+    }
 }
 
 const MANUAL_LOG_META: Record<string, { label: string; event: string }> = {
@@ -600,26 +653,50 @@ const MANUAL_LOG_META: Record<string, { label: string; event: string }> = {
     useItem: { label: '使用餐厅道具', event: 'restaurant_manual' },
 };
 
+function normalizeRestaurantRewards(items: any): Array<{ id: number; name: string; count: number }> {
+    const merged = new Map<number, { id: number; name: string; count: number }>();
+    for (const item of Array.isArray(items) ? items : []) {
+        const id = toNum(item?.id ?? item?.item_id);
+        const count = toNum(item?.count);
+        if (!id || count <= 0) continue;
+        const prev = merged.get(id);
+        if (prev) prev.count += count;
+        else merged.set(id, { id, name: String(cfg.getRestaurantItemName(id, getItemById(id)?.name)), count });
+    }
+    return Array.from(merged.values());
+}
+
 function recordRestaurantRewards(label: string, rewards: any): void {
-    if (!Array.isArray(rewards) || !rewards.length) return;
+    const normalized = normalizeRestaurantRewards(rewards);
+    if (!normalized.length) return;
     recordAccountReceipt(
         `餐厅 · ${label}`,
-        rewards.map((item: any) => ({ id: toNum(item?.id), count: String(toNum(item?.count)) })),
+        normalized.map((item) => ({ id: item.id, count: String(item.count) })),
     );
 }
 
 async function manual(action: string, input: any = {}): Promise<any> {
-    const result = await inScene(async () => execute(action, input));
+    let result: any;
+    try {
+        result = await inScene(async () => execute(action, input));
+    } finally {
+        const svc = require('./service');
+        if (svc && typeof svc.invalidateRestaurantCache === 'function') svc.invalidateRestaurantCache();
+    }
     const plain = result?.reply ? { ...toPlainMessage(result.reply), metadata: result.metadata || null } : toPlainMessage(result);
     const logMeta = MANUAL_LOG_META[action];
     if (logMeta) {
+        const rewards = normalizeRestaurantRewards(plain?.rewards);
+        const rewardSuffix = rewards.length
+            ? ` → ${rewards.map((item) => `${item.name} ×${item.count.toLocaleString('zh-CN')}`).join('、')}`
+            : '';
         const extra = action === 'autoEquipBestSkins' && plain?.updatedCount !== undefined
             ? `（更新 ${toNum(plain.updatedCount)} 件）`
             : action === 'autoPlaceTables' && plain?.placedCount !== undefined
                 ? `（摆放 ${toNum(plain.placedCount)} 件）`
                 : action === 'useItem' && plain?.metadata?.name
                     ? `（${plain.metadata.name} ×${Math.max(1, toNum(input?.count) || 1)}）`
-                    : '';
+                    : rewardSuffix;
         log('餐厅', `${logMeta.label}${extra}`, {
             module: 'restaurant',
             event: logMeta.event,
@@ -630,4 +707,4 @@ async function manual(action: string, input: any = {}): Promise<any> {
     return plain;
 }
 
-module.exports = { execute, executeActivity, manual, toPlainMessage };
+module.exports = { execute, executeActivity, manual, toPlainMessage, normalizeRestaurantRewards };

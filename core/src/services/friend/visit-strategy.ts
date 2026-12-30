@@ -9,6 +9,7 @@ const {
     getFriendBlacklist,
     getStealBlacklist,
     getPlantBlacklist,
+    getPlantBlacklistMode,
     getFriendsListCacheTtlSec,
     getBagSeedPriority,
 } = require('../../models/store');
@@ -267,10 +268,11 @@ interface AnalyzeResult {
 
 interface AnalyzeOptions {
     plantBlacklist?: number[] | null;
+    plantBlacklistMode?: 'blacklist' | 'whitelist';
 }
 
 export function analyzeFriendLands(lands: any[], myGid: number, friendName: string = '', options: AnalyzeOptions = {}): AnalyzeResult {
-    const { plantBlacklist = null } = options;
+    const { plantBlacklist = null, plantBlacklistMode = 'blacklist' } = options;
     const result: AnalyzeResult = {
         stealable: [],   // 可偷
         stealableInfo: [],  // 可偷植物信息 { landId, plantId, name }
@@ -308,12 +310,12 @@ export function analyzeFriendLands(lands: any[], myGid: number, friendName: stri
                 const plantCfg: any = getPlantById(plantId);
                 const seedId: number = plantCfg ? toNum(plantCfg.seed_id) : 0;
 
-                // 蔬菜黑名单过滤 - 使用seedId检查
-                if (plantBlacklist && seedId > 0 && plantBlacklist.includes(seedId)) {
-                    // log('好友', `${friendName} 土地#${id}: ${plantName}(${plantId},种子${seedId}) 被蔬菜黑名单过滤跳过`,
-                    //     {
-                    //     module: 'friend', event: '蔬菜黑名单跳过', friendName, landId: id, plantId, seedId, plantName
-                    // });
+                // 偷菜作物名单过滤（黑名单模式：命中跳过；白名单模式：未命中跳过）
+                if (plantBlacklistMode === 'whitelist') {
+                    if (!plantBlacklist || seedId <= 0 || !plantBlacklist.includes(seedId)) {
+                        continue;
+                    }
+                } else if (plantBlacklist && seedId > 0 && plantBlacklist.includes(seedId)) {
                     continue;
                 }
                 result.stealable.push(id);
@@ -547,7 +549,8 @@ export async function getFriendLandsDetail(friendGid: number, propagateErrors: b
         const lands: any[] = enterReply.lands || [];
         const state: any = getUserState();
         const plantBlacklist: number[] = getPlantBlacklist(state.accountId);
-        const analyzed: AnalyzeResult = analyzeFriendLands(lands, state.gid, '', { plantBlacklist });
+        const plantBlacklistMode = getPlantBlacklistMode ? getPlantBlacklistMode(state.accountId) : 'blacklist';
+        const analyzed: AnalyzeResult = analyzeFriendLands(lands, state.gid, '', { plantBlacklist, plantBlacklistMode });
 
         const nowSec: number = getServerTimeSec();
         const landsMap: any = buildLandMap(lands);
@@ -702,7 +705,8 @@ export async function doFriendOperation(friendGid: any, opType: string, propagat
         const lands: any[] = enterReply.lands || [];
         const state: any = getUserState();
         const plantBlacklist: number[] = getPlantBlacklist(state.accountId);
-        const status: AnalyzeResult = analyzeFriendLands(lands, state.gid, '', { plantBlacklist });
+        const plantBlacklistMode = getPlantBlacklistMode ? getPlantBlacklistMode(state.accountId) : 'blacklist';
+        const status: AnalyzeResult = analyzeFriendLands(lands, state.gid, '', { plantBlacklist, plantBlacklistMode });
         let count: number = 0;
 
         if (opType === 'steal') {
@@ -930,6 +934,8 @@ interface VisitResult {
     entered: boolean;
     status?: 'helped' | 'skipped_exp_limit' | 'protect_dog_bypass' | 'no_action' | 'enter_failed';
     protectDogBypass?: boolean;
+    stealSkippedByFilter?: boolean;
+    badNoTarget?: boolean;
 }
 
 /** 单次访问要做哪几件事；默认全做，保持老调用方的行为不变。 */
@@ -1011,7 +1017,8 @@ export async function visitFriend(
         }
 
         const plantBlacklist: number[] = getPlantBlacklist(accountId);
-        const status: AnalyzeResult = analyzeFriendLands(lands, myGid, name, { plantBlacklist });
+        const plantBlacklistMode = getPlantBlacklistMode ? getPlantBlacklistMode(accountId) : 'blacklist';
+        const status: AnalyzeResult = analyzeFriendLands(lands, myGid, name, { plantBlacklist, plantBlacklistMode });
 
         // 执行操作
         const actions: string[] = [];
@@ -1101,6 +1108,11 @@ export async function visitFriend(
                 stealAllowedNow = false;
             }
         }
+        let stealSkippedByFilter = false;
+        let badNoTarget = false;
+        if (stealAllowedNow && status.stealable.length === 0 && toNum(friend?.stealNum) > 0) {
+            stealSkippedByFilter = true;
+        }
         if (stealAllowedNow && status.stealable.length > 0) {
             const targetLands: number[] = status.stealable;
 
@@ -1168,6 +1180,9 @@ export async function visitFriend(
 
         // 3. 捣乱操作 (放虫/放草)
         if (badEnabled && !schedulerRef().isBadOperationLimitReached()) {
+            if (status.canPutWeed.length === 0 && status.canPutBug.length === 0) {
+                badNoTarget = true;
+            }
             if (status.canPutWeed.length > 0) {
                 const remaining: number = schedulerRef().getRemainingBadOperationTimes();
                 const toProcess: number[] = status.canPutWeed.slice(0, remaining);
@@ -1191,7 +1206,7 @@ export async function visitFriend(
             });
         }
 
-        return { acted: actions.length > 0, entered: true };
+        return { acted: actions.length > 0, entered: true, stealSkippedByFilter, badNoTarget };
     } catch (error) {
         if (handleFriendAccessError(gid, name, error, true).handled) return { acted: false, entered: true };
         throw error;

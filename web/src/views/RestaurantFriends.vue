@@ -3,6 +3,7 @@ import { NTab } from 'naive-ui/es/tabs'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import ConfirmModal from '@/components/ConfirmModal.vue'
 import PageTabs from '@/components/PageTabs.vue'
 import RestaurantGate from '@/components/restaurant/RestaurantGate.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -46,16 +47,16 @@ const studyModalFriend = ref<any>(null)
 const studyCandidates = ref<any[]>([])
 const loadingCandidates = ref(false)
 
-async function refresh(silent = false) {
+async function refresh(silent = false, force = false) {
   const id = String(currentAccountId.value || '')
   if (!id || !isOnline.value)
     return
-  await restaurantStore.loadPage(id, 'study', { silent })
+  await restaurantStore.loadPage(id, 'study', { silent, force })
 }
 
 watch([currentAccountId, isOnline], ([id, online]) => {
   if (id && online)
-    void refresh(false)
+    void refresh(false, false)
 }, { immediate: true })
 
 const friends = computed<any[]>(() => data.value?.friends || [])
@@ -160,7 +161,7 @@ function studyStateLabel(state: number) {
   if (state === 1)
     return '偷师中'
   if (state === 2)
-    return '待结业'
+    return '已完成，待召回'
   if (state === 3)
     return '已完成'
   return '已结束'
@@ -223,15 +224,46 @@ async function cleanTrash(friend: any) {
     toast.error(res.error || '打扫失败')
 }
 
-async function payTuition(record: any) {
+const pendingDiamondTuitionRecord = ref<any | null>(null)
+
+function tuitionCurrencyLabel(itemId: number): string {
+  if (itemId === 1004)
+    return '钻石'
+  if (itemId === 1034)
+    return '美食金币'
+  if (itemId === 1036)
+    return '厨神券'
+  return `道具 #${itemId}`
+}
+
+async function submitPayTuition(record: any, allowDiamond = false) {
   const id = String(currentAccountId.value || '')
   if (!id)
     return
-  const res = await restaurantStore.runAction(id, 'payStudyTuition', { dispatchId: Number(record.dispatch_id) }, ['study', 'overview'])
+  const res = await restaurantStore.runAction(id, 'payStudyTuition', {
+    dispatchId: Number(record.dispatch_id),
+    tuitionItemId: Number(record?.tuition?.id || 0),
+    allowDiamond,
+  }, ['study', 'overview'])
   if (res.ok)
     toast.success('已支付学费并结算熟练度')
   else
     toast.error(res.error || '支付学费失败')
+}
+
+async function payTuition(record: any) {
+  if (Number(record?.tuition?.id || 0) === 1004 && Number(record?.tuition?.count || 0) > 0) {
+    pendingDiamondTuitionRecord.value = record
+    return
+  }
+  await submitPayTuition(record, false)
+}
+
+async function confirmDiamondTuition() {
+  const rec = pendingDiamondTuitionRecord.value
+  pendingDiamondTuitionRecord.value = null
+  if (rec)
+    await submitPayTuition(rec, true)
 }
 
 async function recallStudy(record: any) {
@@ -291,7 +323,7 @@ async function evictLearner(learner: any) {
         <span class="inline-flex items-center gap-2"><span class="i-carbon-education" />偷师与访客 ({{ records.length }})</span>
       </NTab>
       <template #suffix>
-        <RefreshButton :loading="loading" title="刷新好友餐厅" @click="refresh(false)" />
+        <RefreshButton :loading="loading" title="刷新好友餐厅" @click="refresh(false, true)" />
       </template>
     </PageTabs>
 
@@ -387,12 +419,34 @@ async function evictLearner(learner: any) {
                   <div class="min-w-0 flex flex-wrap items-center gap-1.5">
                     <strong>{{ dishMeta(rec.dish_id).name }}</strong>
                     <span v-if="dishBriefTag(rec.dish_id)" class="rst-muted">{{ dishBriefTag(rec.dish_id) }}</span>
+                    <span v-if="rec.hostName || rec.host_gid" class="rst-muted">· 在「{{ rec.hostName || `好友 #${rec.host_gid}` }}」</span>
                   </div>
                   <span class="rst-pill">{{ studyStateLabel(Number(rec.state)) }}</span>
                 </div>
                 <p class="rst-muted mt-1">
-                  已获得熟练度 {{ rec.gained_proficiency || 0 }} · 待结熟练度 {{ rec.pending_proficiency || 0 }}
+                  <template v-if="Number(rec.proficiencyCap || 0) > 0">
+                    累计熟练度 {{ Number(rec.accumulatedProficiency ?? rec.dishProficiency ?? 0) }} / {{ Number(rec.proficiencyCap) }}
+                  </template>
+                  <template v-else>
+                    已获得熟练度 {{ rec.gained_proficiency || 0 }}
+                  </template>
+                  <template v-if="Number(rec.state) === 1">
+                    · 本次预计 +{{ Number(rec.liveProficiency || rec.pending_proficiency || 0) }}<template v-if="Number(rec.expected_proficiency || 0) > 0"> / {{ Number(rec.expected_proficiency) }}</template>
+                    <template v-if="Number(rec.remainingSec || 0) > 0"> · 剩余 {{ formatStudyDuration(rec.remainingSec) }}</template>
+                  </template>
+                  <template v-else>
+                    · 待结熟练度 {{ rec.pending_proficiency || 0 }}
+                    <template v-if="Number(rec.tuition?.id || 0) > 0 && Number(rec.tuition?.count || 0) > 0">
+                      · 待缴学费 {{ tuitionCurrencyLabel(Number(rec.tuition.id)) }} ×{{ Number(rec.tuition.count).toLocaleString('zh-CN') }}
+                    </template>
+                  </template>
                 </p>
+                <div v-if="Number(rec.proficiencyCap || 0) > 0" class="rst-study-bar mt-1.5">
+                  <div
+                    class="rst-study-bar__fill"
+                    :style="{ width: `${Math.min(100, Math.max(0, (Number(rec.accumulatedProficiency ?? rec.dishProficiency ?? 0) / Number(rec.proficiencyCap)) * 100))}%` }"
+                  />
+                </div>
               </div>
               <div class="rst-actions">
                 <BaseButton v-if="Number(rec.state) === 2" variant="primary" size="sm" :disabled="busy" @click="payTuition(rec)">
@@ -484,6 +538,15 @@ async function evictLearner(learner: any) {
         </div>
       </div>
     </BaseModal>
+    <ConfirmModal
+      :show="!!pendingDiamondTuitionRecord"
+      title="确认消耗钻石结清偷师学费"
+      :message="`该偷师记录待缴学费需消耗钻石 ×${Number(pendingDiamondTuitionRecord?.tuition?.count || 0).toLocaleString('zh-CN')}，确认支付并结算熟练度吗？`"
+      confirm-text="确认支付"
+      :loading="busy"
+      @cancel="pendingDiamondTuitionRecord = null"
+      @confirm="confirmDiamondTuition"
+    />
   </div>
 </template>
 
@@ -609,6 +672,22 @@ async function evictLearner(learner: any) {
   margin: 0;
   font-size: var(--text-caption, 12px);
   color: var(--ui-muted);
+}
+
+.rst-study-bar {
+  height: 5px;
+  width: 100%;
+  max-width: 320px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--progress-track, var(--ui-bg-soft));
+}
+
+.rst-study-bar__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--progress-fill, var(--ui-primary));
+  transition: width 0.25s ease;
 }
 
 .rst-cand-list {

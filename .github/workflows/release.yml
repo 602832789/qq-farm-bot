@@ -87,10 +87,11 @@ jobs:
 
   docker:
     name: 发布 Docker 镜像
-    needs: package
+    needs: validate
     uses: ./.github/workflows/docker.yml
     permissions:
       contents: read
+      packages: write
     with:
       version: ${{ inputs.version || github.ref_name }}
       source_ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}

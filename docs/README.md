@@ -2,13 +2,13 @@
 
 [项目首页](../README.md) · [更新日志](../CHANGELOG.md) · [使用许可](../LICENSE)
 
-当前指南对应 v3.82.0，Core 与 WebUI 版本及各版变更见[更新日志](../CHANGELOG.md)。
+当前指南对应 v3.83.0，Core 与 WebUI 版本及各版变更见[更新日志](../CHANGELOG.md)。
 
 ## 从这里开始
 
 | 了解功能 | 安装与日常使用 | 开发与维护 |
 | --- | --- | --- |
-| [功能说明](features.md) | [部署、Windows 图形化启动器与升级](deployment.md) | [技术栈、版本规则与项目结构](development.md) |
+| [功能与新版截图](features.md) | [部署、Windows 图形化启动器与升级](deployment.md) | [技术栈、版本规则与项目结构](development.md) |
 | [使用限制与验证范围](feature-expansion.md) | [面板配置与开关](settings.md) | [工具、打包与备份命令](tools.md) |
 
 ## 专题资料

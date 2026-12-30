@@ -71,7 +71,7 @@ const ROUTES: Record<string, [string, string, string, string]> = {
     bagTabs: ['itempb.ItemService', 'GetBagTab', 'GetBagTabRequest', 'GetBagTabReply'],
 };
 
-async function rpc(route: string, input: any = {}, writing = false): Promise<any> {
+async function rpc(route: string, input: any = {}, writing = false, options: { expectedErrorCodes?: number[] } = {}): Promise<any> {
     const entry = ROUTES[route];
     if (!entry) throw new Error(`未知餐厅接口: ${route}`);
     const [service, method, reqType, resType] = entry;
@@ -84,6 +84,9 @@ async function rpc(route: string, input: any = {}, writing = false): Promise<any
     const reply = await network.sendMsgAsync(fullService, method, body, {
         beforeSend: () => context?.check(fullService, method) || null,
         onSent: () => { if (writing) context?.onSent(fullService, method); },
+        ...(Array.isArray(options?.expectedErrorCodes) && options.expectedErrorCodes.length
+            ? { expectedErrorCodes: options.expectedErrorCodes }
+            : {}),
     });
     return res.decode(reply.body);
 }
@@ -122,6 +125,7 @@ function isUnlocked(): boolean {
 }
 
 function inScene(run: (sceneRestaurant: any) => Promise<any>): Promise<any> {
+    // priority: true 让前台餐厅读取/操作优先于后台排队任务；若已在后台自动化锁内调用则按重入直接执行。
     return runExclusiveAutomationTask('restaurant.scene', async () => {
         if (!isUnlocked()) throw Object.assign(new Error('餐厅尚未解锁'), { code: 'RESTAURANT_LOCKED' });
         const previous = network.getUserState().globalSceneId || 1;
@@ -156,7 +160,7 @@ function inScene(run: (sceneRestaurant: any) => Promise<any>): Promise<any> {
                 }
             }
         }
-    });
+    }, { priority: true });
 }
 
 module.exports = { rpc, rpcActivity, inScene, isUnlocked, withFriendRestaurant };

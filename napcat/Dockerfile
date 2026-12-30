@@ -1,4 +1,4 @@
-ARG NAPCAT_IMAGE=mlikiowa/napcat-docker:v4.18.19
+ARG NAPCAT_IMAGE=602832789/napcat-docker:v4.18.38
 FROM ${NAPCAT_IMAGE}
 
 COPY napcat/plugins/qq-miniapp-openauth /opt/qq-farm-bot/qq-miniapp-openauth
