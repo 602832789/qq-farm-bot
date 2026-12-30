@@ -109,7 +109,7 @@ test('system-update service exposes offline version info and handles unreachable
     assert.equal(afterFound.releaseCheck.status, 'update_available');
     assert.equal(afterFound.releaseCheck.hasUpdate, true);
     assert.equal(afterFound.releaseCheck.latestVersion, 'v9.9.9');
-    assert.equal(afterFound.releaseCheck.source, 'Fastly CDN');
+    assert.equal(afterFound.releaseCheck.source, 'GitHub Raw（gh-proxy）');
     assert.equal(inboxItems.length, 1);
     assert.equal(pushedPayloads.length, 0);
 
