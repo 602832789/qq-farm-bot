@@ -48,7 +48,7 @@ jobs:
         include:
           - { platform: linux-x64, runner: ubuntu-22.04, target: node22-linux-x64, executable: QQ-Farm-Bot-linux-x64 }
           - { platform: macos-x64, runner: macos-15-intel, target: node22-macos-x64, executable: QQ-Farm-Bot-macos-x64 }
-          - { platform: macos-arm64, runner: macos-26, target: node22-macos-arm64, executable: QQ-Farm-Bot-macos-arm64 }
+          - { platform: macos-arm64, runner: macos-15, target: node22-macos-arm64, executable: QQ-Farm-Bot-macos-arm64 }
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       PKG_TARGET: ${{ matrix.target }}

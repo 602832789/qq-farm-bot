@@ -47,7 +47,7 @@ QQ-Farm-Bot/
 
 ## 版本规则
 
-核心（`core/package.json`）、Web UI（`web/package.json`）与根目录 `package.json` 采用统一的语义化版本号 `MAJOR.MINOR.PATCH`（如 `3.83.0`），同一发布批次三处版本保持一致；`packages/session-contract` 单独维护自身版本。发布时以该版本号打 Git 标签（如 `v3.83.0`），并同步推送 Docker Hub 与 GHCR 同名镜像标签及 `latest`。每次发布前同步核对界面、文档与匿名数据（头像使用 `/icon.png`，账号名称使用「测试」，其余数据随机生成），并更新 `CHANGELOG.md` 与 `docs/CHANGELOG.md`。
+核心（`core/package.json`）、Web UI（`web/package.json`）与根目录 `package.json` 采用统一的语义化版本号 `MAJOR.MINOR.PATCH`（如 `3.85.0`），同一发布批次三处版本保持一致；`packages/session-contract` 单独维护自身版本。发布时以该版本号打 Git 标签（如 `v3.85.0`），并同步推送 Docker Hub 与 GHCR 同名镜像标签及 `latest`。每次发布前同步核对界面、文档与匿名数据（头像使用 `/icon.png`，账号名称使用「测试」，其余数据随机生成），并更新 `CHANGELOG.md` 与 `docs/CHANGELOG.md`。
 
 ### Docker Hub Overview
 
