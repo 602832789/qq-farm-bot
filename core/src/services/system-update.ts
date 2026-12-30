@@ -107,7 +107,7 @@ export interface SystemUpdateServiceOptions {
     };
 }
 
-const RELEASE_PAGE_URL = 'https://github.com/602832789/qq-farm-bot/releases';
+const RELEASE_PAGE_URL = 'https://github.com/602832789/qq-farm-bot/commits/main';
 const RELEASE_CHECK_TTL_MS = 6 * 60 * 60 * 1000;
 const RELEASE_FETCH_TIMEOUT_MS = 5000;
 
@@ -272,8 +272,11 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
         const customUrl = String(process.env.FARM_UPDATE_CHECK_URL || '').trim();
         if (customUrl) sources.push({ name: '自定义更新源', url: customUrl });
         sources.push(
-            { name: 'jsDelivr CDN', url: 'https://cdn.jsdelivr.net/gh/602832789/qq-farm-bot@master/package.json' },
-            { name: 'Fastly CDN', url: 'https://fastly.jsdelivr.net/gh/602832789/qq-farm-bot@master/package.json' },
+            // 上游默认分支是 main，且历史上强推过版本号；CDN 的 @master/@main 缓存可能长期停留在旧版。
+            // 先走 raw（经 gh-proxy）拿无缓存的最新 package.json，再回退 jsDelivr 与 GitHub Releases。
+            { name: 'GitHub Raw（gh-proxy）', url: `https://gh-proxy.com/https://raw.githubusercontent.com/602832789/qq-farm-bot/main/package.json?t=${timestamp}` },
+            { name: 'jsDelivr CDN', url: `https://cdn.jsdelivr.net/gh/602832789/qq-farm-bot@main/package.json?t=${timestamp}` },
+            { name: 'GitHub Raw（gh-proxy.org）', url: `https://gh-proxy.org/https://raw.githubusercontent.com/602832789/qq-farm-bot/main/package.json?t=${timestamp}` },
             { name: 'GitHub Releases', url: 'https://api.github.com/repos/602832789/qq-farm-bot/releases/latest' },
         );
         for (const source of sources) {

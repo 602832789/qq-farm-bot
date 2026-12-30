@@ -8,6 +8,7 @@ import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import { useToastStore } from '@/stores/toast'
 import { useUserStore } from '@/stores/user'
+import { copyToClipboard } from '@/utils/clipboard'
 
 interface TotpStatus {
   enabled: boolean
@@ -207,7 +208,7 @@ async function copyText(text: string, successMessage: string) {
   if (!text)
     return
   try {
-    await navigator.clipboard.writeText(text)
+    await copyToClipboard(text)
     toast.success(successMessage)
   }
   catch {

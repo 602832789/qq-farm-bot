@@ -19,6 +19,7 @@ import { getAccountLoginLabel, getPlatformClass, useAccountStore } from '@/store
 import { useAppStore } from '@/stores/app'
 import { useAppUpdateStore } from '@/stores/app-update'
 import { useStatusStore } from '@/stores/status'
+import { useToastStore } from '@/stores/toast'
 import { useUserStore } from '@/stores/user'
 import { formatUserEntitlement } from '@/utils/user-entitlement'
 
@@ -26,6 +27,7 @@ const accountStore = useAccountStore()
 const statusStore = useStatusStore()
 const appStore = useAppStore()
 const appUpdateStore = useAppUpdateStore()
+const toast = useToastStore()
 const userStore = useUserStore()
 const isOrdinaryUser = computed(() => userStore.userInfo?.role === 'user')
 const userRoleLabel = computed(() => isOrdinaryUser.value ? '普通用户' : '超级管理员')
@@ -386,6 +388,7 @@ async function copyToken() {
   }
   catch (e) {
     console.error('复制失败', e)
+    toast.error('复制失败，请手动选中 Token 复制')
   }
 }
 </script>

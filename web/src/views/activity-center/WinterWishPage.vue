@@ -9,6 +9,7 @@ import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import { useAccountResource } from '@/composables/useAccountResource'
 import { useSettingStore } from '@/stores/setting'
 import { useToastStore } from '@/stores/toast'
+import { copyToClipboard } from '@/utils/clipboard'
 import { formatRewardItems } from '@/utils/reward-toast'
 
 defineEmits<{ back: [] }>()
@@ -276,7 +277,7 @@ async function copyShareCode(code: string) {
   if (!code)
     return
   try {
-    await navigator.clipboard.writeText(code)
+    await copyToClipboard(code)
     toast.success('分享码已复制到剪贴板')
   }
   catch {
