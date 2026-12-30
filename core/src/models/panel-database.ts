@@ -8,6 +8,8 @@ const dbLogger = createModuleLogger('database');
 
 const SQLITE_BUSY_TIMEOUT_MS = 1500;
 const STALE_LOCK_MIN_AGE_MS = 10_000;
+const DB_OPEN_MAX_ATTEMPTS = 4;
+const DB_OPEN_RETRY_DELAY_MS = 120;
 const cleanedOnStartup = new Set<string>();
 
 type Row = { id: string };
@@ -22,6 +24,101 @@ export interface AuditEntry {
 function isSqliteLockedError(error: unknown): boolean {
     const message = String((error as any)?.message || error || '').toLowerCase();
     return message.includes('database is locked') || message.includes('sqlite_busy');
+}
+
+/**
+ * Returns true for transient SQLite failures a bounded retry / journal recovery can resolve.
+ * `node-sqlite3-wasm` surfaces `disk I/O error` (SQLITE_IOERR) when a hot rollback journal is left
+ * behind by an abruptly terminated process, and `database is locked` during concurrent opens.
+ */
+export function isTransientSqliteOpenError(error: unknown): boolean {
+    if (isSqliteLockedError(error)) return true;
+    const message = String((error as any)?.message || error || '').toLowerCase();
+    return message.includes('disk i/o error') || message.includes('sqlite_ioerr') || message.includes('i/o error');
+}
+
+/** Synchronous bounded sleep for retry backoff (these DB helpers are synchronous, no timers). */
+function sleepSync(ms: number): void {
+    if (ms <= 0) return;
+    try {
+        const shared = new SharedArrayBuffer(4);
+        Atomics.wait(new Int32Array(shared), 0, 0, ms);
+    } catch {
+        const end = Date.now() + ms;
+        while (Date.now() < end) { /* busy-wait fallback */ }
+    }
+}
+
+/** True when a rollback journal (or WAL sidecar) is present, i.e. a previous write did not commit cleanly. */
+export function hasSqliteHotJournal(dbFile: string): boolean {
+    return fs.existsSync(`${dbFile}-journal`) || fs.existsSync(`${dbFile}-wal`);
+}
+
+/**
+ * Last-resort quarantine: rename leftover journal/WAL sidecars so a subsequent open no longer trips
+ * over a corrupt hot journal. Files are preserved with a `.bak-<ts>` suffix for inspection/rollback.
+ * Prefer recoverPanelDatabaseByCopy, which performs a real SQLite rollback instead of discarding it.
+ */
+export function quarantineSqliteJournals(dbFile: string): string[] {
+    const sidecars = [`${dbFile}-journal`, `${dbFile}-wal`, `${dbFile}-shm`];
+    const moved: string[] = [];
+    const ts = Date.now();
+    for (const sidecar of sidecars) {
+        try {
+            if (fs.existsSync(sidecar)) {
+                const dest = `${sidecar}.bak-${ts}`;
+                fs.renameSync(sidecar, dest);
+                moved.push(dest);
+            }
+        } catch { /* best-effort */ }
+    }
+    if (moved.length > 0) {
+        dbLogger.warn('quarantined sqlite journal sidecars after unrecoverable open failure', { dbFile, moved });
+    }
+    return moved;
+}
+
+/**
+ * Safe hot-journal rollback: copy the DB (and journal) to a temp file, let SQLite perform a real
+ * rollback on the copy, verify via `PRAGMA quick_check`, then swap the recovered copy back over the
+ * original and drop the hot journal. Returns true only when the recovered copy verifies as 'ok'.
+ * This avoids the data-integrity risk of deleting a hot journal directly.
+ */
+export function recoverPanelDatabaseByCopy(dbFile: string): boolean {
+    const journal = `${dbFile}-journal`;
+    if (!fs.existsSync(journal)) return false;
+    const stamp = Date.now();
+    const tmp = `${dbFile}.recover-${stamp}.sqlite`;
+    const tmpJournal = `${tmp}-journal`;
+    try {
+        fs.copyFileSync(dbFile, tmp);
+        fs.copyFileSync(journal, tmpJournal);
+        let healthy = false;
+        const probe = new Database(tmp);
+        try {
+            probe.exec(`PRAGMA busy_timeout=${SQLITE_BUSY_TIMEOUT_MS};`);
+            const rows = probe.all('PRAGMA quick_check;') as Array<Record<string, unknown>>;
+            const verdict = rows.length === 1 ? String(Object.values(rows[0])[0] || '').toLowerCase() : '';
+            healthy = verdict === 'ok';
+        } finally {
+            try { probe.close(); } catch { /* ignore */ }
+        }
+        if (!healthy) {
+            dbLogger.warn('hot-journal rollback copy failed integrity check; not swapping', { dbFile });
+            return false;
+        }
+        fs.copyFileSync(tmp, dbFile);
+        try { fs.rmSync(journal, { force: true }); } catch { /* ignore */ }
+        dbLogger.warn('recovered panel database via copy-rollback (hot journal replay)', { dbFile });
+        return true;
+    } catch (error: any) {
+        dbLogger.warn('copy-based hot-journal recovery failed', { dbFile, error: String(error?.message || error) });
+        return false;
+    } finally {
+        for (const leftover of [tmp, tmpJournal]) {
+            try { if (fs.existsSync(leftover)) fs.rmSync(leftover, { force: true }); } catch { /* ignore */ }
+        }
+    }
 }
 
 /**
@@ -68,10 +165,7 @@ export function cleanupStaleSqliteLocks(dataDir: string): string[] {
     return removed;
 }
 
-function openAndRunPanelDatabase<T>(file: string, use: (db: Database) => T): T {
-    const db = new Database(file);
-    try {
-        db.exec(`
+const PANEL_DATABASE_SCHEMA = `
             PRAGMA busy_timeout=${SQLITE_BUSY_TIMEOUT_MS};
             CREATE TABLE IF NOT EXISTS panel_meta (section TEXT PRIMARY KEY, revision INTEGER NOT NULL, metadata TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS panel_users (id TEXT PRIMARY KEY, lookup TEXT NOT NULL UNIQUE, payload TEXT NOT NULL);
@@ -88,11 +182,54 @@ function openAndRunPanelDatabase<T>(file: string, use: (db: Database) => T): T {
                 target TEXT, details TEXT, at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS panel_audit_target ON panel_audit(target, id);
-        `);
-        return use(db);
+        `;
+
+/** Opens the DB and ensures the schema exists. Retryable: only open/DDL runs here, never user work. */
+function openPanelDatabase(file: string): Database {
+    const db = new Database(file);
+    let opened = false;
+    try {
+        db.exec(PANEL_DATABASE_SCHEMA);
+        opened = true;
+        return db;
     } finally {
-        db.close();
+        if (!opened) { try { db.close(); } catch { /* ignore */ } }
     }
+}
+
+/**
+ * Opens the DB, transparently recovering from the `node-sqlite3-wasm` failure modes that previously
+ * crashed the panel: (1) stale empty `.sqlite.lock` dirs, (2) hot rollback journals left by a
+ * crashed writer (surfaces as `disk I/O error`). Recovery is bounded and only retries opening —
+ * the caller's `use` callback runs exactly once against a healthy connection, so writes are never
+ * replayed.
+ */
+function openPanelDatabaseWithRecovery(file: string): Database {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < DB_OPEN_MAX_ATTEMPTS; attempt++) {
+        try {
+            return openPanelDatabase(file);
+        } catch (error) {
+            lastError = error;
+            if (!isTransientSqliteOpenError(error)) throw error;
+            const clearedLock = cleanupStaleSqliteLock(file, { forceEmpty: attempt > 0 });
+            let recovered = false;
+            if (hasSqliteHotJournal(file)) {
+                recovered = recoverPanelDatabaseByCopy(file);
+                if (!recovered) recovered = quarantineSqliteJournals(file).length > 0;
+            }
+            dbLogger.warn('panel database open failed; retrying', {
+                attempt: attempt + 1,
+                maxAttempts: DB_OPEN_MAX_ATTEMPTS,
+                file,
+                clearedLock,
+                recovered,
+                error: String((error as any)?.message || error),
+            });
+            sleepSync(DB_OPEN_RETRY_DELAY_MS * (attempt + 1));
+        }
+    }
+    throw lastError;
 }
 
 export function withPanelDatabase<T>(legacyFile: string, use: (db: Database) => T): T {
@@ -106,13 +243,11 @@ export function withPanelDatabase<T>(legacyFile: string, use: (db: Database) => 
         cleanupStaleSqliteLock(file, { forceEmpty: true });
     }
 
+    const db = openPanelDatabaseWithRecovery(file);
     try {
-        return openAndRunPanelDatabase(file, use);
-    } catch (error) {
-        if (isSqliteLockedError(error) && cleanupStaleSqliteLock(file, { forceEmpty: false })) {
-            return openAndRunPanelDatabase(file, use);
-        }
-        throw error;
+        return use(db);
+    } finally {
+        try { db.close(); } catch { /* ignore */ }
     }
 }
 

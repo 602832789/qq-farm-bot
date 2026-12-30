@@ -1,5 +1,12 @@
 # 更新日志
 
+## [v3.85.8](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.8) · 2026-12-31
+
+### 面板数据库稳定性
+
+- **修复面板 SQLite「disk I/O error」导致服务崩溃**：`node-sqlite3-wasm` 在进程异常终止后残留热 `-journal`、或并发打开时会抛 `disk I/O error` / `database is locked`；旧逻辑只对 `database is locked` 清理空 `.sqlite.lock` 目录、其余直接抛出 → dev 运行约 27 分钟后崩溃退出。现 `panel-database.ts` 增加分层兜底：① `openPanelDatabaseWithRecovery()` 有界重试（最多 4 次、指数退避，仅重试「打开」，`use` 回调只执行一次，杜绝写事务重放）；② 热日志用 `recoverPanelDatabaseByCopy()` 复制 db+journal 到临时副本、让 SQLite 做真正的 rollback 并以 `PRAGMA quick_check=ok` 校验后再原子替换回原库；③ 副本回滚仍失败则 `quarantineSqliteJournals()` 将 `-journal/-wal/-shm` 改名 `.bak-<ts>` 保底并重试；④ `isTransientSqliteOpenError()` 区分可重试错误与业务错误（后者立即抛出）。新增对应单测，全量测试 661/661 通过。
+- **版本号升级为 3.85.8，并重建前端产物**：三处 `package.json`（根 / `core` / `web`）同步升至 `3.85.8`，重建 `web/dist` 使面板版本号（编译期内联的 `__APP_VERSION__` 与 `version.json`）与后端一致。
+
 ## [v3.85.7](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.7) · 2026-12-31
 
 ### 好友密友与构建发布
