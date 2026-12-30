@@ -1,5 +1,11 @@
 # 更新日志
 
+## [v3.85.3](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.3) · 2026-12-31
+
+### 餐厅自动化
+
+- **加固餐厅「自动上菜 / 自动结账」识别**：自有经营时主动拉取一次权威 `GetRestaurant`，避免使用场景登录快照中可能缺失实时订单的 `open_orders`；当存在在桌订单却无可上菜/可结账项时输出 `restaurant_orders_scan` 诊断日志，便于定位字段过滤或数据形态问题。
+
 ## [v3.85.2](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.2) · 2026-12-31
 
 ### 餐厅个人页

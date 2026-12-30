@@ -285,7 +285,16 @@ function orderWork(restaurant: any) {
 
 async function autoOrders(restaurant: any, delayMs = 0): Promise<number> {
     const work = orderWork(restaurant);
-    if (!work.orders.length && !work.checkouts.length) return 0;
+    const openCount = Array.isArray(restaurant?.open_orders) ? restaurant.open_orders.length : 0;
+    if (!work.orders.length && !work.checkouts.length) {
+        // 有在桌订单却没有可上菜/可结账项时输出一次诊断，便于定位字段过滤或数据形态问题。
+        if (openCount > 0) {
+            log('餐厅', `在桌订单 ${openCount} 笔，暂无可上菜/可结账项`, {
+                module: 'restaurant', event: 'restaurant_orders_scan', result: 'skip', openOrders: openCount,
+            });
+        }
+        return 0;
+    }
     await waitOwnDelay(delayMs);
     await execute('processOrders', { orders: work.orders, checkoutOrderIds: work.checkouts, timestamp: Date.now() });
     return work.orders.length + work.checkouts.length;
@@ -1635,7 +1644,16 @@ async function run(): Promise<void> {
     try {
         await inScene(async (sceneRestaurant) => {
             const sliceDeadline = Date.now() + PATROL_SLICE_MS;
-            const restaurant = sceneRestaurant || await execute('getRestaurant').then((reply: any) => reply?.restaurant || null);
+            // 自有经营（上菜/结账、补货等）依赖实时 open_orders / dish_slots：
+            // 场景登录快照未必携带实时订单，主动拉一次 GetRestaurant 取权威数据，
+            // 避免「有顾客在桌但自动上菜始终识别不到」。
+            let restaurant = sceneRestaurant;
+            if (ownDue) {
+                const fresh = await execute('getRestaurant').then((reply: any) => reply?.restaurant || null).catch(() => null);
+                if (fresh) restaurant = fresh;
+            } else if (!restaurant) {
+                restaurant = await execute('getRestaurant').then((reply: any) => reply?.restaurant || null).catch(() => null);
+            }
             if (!service.isRestaurantCreated(restaurant)) return;
             const actions: string[] = [];
 
