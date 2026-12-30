@@ -144,3 +144,51 @@ test('密友自动化：支持指定道具、每日上限与库存保留', async
     assert.deepEqual(placed, ['1001:6011']);
     assert.equal(res.placed, 1);
 });
+
+test('密友自动化：「无可领取的奖励」(1047103) 视为正常空状态，不计异常、不中断其余领奖', async () => {
+    resetCloseFriendAutoState();
+    const claimed = [];
+    const auto = {
+        close_friend_auto_enabled: true,
+        close_friend_auto_claim_reward: true,
+        close_friend_auto_place_item: false,
+    };
+    const deps = {
+        sleep: noopSleep,
+        log: () => {},
+        fetchInteractions: async () => ({
+            interactions: [
+                { gid: '1225457560', name: '密友甲', eventType: 2, createdAt: 1700000001 },
+                { gid: '1002', name: '好友乙', eventType: 1, createdAt: 1700000002 },
+            ],
+        }),
+        claimReward: async (gid, eventType) => {
+            if (gid === '1225457560') {
+                throw Object.assign(
+                    new Error('gamepb.closefriendpb.CloseFriendService.ClaimCloseFriendReward 错误: code=1047103 无可领取的奖励'),
+                    { code: 1047103 },
+                );
+            }
+            claimed.push(`${gid}:${eventType}`);
+            return { ok: true };
+        },
+    };
+
+    const first = await checkCloseFriendTick(auto, deps);
+    assert.equal(first.errors, 0, '无可领取不应计为异常');
+    assert.equal(first.claimed, 1, '不应中断，后面有奖的仍领取');
+    assert.equal(first.skippedClaims, 1, '无可领取计入跳过');
+    assert.deepEqual(claimed, ['1002:1']);
+
+    // 第二轮：1225457560 已记为「无奖可领」、1002 已领取，两条都不再发起请求
+    let calls = 0;
+    const deps2 = {
+        ...deps,
+        claimReward: async (gid, eventType) => { calls++; claimed.push(`${gid}:${eventType}`); return { ok: true }; },
+    };
+    const second = await checkCloseFriendTick(auto, deps2);
+    assert.equal(calls, 0, '1225457560 静默跳过、1002 已领取去重，均不再请求');
+    assert.equal(second.errors, 0);
+    assert.equal(second.skippedClaims, 2);
+});
+

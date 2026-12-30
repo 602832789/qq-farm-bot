@@ -28,6 +28,10 @@ const CLOSE_FRIEND_AUTO_KEYS = [
 ] as const;
 
 const claimedKeys = new Map<string, number>();
+/** 已知「无可领取奖励」的互动键：服务端正常空状态，去重后不再重复请求，也不计入异常。 */
+const noClaimKeys = new Map<string, number>();
+/** 服务端「无可领取的奖励」错误码，属正常空状态而非故障。 */
+const CLOSE_FRIEND_NO_CLAIMABLE_REWARD_CODE = 1047103;
 let lastSkipLogDay = '';
 let lastSkipLogKey = '';
 let lastScheduledIntervalMs = 0;
@@ -106,8 +110,25 @@ function pruneClaimedKeys(): void {
     }
 }
 
+function pruneNoClaimKeys(): void {
+    if (noClaimKeys.size <= 200) return;
+    const cutoff = Date.now() - 7 * 24 * 3600_000;
+    for (const [key, at] of noClaimKeys) {
+        if (at < cutoff) noClaimKeys.delete(key);
+    }
+}
+
+/** 判定是否为「无可领取的奖励」这一正常空状态（错误码 / 文案双识别，兼容错误/回包两种形态）。 */
+function isNoClaimableReward(errorOrResult: any): boolean {
+    const code = Number(errorOrResult?.code ?? errorOrResult?.error_code ?? 0);
+    if (code === CLOSE_FRIEND_NO_CLAIMABLE_REWARD_CODE) return true;
+    const text = String(errorOrResult?.errorMessage || errorOrResult?.message || errorOrResult?.error || errorOrResult || '');
+    return /无可领取|没有可领取|已领取|no claimable|nothing to claim/i.test(text);
+}
+
 export function resetCloseFriendAutoState(): void {
     claimedKeys.clear();
+    noClaimKeys.clear();
     lastSkipLogDay = '';
     lastSkipLogKey = '';
     lastScheduledIntervalMs = 0;
@@ -128,6 +149,7 @@ function resolveDeps(overrides: any = {}): any {
         getFriendInteractionItems: overrides.getFriendInteractionItems || interactionItems.getFriendInteractionItems,
         placeItem: overrides.placeItem || interactionItems.useFriendFarmInteractionItem,
         isInteractionLimitError: overrides.isInteractionLimitError || isInteractionLimitErrorLike,
+        isNoClaimableReward: overrides.isNoClaimableReward || isNoClaimableReward,
         budget: overrides.budget,
         log: overrides.log || cfLog,
         sleep: overrides.sleep || sleep,
@@ -181,6 +203,11 @@ export async function checkCloseFriendTick(automation: any = {}, overrides: any 
                 summary.skippedClaims++;
                 continue;
             }
+            // 已知无奖可领：静默跳过，不再重复请求、不计异常。
+            if (noClaimKeys.has(key)) {
+                summary.skippedClaims++;
+                continue;
+            }
             try {
                 await deps.claimReward(gid, eventType);
                 claimedKeys.set(key, Date.now());
@@ -192,6 +219,13 @@ export async function checkCloseFriendTick(automation: any = {}, overrides: any 
                 );
                 await pause(CLOSE_FRIEND_AUTO_STEP_SPACER_MS);
             } catch (error: any) {
+                // 「无可领取的奖励」是服务端正常空状态（通常该互动已被手动/其他途径领取），
+                // 记为哨兵下轮静默跳过、不计异常，且不中断本轮对其余互动的领取。
+                if (deps.isNoClaimableReward?.(error)) {
+                    noClaimKeys.set(key, Date.now());
+                    summary.skippedClaims++;
+                    continue;
+                }
                 summary.errors++;
                 deps.log(
                     `密友奖励领取失败（GID ${gid}，事件 ${eventType}）：${error?.message || error}`,
@@ -202,6 +236,7 @@ export async function checkCloseFriendTick(automation: any = {}, overrides: any 
             }
         }
         pruneClaimedKeys();
+        pruneNoClaimKeys();
     }
 
     if (automation?.close_friend_auto_enabled === true && automation?.close_friend_auto_place_item === true) {

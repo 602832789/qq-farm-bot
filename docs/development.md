@@ -47,7 +47,13 @@ QQ-Farm-Bot/
 
 ## 版本规则
 
-核心（`core/package.json`）、Web UI（`web/package.json`）与根目录 `package.json` 采用统一的语义化版本号 `MAJOR.MINOR.PATCH`（如 `3.85.0`），同一发布批次三处版本保持一致；`packages/session-contract` 单独维护自身版本。发布时以该版本号打 Git 标签（如 `v3.85.0`），并同步推送 Docker Hub 与 GHCR 同名镜像标签及 `latest`。每次发布前同步核对界面、文档与匿名数据（头像使用 `/icon.png`，账号名称使用「测试」，其余数据随机生成），并更新 `CHANGELOG.md` 与 `docs/CHANGELOG.md`。
+核心（`core/package.json`）、Web UI（`web/package.json`）与根目录 `package.json` 采用统一的语义化版本号 `MAJOR.MINOR.PATCH`（如 `3.85.1`），同一发布批次三处版本保持一致；`packages/session-contract` 单独维护自身版本。发布时以该版本号打 Git 标签（如 `v3.85.1`），并同步推送 Docker Hub 与 GHCR 同名镜像标签及 `latest`。每次发布前同步核对界面、文档与匿名数据（头像使用 `/icon.png`，账号名称使用「测试」，其余数据随机生成），并更新 `CHANGELOG.md` 与 `docs/CHANGELOG.md`。
+
+> **⚠️ 升版本必须同步重建前端（强制规程）**
+>
+> WebUI 面板上的版本号是 **vite 编译期内联** 的：`web/vite.config.ts` 读取 `web/package.json` 的 `version` 写入 `define.__APP_VERSION__`，并在构建时生成 `web/dist/version.json`（含 `appVersion` 与带时间戳的 `buildId`）。`core` 通过 `express.static` 提供的是**已构建的 `web/dist`**，因此**只改 `package.json` 而不重建前端，面板版本号不会更新**（仍是旧产物里的旧版本）。
+>
+> 正确顺序：①改三处 `package.json` 版本号 → ②`pnpm build:web`（或 `pnpm -C web build`）重建 `web/dist` → ③校验 `web/dist/version.json` 的 `appVersion` 已等于新版本，再刷新面板确认版本号同步。
 
 ### Docker Hub Overview
 

@@ -2,7 +2,27 @@
 
 [← 返回项目首页](../README.md)
 
-本页记录 QQ Farm Bot 的重要功能与版本更新，最新记录在最前。当前版本 **v3.85.0**（2026-12-31），Core 与 WebUI 构建均为 `3.85.0`。
+本页记录 QQ Farm Bot 的重要功能与版本更新，最新记录在最前。当前版本 **v3.85.1**（2026-12-31），Core 与 WebUI 构建均为 `3.85.1`。
+
+## v3.85.1 · 2026-12-31
+
+### 餐厅稳定性修复
+
+- 修复菜谱研发面板「配餐（副菜）恒显未解锁」：共 450 道菜里配餐 50 道（饮料）本身不可研发（`research_cost` 等全为 `null`、`cuisine_id=0`），仅靠 `cond:"餐厅等级:N"` 由等级解锁。旧研发页统一按 `recipeState` 呈现，配餐无进度恒为 `0` → 恒显「未解锁」。现前端区分主餐/配餐：配餐显示「已解锁 / Lv.N 解锁」并只保留「上架」，统计行改为「主餐已掌握 x/y · 可研发 · 研发中 · 配餐 n 个可用位」。语义与 muyuewang（`canResearch: !isSide`）、Xb-Fishing（`dish.type===1`）、zhengchalei（`Type!="side"`）一致。
+- 菜谱进度改以 `map` 键为权威 `dish_id`：参考 muyuewang / Xb-Fishing 重写 `recipeEntries()`——键即权威、`value.dish_id` 冲突则丢弃并去重；`decodeInt64MapKey()` 兼容十进制串 / 数值 / protobufjs 8.x `keepCase` 退化的 8 字节小端原始字节串。
+- 加固餐厅「自动上菜 / 自动结账」：自有经营时主动拉取权威 `GetRestaurant`，不再依赖可能缺失实时订单的场景登录快照；有在桌订单却无可处理项时输出 `restaurant_orders_scan` 诊断日志。
+- 修复「在桌顾客订单」恒显「暂无在桌订单」：概览页原用场景登录快照 `open_orders`（`inScene` 每次结束切回原场景、下次又取空快照）→ 恒空。现统一以权威 `GetRestaurant` 为准（`resolveOverviewRestaurant()`，快照仅兜底），`open_orders`/`dish_slots.remaining` 实时。若账号餐厅为自动结算模式，服务端 `open_orders` 本身为 0，则「暂无」为真实状态。
+- 修正「自动领取兼职工资」到账记录：`ClaimWageResponse` 到账字段是单个 `wage`（`corepb.Item`）而非 `rewards` 列表，现按 `wage` 归一到收益统计。
+- 修复「自动领取兼职工资」长期领不到历史兼职工资：旧实现只扫 `EmployeeState.active`，已结束兼职的待领工资落在 `EmployeeState.history`（`status===2`）永远扫不到 → 显式开启却「两份工资一直未领取」。现同时扫 `active + history`，按 `employment_id` 去重后对 `status===2 && employment_id>0` 者发起 `ClaimWage`（对齐 zhengchalei Go `append(active, history...)`）；前端「一键领工资」同步改扫 `active + history`。
+- 新增自动领取「雇佣结算奖励」：结算奖励走 `ClaimEmploymentReward`，与工资是两条不同链路，旧自动化完全缺失。现扫 `GetEmploymentRecords.records` 中 `claimed_at===0 && claimable_rewards非空` 者自动领取。
+
+### 好友密友
+
+- 密友奖励领取不再误报失败：`code=1047103 无可领取的奖励` 视为本轮正常跳过，不计入异常。
+
+### 构建与发布
+
+- 三处 `package.json` 同步升至 `3.85.1` 并**重建前端**，使面板版本号（内联 `__APP_VERSION__` 与 `version.json`）与后端一致；确立「升版本必须重建前端」规程。
 
 ## v3.85.0 · 2026-12-31
 
@@ -84,6 +104,7 @@
 
 | 版本 | 日期 | 主要变更 |
 | --- | --- | --- |
+| v3.85.1 | 2026-12-31 | 菜谱菜系进度 map 键还原修复、自动上菜主动拉取权威订单、领兼职工资到账记录修复、密友 1047103 不再误报、升版重建前端规程。 |
 | v3.85.0 | 2026-12-31 | 餐厅自动化补全（极速偷师、指定好友送鲜花、三空间一键总开关）、餐厅布局门口避让、macOS arm64 打包修正与正式发行。 |
 | v3.83.0 | 2026-12-31 | 全局请求平滑调度与前台优先、三空间短时缓存、好友巡查轮转与动态冷却、偷菜黑白名单双模式、偷师熟练度/待缴学费展示、Docker 镜像瘦身与 GHCR 双源。 |
 | v3.82.0 | 2026-12-30 | 餐厅稳定性根治、2.5D 可视化房间布置、餐厅自动化扩至 16 项、三空间仓库统一与跨空间兼容修复。 |
