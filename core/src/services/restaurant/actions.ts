@@ -62,14 +62,18 @@ async function autoEquipBestSkins(): Promise<{ updatedCount: number; scoreGain: 
     return { updatedCount: updated.length, scoreGain };
 }
 
-async function autoPlaceTables(): Promise<{ placedCount: number; message?: string }> {
+// 门口两格：门家具 18060001 在 zone105 (8,2)、2×1，门内就是 (8,3)/(9,3)。
+const AUTO_PLACE_DOORWAY_BLOCKED_CELLS: ReadonlyArray<[number, number]> = [[8, 3], [9, 3]];
+const AUTO_PLACE_DOORWAY_ZONE_ID = 102;
+
+async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: number; message?: string }> {
     const restReply = await rpc('getRestaurant');
     const restaurant = restReply?.restaurant;
     const layoutId = toNum(restaurant?.layout?.layout_id) || 1;
     const layoutReply = await rpc('getLayout', { layout_id: layoutId });
     const layout = layoutReply?.layout || restaurant?.layout;
     const invReply = await rpc('getBuildInventory');
-    if (!layout || !invReply) return { placedCount: 0, message: '未读取到布局与家具库存' };
+    if (!layout || !invReply) return { placedCount: 0, movedCount: 0, message: '未读取到布局与家具库存' };
 
     const invFurnitures = Array.isArray(invReply.furnitures) ? invReply.furnitures : [];
     const PLACEABLE_TYPES = ['桌椅', '灶台', '出餐台', '学艺台'];
@@ -92,7 +96,16 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
         const meta = cfg.getRestaurantFurniture(toNum(f?.item_id));
         return !!meta && PLACEABLE_TYPES.includes(meta.furniture_type);
     });
-    if (!idle.length) return { placedCount: 0, message: '仓库中没有可自动摆放的功能家具' };
+
+    const blockedCells = new Set<string>(AUTO_PLACE_DOORWAY_BLOCKED_CELLS.map(([x, y]) => `${x},${y}`));
+    const overlapsBlocked = (x: number, y: number, w: number, h: number): boolean => {
+        for (let dx = 0; dx < Math.max(1, w); dx++) {
+            for (let dy = 0; dy < Math.max(1, h); dy++) {
+                if (blockedCells.has(`${x + dx},${y + dy}`)) return true;
+            }
+        }
+        return false;
+    };
 
     const occupied = new Set<string>();
     const markOccupied = (fx: number, fy: number, w: number, h: number) => {
@@ -136,6 +149,57 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
     const maxX = Math.max(10, toNum(restaurant?.expansion?.x) || toNum(layoutReply?.expansion?.x) || 14);
     const maxY = Math.max(10, toNum(restaurant?.expansion?.y) || toNum(layoutReply?.expansion?.y) || 14);
 
+    // 把此前占住门口格的桌椅迁到同区空闲位置，保留朝向与皮肤。
+    const placedTables = placedFurnitures.filter((f: any) => cfg.getRestaurantFurniture(toNum(f?.item_id))?.furniture_type === '桌椅');
+    const moveCandidates: Array<{ x: number; y: number }> = [];
+    if (useFloorCells) {
+        for (const cell of [...floorCells].sort((a, b) => (a.y - b.y) || (a.x - b.x))) moveCandidates.push(cell);
+    } else {
+        for (let y = 2; y < maxY; y++) for (let x = 2; x < maxX; x++) moveCandidates.push({ x, y });
+    }
+    const moved: any[] = [];
+    for (const table of placedTables) {
+        const placement = table?.placement;
+        if (!placement) continue;
+        const tableZone = toNum(placement.zone_id) || AUTO_PLACE_DOORWAY_ZONE_ID;
+        if (tableZone !== AUTO_PLACE_DOORWAY_ZONE_ID) continue;
+        const meta = cfg.getRestaurantFurniture(toNum(table.item_id));
+        const w = toNum(meta?.grid_size?.width) || 1;
+        const h = toNum(meta?.grid_size?.height) || 2;
+        const oldX = toNum(placement.position_x);
+        const oldY = toNum(placement.position_y);
+        if (!overlapsBlocked(oldX, oldY, w, h)) continue;
+        const tableDirection = toNum(placement.direction) || 2;
+        let chosen: any = null;
+        let attempts = 0;
+        for (const pos of moveCandidates) {
+            if (chosen || attempts >= 24) break;
+            if (overlapsBlocked(pos.x, pos.y, w, h)) continue;
+            let fits = true;
+            for (let dx = 0; dx < w && fits; dx++) {
+                for (let dy = 0; dy < h && fits; dy++) {
+                    const key = `${pos.x + dx},${pos.y + dy}`;
+                    if (occupied.has(key)) fits = false;
+                    if (useFloorCells && !floorCellSet.has(key)) fits = false;
+                }
+            }
+            if (!fits) continue;
+            attempts++;
+            const candidate = {
+                instance_id: toNum(table.instance_id),
+                item_id: toNum(table.item_id),
+                placement: { zone_id: tableZone, position_x: pos.x, position_y: pos.y, direction: tableDirection },
+                skin: table.skin ? { skin_id: toNum(table.skin.skin_id) } : undefined,
+            };
+            try {
+                await rpc('previewSaveLayout', { layout_id: layoutId, change: { updated: [...moved, candidate] } });
+                chosen = candidate;
+                markOccupied(pos.x, pos.y, w, h);
+            } catch {}
+        }
+        if (chosen) moved.push(chosen);
+    }
+
     const added: any[] = [];
     let lastPreviewError = '';
     for (const type of PLACEABLE_TYPES) {
@@ -178,6 +242,7 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
             for (let y = 2; y < maxY; y++) for (let x = 2; x < maxX; x++) pushCandidate(x, y);
         }
 
+        const tableBlockedZone = type === '桌椅' && zoneId === AUTO_PLACE_DOORWAY_ZONE_ID;
         for (let idx = 0; idx < maxPlace; idx++) {
             const furniture = idleOfType[idx];
             const meta = cfg.getRestaurantFurniture(toNum(furniture.item_id));
@@ -193,6 +258,7 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
                         const key = `${pos.x + dx},${pos.y + dy}`;
                         if (occupied.has(key)) { fits = false; break; }
                         if (useFloorCells && !floorCellSet.has(key)) { fits = false; break; }
+                        if (tableBlockedZone && blockedCells.has(key)) { fits = false; break; }
                     }
                 }
                 if (!fits) continue;
@@ -204,7 +270,9 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
                     skin: furniture.skin ? { skin_id: toNum(furniture.skin.skin_id) } : undefined,
                 };
                 try {
-                    await rpc('previewSaveLayout', { layout_id: layoutId, change: { added: [...added, candidate] } });
+                    const change: any = { added: [...added, candidate] };
+                    if (moved.length) change.updated = moved;
+                    await rpc('previewSaveLayout', { layout_id: layoutId, change });
                     chosen = candidate;
                     markOccupied(pos.x, pos.y, w, h);
                 } catch (error: any) {
@@ -216,12 +284,14 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
             else break;
         }
     }
-    if (!added.length) {
-        return { placedCount: 0, message: lastPreviewError ? `未找到合法的家具摆放坐标：${lastPreviewError}` : '未找到可用的空闲摆放坐标，请先扩建餐厅或调整布局' };
+    if (added.length || moved.length) {
+        const change: any = { added, updated: moved };
+        await rpc('previewSaveLayout', { layout_id: layoutId, change });
+        await rpc('saveLayout', { layout_id: layoutId, change, name: String(layout.name || '') }, true);
+        return { placedCount: added.length, movedCount: moved.length };
     }
-    await rpc('previewSaveLayout', { layout_id: layoutId, change: { added } });
-    await rpc('saveLayout', { layout_id: layoutId, change: { added }, name: String(layout.name || '') }, true);
-    return { placedCount: added.length };
+    if (!idle.length) return { placedCount: 0, movedCount: 0, message: '仓库中没有可自动摆放的功能家具' };
+    return { placedCount: 0, movedCount: 0, message: lastPreviewError ? `未找到合法的家具摆放坐标：${lastPreviewError}` : '未找到可用的空闲摆放坐标，请先扩建餐厅或调整布局' };
 }
 
 async function restockAllSlots(): Promise<{ restockedCount: number; failedCount: number }> {

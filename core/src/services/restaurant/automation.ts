@@ -851,9 +851,14 @@ async function autoBuild(restaurant: any, delayMs = 0): Promise<number> {
     try {
         await waitOwnDelay(delayMs);
         const placed = await execute('autoPlaceTables');
-        if (toNum(placed?.placedCount) > 0) {
-            log('餐厅', `自动摆放空闲功能家具 ×${toNum(placed.placedCount)}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
-            return toNum(placed.placedCount);
+        const placedCount = toNum(placed?.placedCount);
+        const movedCount = toNum(placed?.movedCount);
+        if (placedCount > 0 || movedCount > 0) {
+            const parts: string[] = [];
+            if (placedCount > 0) parts.push(`自动摆放空闲功能家具 ×${placedCount}`);
+            if (movedCount > 0) parts.push(`迁移门口桌椅 ×${movedCount}`);
+            log('餐厅', parts.join('，'), { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
+            return placedCount + movedCount;
         }
     } catch (error) {
         if (isLockedError(error)) { blockFeature('build', '装修功能未解锁，暂停自动装修与换肤'); return 0; }
