@@ -86,3 +86,6 @@ protocol-captures/
 /ARCHITECTURE_REVIEW.md
 /DESIGN.md
 /docs/functional-specification.md
+
+# 本地同步备份（不入库）
+/_backup/

@@ -1,6 +1,6 @@
 # QQ Farm Bot
 
-在自己的服务器上运行农场、牧场与餐厅三空间管理面板。全新光学液态玻璃界面与三层信息架构，顶部支持「农场 / 牧场 / 餐厅」三空间瞬切与活动独立分流，内置完整餐厅独立仓库/经营/研发/员工/装修/偷师/14 项自动化与离线「餐厅图鉴」，一个面板管理多个游戏账号，自由编排 6 大首页模块，分别配置农场、牧场和餐厅策略，支持每日零点错峰启动、精细化宠物旅行自动出发、大小号联动、运行监控、富文本卡片与收支流水多渠道通知（含官方 QQ 机器人）、以及可选 Docker 伴生 NapCat 容器实现 QQ 扫码登录。牧场提供独立「闪耀装扮」与「牧场活动」入口、闪耀培育与五色图鉴，农场支持理论时均预估与按预算自动购买稀有种子。
+在自己的服务器上运行农场、牧场与餐厅三空间管理面板。全新光学液态玻璃界面与三层信息架构，顶部支持「农场 / 牧场 / 餐厅」三空间瞬切与活动独立分流，内置完整餐厅独立仓库/经营/研发/员工/2.5D 可视化房间布置/偷师/16 项自动化与离线「餐厅图鉴」，一个面板管理多个游戏账号，自由编排 6 大首页模块，分别配置农场、牧场和餐厅策略，支持每日零点错峰启动、精细化宠物旅行自动出发、大小号联动、运行监控、富文本卡片与收支流水多渠道通知（含官方 QQ 机器人）、以及可选 Docker 伴生 NapCat 容器实现 QQ 扫码登录。牧场提供独立「闪耀装扮」与「牧场活动」入口、闪耀培育与五色图鉴，农场支持理论时均预估与按预算自动购买稀有种子。
 
 **当前正式版 [{{VERSION}}](https://github.com/602832789/qq-farm-bot/releases/tag/{{VERSION}})** · Linux AMD64（x86-64）和 ARM64 · Docker Compose v2 · 默认端口 `3007`
 
@@ -33,6 +33,6 @@ docker compose ps
 
 ## 项目链接
 
-[GitHub 项目](https://github.com/602832789/qq-farm-bot) · [功能与截图](https://github.com/602832789/qq-farm-bot/blob/{{VERSION}}/docs/features.md) · [更新日志](https://github.com/602832789/qq-farm-bot/blob/{{VERSION}}/CHANGELOG.md) · [使用许可](https://github.com/602832789/qq-farm-bot/blob/{{VERSION}}/LICENSE) · [反馈问题](https://github.com/602832789/qq-farm-bot/issues)
+[GitHub 项目](https://github.com/602832789/qq-farm-bot) · [功能说明](https://github.com/602832789/qq-farm-bot/blob/{{VERSION}}/docs/features.md) · [更新日志](https://github.com/602832789/qq-farm-bot/blob/{{VERSION}}/CHANGELOG.md) · [使用许可](https://github.com/602832789/qq-farm-bot/blob/{{VERSION}}/LICENSE) · [反馈问题](https://github.com/602832789/qq-farm-bot/issues)
 
 > 非官方工具，自有代码适用[非商业使用许可](https://github.com/602832789/qq-farm-bot/blob/{{VERSION}}/LICENSE)，仅供个人非商业学习与研究。未经书面许可，禁止商业使用、收费代挂/托管、并入其他项目或另行分发源码、安装包及容器镜像。请遵守游戏服务条款并自行承担使用风险。
