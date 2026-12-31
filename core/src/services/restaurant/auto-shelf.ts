@@ -34,6 +34,7 @@ export interface ShelfOptions {
     fallbackStrategy: ScoringStrategy | 'preferred';
     preferredId: number;       // preferred 策略下的指定菜品（按槽类型由调用方分别传入）
     allowStockLoss: boolean;   // 是否允许「带库存换菜」（默认 false：仅售罄后才换，避免浪费库存）
+    slotMode?: 'all' | 'single_best'; // all=填满所有已解锁槽位；single_best=只维护 1 号最优槽
 }
 
 export interface ShelfPlan {
@@ -74,12 +75,18 @@ export function planShelfKind(
     const active = slots.filter(s => s.unlocked && s.slotId > 0);
     if (!active.length) return null;
 
+    // 单槽模式：只维护 1 号最优槽（不向 2/3 号空槽填菜，避免稀释客人点单到低收益菜）。
+    const slotMode = options.slotMode === 'single_best' ? 'single_best' : 'all';
+    const managed = slotMode === 'single_best'
+        ? [active.find(s => s.slotId === 1) || [...active].sort((a, b) => a.slotId - b.slotId)[0]]
+        : active;
+
     // 1. 找到本类「售价最低」的槽（同价取经验最低，再取槽位编号最小）。
     let target: ShelfSlot | undefined;
     let tPrice = Number.POSITIVE_INFINITY;
     let tExp = Number.POSITIVE_INFINITY;
     let tId = Number.POSITIVE_INFINITY;
-    for (const s of active) {
+    for (const s of managed) {
         let price = 0;
         let exp = 0;
         if (s.dishId > 0) {
@@ -94,6 +101,23 @@ export function planShelfKind(
         if (better) { target = s; tPrice = price; tExp = exp; tId = s.slotId; }
     }
     if (!target) return null;
+
+    // 服务端只允许替换全类已占用槽中售价最低的那个槽；单槽模式若最低价槽不在受管范围，本轮跳过。
+    if (target.dishId > 0 && slotMode === 'single_best') {
+        let lowest: ShelfSlot | undefined;
+        let lPrice = Number.POSITIVE_INFINITY;
+        let lExp = Number.POSITIVE_INFINITY;
+        let lId = Number.POSITIVE_INFINITY;
+        for (const s of active) {
+            if (s.dishId <= 0) continue;
+            const d = dishById.get(s.dishId);
+            if (!d) return null;
+            const better = d.price < lPrice
+                || (d.price === lPrice && (d.exp < lExp || (d.exp === lExp && s.slotId < lId)));
+            if (better) { lowest = s; lPrice = d.price; lExp = d.exp; lId = s.slotId; }
+        }
+        if (!lowest || lowest.slotId !== target.slotId) return null;
+    }
 
     // 2. 候选池：同类 + 可上架 + 未被任何槽占用。
     const pool = candidates.filter(c => c.kind === target!.kind && c.available && !occupied.has(c.id));

@@ -8,6 +8,12 @@
 
 农场 · 牧场 · 餐厅 三空间统一管理 · 全流程自动化 · 图鉴与活动 · Web 控制面板
 
+<p align="center">
+  <a href="https://602832789.github.io/qq-farm-bot/">
+    <img src="docs/images/current/preview-cover-glass.jpg" alt="点击进入 QQ Farm Bot 在线交互预览" width="100%">
+  </a>
+</p>
+
 <kbd>🌱 Node.js 22.12+</kbd> &nbsp; <kbd>📦 pnpm 10</kbd> &nbsp; <kbd>💚 Vue 3</kbd> &nbsp; <kbd>🐳 Docker Compose</kbd>
 
 <br><br>
