@@ -34,6 +34,9 @@ const strategyKeys = new Set([
   'restaurant_action_delay_seconds',
   'restaurant_study_delay_seconds',
   'restaurant_restock_threshold_percent',
+  'restaurant_coin_budget_enabled',
+  'restaurant_coin_daily_limit',
+  'restaurant_coin_reserve',
   'restaurant_dish_strategy',
   'restaurant_fallback_strategy',
   'restaurant_main_dish',
@@ -112,6 +115,9 @@ const DEFAULTS: Record<string, boolean | number | string | string[]> = {
   restaurant_action_delay_seconds: 0,
   restaurant_study_delay_seconds: 0,
   restaurant_restock_threshold_percent: 20,
+  restaurant_coin_budget_enabled: false,
+  restaurant_coin_daily_limit: 0,
+  restaurant_coin_reserve: 0,
 }
 
 const accountStore = useAccountStore()
@@ -176,6 +182,9 @@ function buildPatch() {
     }
     else if (key === 'restaurant_restock_threshold_percent') {
       out[key] = clampInt(auto[key], 1, 100, 20)
+    }
+    else if (key === 'restaurant_coin_daily_limit' || key === 'restaurant_coin_reserve') {
+      out[key] = clampInt(auto[key], 0, Number.MAX_SAFE_INTEGER, 0)
     }
     else if (key === 'restaurant_dish_strategy') {
       const v = String(auto[key] ?? '')
@@ -439,6 +448,35 @@ async function confirmSaveAll() {
             <p class="m-0 text-xs text-[var(--ui-muted)]">
               开启「自动上架菜品」后生效：空槽按策略上架已掌握主餐/已解锁配餐；已占用槽默认仅在售完后换成更优菜，避免浪费库存。「自动上架」开关在「经营自动化」面板配置。
             </p>
+          </StrategySettingsCard>
+
+          <StrategySettingsCard title="美食金币预算" icon="i-carbon-wallet" tone="green">
+            <div class="flex flex-col gap-3">
+              <div class="rst-compact-switch">
+                <BaseSwitch v-model="model.automation.restaurant_coin_budget_enabled" label="启用每日消费预算" />
+              </div>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <BaseInput
+                  v-model.number="model.automation.restaurant_coin_daily_limit"
+                  label="每日消费上限（0 = 不限）"
+                  type="number"
+                  min="0"
+                  step="1"
+                  :disabled="!model.automation.restaurant_coin_budget_enabled"
+                />
+                <BaseInput
+                  v-model.number="model.automation.restaurant_coin_reserve"
+                  label="保留余额（消费后不低于）"
+                  type="number"
+                  min="0"
+                  step="1"
+                  :disabled="!model.automation.restaurant_coin_budget_enabled"
+                />
+              </div>
+              <p class="m-0 text-xs text-[var(--ui-muted)]">
+                仅约束自动补货、研发、研发加速、雇佣、扩建与家具升级：当日累计消耗达到上限，或扣款后余额低于保留余额时自动跳过该笔操作，次日按游戏时间重置。
+              </p>
+            </div>
           </StrategySettingsCard>
         </template>
 

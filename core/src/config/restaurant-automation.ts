@@ -41,6 +41,9 @@ export const RESTAURANT_AUTOMATION_DEFAULTS = {
     restaurant_action_delay_seconds: 0,
     restaurant_study_delay_seconds: 0,
     restaurant_restock_threshold_percent: 20,
+    restaurant_coin_budget_enabled: false,
+    restaurant_coin_daily_limit: 0,
+    restaurant_coin_reserve: 0,
 };
 
 export type RestaurantAutomationConfig = typeof RESTAURANT_AUTOMATION_DEFAULTS;
@@ -168,6 +171,13 @@ export function normalizeRestaurantSetting(key: string, value: unknown): boolean
         const number = value === null || value === '' ? Number.NaN : Number(value);
         if (!Number.isInteger(number) || number < 1 || number > 100) {
             throw Object.assign(new Error('餐厅低库存补货阈值必须是 1–100 的整数百分比'), { code: 'INVALID_CONFIG' });
+        }
+        return number;
+    }
+    if (key === 'restaurant_coin_daily_limit' || key === 'restaurant_coin_reserve') {
+        const number = value === null || value === '' ? Number.NaN : Number(value);
+        if (!Number.isSafeInteger(number) || number < 0) {
+            throw Object.assign(new Error('餐厅美食金币预算必须是非负整数'), { code: 'INVALID_CONFIG' });
         }
         return number;
     }

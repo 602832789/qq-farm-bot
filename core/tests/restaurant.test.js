@@ -59,6 +59,31 @@ test('restaurant automation defaults keep spending actions opt-in and clamp nume
     assert.equal(auto.restaurant_check_minutes, 5);
     assert.equal(auto.restaurant_check_seconds, 300);
     assert.equal(auto.restaurant_restock_threshold_percent, 20);
+    // Coin budget stays off by default so existing accounts keep current behavior
+    assert.equal(auto.restaurant_coin_budget_enabled, false);
+    assert.equal(auto.restaurant_coin_daily_limit, 0);
+    assert.equal(auto.restaurant_coin_reserve, 0);
+});
+
+test('restaurant coin budget config validates and persists through automation patch', () => {
+    const { normalizeRestaurantSetting } = require('../dist/config/restaurant-automation');
+    assert.equal(normalizeRestaurantSetting('restaurant_coin_daily_limit', '12000'), 12000);
+    assert.equal(normalizeRestaurantSetting('restaurant_coin_reserve', 5000), 5000);
+    assert.equal(normalizeRestaurantSetting('restaurant_coin_daily_limit', 0), 0);
+    assert.throws(() => normalizeRestaurantSetting('restaurant_coin_daily_limit', ''), /非负整数/);
+    assert.throws(() => normalizeRestaurantSetting('restaurant_coin_reserve', -1), /非负整数/);
+    assert.throws(() => normalizeRestaurantSetting('restaurant_coin_reserve', 1.5), /非负整数/);
+
+    const { DEFAULT_ACCOUNT_CONFIG } = require('../dist/models/store/shared-state');
+    const { mergeAccountConfigPatch } = require('../dist/models/store/shared-state');
+    const cfg = JSON.parse(JSON.stringify(DEFAULT_ACCOUNT_CONFIG));
+    assert.equal(cfg.automation.restaurant_coin_daily_limit, 0);
+    mergeAccountConfigPatch(cfg, {
+        automation: { restaurant_coin_budget_enabled: true, restaurant_coin_daily_limit: '3000', restaurant_coin_reserve: '800' },
+    });
+    assert.equal(cfg.automation.restaurant_coin_budget_enabled, true);
+    assert.equal(cfg.automation.restaurant_coin_daily_limit, 3000);
+    assert.equal(cfg.automation.restaurant_coin_reserve, 800);
 });
 
 test('restaurant furniture type mapping, skins catalog, and seconds patrol interval work cleanly', () => {

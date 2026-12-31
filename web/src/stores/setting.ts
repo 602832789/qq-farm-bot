@@ -227,6 +227,9 @@ export interface AutomationConfig {
   restaurant_action_delay_seconds?: number
   restaurant_study_delay_seconds?: number
   restaurant_restock_threshold_percent?: number
+  restaurant_coin_budget_enabled?: boolean
+  restaurant_coin_daily_limit?: number
+  restaurant_coin_reserve?: number
 }
 
 export interface IntervalsConfig {
