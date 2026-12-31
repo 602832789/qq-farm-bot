@@ -20,6 +20,7 @@ const service = require('./service');
 const cfg = require('../../config/restaurantConfig');
 const tasks = require('./tasks');
 const mall = require('./mall');
+const { currentAutomaticSpending } = require('../automatic-spending');
 
 let nextOwnCheckAt = 0;
 let nextFriendCheckAt = 0;
@@ -129,6 +130,82 @@ function blockFeature(key: string, message: string, minutes: number = 30): void 
     if (prev <= now) {
         log('餐厅', `${message}（${durationMin} 分钟后重试）`, { module: 'restaurant', event: 'restaurant_locked', result: 'warn' });
     }
+}
+
+/** 读取餐厅美食金币预算配置：仅「启用预算」时生效，每日上限为 0 表示不限。 */
+function restaurantCoinBudget(): { enabled: boolean; dailyLimit: number; reserve: number } {
+    const auto: any = getAutomation();
+    return {
+        enabled: auto?.restaurant_coin_budget_enabled === true,
+        dailyLimit: Math.max(0, Math.trunc(toNum(auto?.restaurant_coin_daily_limit))),
+        reserve: Math.max(0, Math.trunc(toNum(auto?.restaurant_coin_reserve))),
+    };
+}
+
+/** 只取明确以美食金币（1034）计价的开销，避免把其他货币误算进预算。 */
+function foodCoinCost(text: string | null | undefined): number {
+    const row = cfg.parseRestaurantCosts(text).find((entry: any) => entry.id === 1034);
+    return row ? Math.max(0, toNum(row.count)) : 0;
+}
+
+function isSpendingBlockedError(error: any): boolean {
+    return error?.code === 'AUTO_SPENDING_BLOCKED';
+}
+
+/**
+ * 美食金币消费统一走自动消费记账：先落占用再提交，超出当日上限或消费后低于保留额时直接跳过。
+ * 仅调用方已核对过报价（cost>0）且余额可读（balance>=0）时启用，否则按原逻辑直接下单。
+ */
+async function spendFoodCoin<T>(target: string, cost: number, balance: number, run: () => Promise<T>): Promise<T> {
+    const budget = restaurantCoinBudget();
+    if (!budget.enabled || !(cost > 0) || balance < 0) return run();
+    return currentAutomaticSpending().spend({
+        scope: 'restaurant',
+        target,
+        costs: { 1034: cost },
+        balances: { 1034: balance },
+        limits: budget.dailyLimit > 0 ? { 1034: budget.dailyLimit } : undefined,
+        reserves: { 1034: budget.reserve },
+    }, run);
+}
+
+function spendingBlockedMessage(error: any, fallback: string): string {
+    return String(error?.message || fallback);
+}
+
+/** 报价需回包确认的消费（研发加速）：按 1 枚占位先占用，成功后用回包实价回填。 */
+async function spendFoodCoinByReceipt<T>(target: string, run: () => Promise<T>, actual: (result: T) => number): Promise<T> {
+    const budget = restaurantCoinBudget();
+    if (!budget.enabled) return run();
+    if (!canSpendUnpriced()) throw Object.assign(new Error('今日自动消费预算不足'), { code: 'AUTO_SPENDING_BLOCKED' });
+    const balance = await getItemBalance(1034).catch(() => -1);
+    if (balance < 0) return run();
+    return currentAutomaticSpending().spend({
+        scope: 'restaurant',
+        target,
+        costs: { 1034: 1 },
+        balances: { 1034: balance },
+        limits: budget.dailyLimit > 0 ? { 1034: budget.dailyLimit } : undefined,
+        reserves: { 1034: budget.reserve },
+    }, run, result => ({ 1034: Math.max(0, Math.trunc(actual(result))) }));
+}
+
+const spendingNoticeAt = new Map<string, number>();
+/** 预算拦截只做日志去重，不冻结餐厅功能，避免误伤领工资等免费动作。 */
+function noteSpendingBlock(label: string, error: any): void {
+    const message = spendingBlockedMessage(error, '今日预算不足');
+    const key = `${label}:${message}`;
+    const now = Date.now();
+    if ((spendingNoticeAt.get(key) || 0) > now) return;
+    spendingNoticeAt.set(key, now + 30 * 60_000);
+    log('餐厅', `${label}已按美食金币预算跳过：${message}`, { module: 'restaurant', event: 'restaurant_budget', result: 'skip' });
+}
+
+/** 报价需回包才能确认的消费（研发加速）只能按当日已用额度做前置门槛。 */
+function canSpendUnpriced(): boolean {
+    const budget = restaurantCoinBudget();
+    if (!budget.enabled || budget.dailyLimit <= 0) return true;
+    return Number(currentAutomaticSpending().usage('restaurant', '1034')) < budget.dailyLimit;
 }
 
 function noteBusy(label: string): void {
@@ -308,6 +385,8 @@ async function autoOrders(restaurant: any, delayMs = 0): Promise<number> {
 async function autoRestock(restaurant: any, thresholdPercent: number, delayMs = 0): Promise<number> {
     if (isFeatureBlocked('restock')) return 0;
     const slots = [...(restaurant?.dish_slots?.main_slot || []), ...(restaurant?.dish_slots?.side_slot || [])];
+    const budgetOn = restaurantCoinBudget().enabled;
+    const balance = budgetOn ? await getItemBalance(1034).catch(() => -1) : -1;
     let count = 0;
     for (const slot of slots) {
         if (busyUntil > Date.now()) break;
@@ -316,11 +395,14 @@ async function autoRestock(restaurant: any, thresholdPercent: number, delayMs = 
         const remaining = toNum(slot.remaining);
         if (capacity <= 0 || remaining > Math.ceil(capacity * thresholdPercent / 100)) continue;
         const need = Math.max(1, capacity - remaining);
+        const cost = budgetOn ? foodCoinCost(cfg.getRestaurantDish(toNum(slot.dish_id))?.buy_price) * need : 0;
         try {
             await waitOwnDelay(delayMs);
-            await execute('restockDish', { slotId: toNum(slot.slot_id), dishId: toNum(slot.dish_id), count: need });
+            await spendFoodCoin(`restock:${toNum(slot.slot_id)}:${toNum(slot.dish_id)}`, cost, balance,
+                () => execute('restockDish', { slotId: toNum(slot.slot_id), dishId: toNum(slot.dish_id), count: need }));
             count++;
         } catch (error) {
+            if (isSpendingBlockedError(error)) { noteSpendingBlock('补货', error); break; }
             if (isNotOpenError(error)) {
                 blockFeature('restock', '餐厅补货功能暂未开启，暂停自动补货', 10);
                 break;
@@ -605,12 +687,14 @@ async function autoResearch(restaurant: any, delayMs = 0): Promise<string> {
         if (!matched) continue;
         try {
             await waitOwnDelay(delayMs);
-            const reply = await execute('researchRecipe', { dishId });
+            const reply: any = await spendFoodCoin(`research:${dishId}`, cost, balance,
+                () => execute('researchRecipe', { dishId }));
             const stateCode = toNum(reply?.recipe?.recipe_state);
             researchTrials.delete(dishId);
             log('餐厅', `开始研发 ${dish.name}${stateCode && stateCode !== 4 ? `（状态 ${stateCode}）` : ''}`, { module: 'restaurant', event: 'restaurant_research', result: 'ok' });
             return dish.name;
         } catch (error) {
+            if (isSpendingBlockedError(error)) { noteSpendingBlock('研发', error); return ''; }
             if (isBusyError(error)) { noteBusy('研发'); return ''; }
             if (isResearchInProgressError(error)) {
                 blockFeature('research', '当前已有菜品正在研发，暂缓自动研发', 5);
@@ -1249,7 +1333,9 @@ async function autoSpeedResearch(delayMs = 0): Promise<string> {
         if (!(endAt > now)) continue;
         try {
             await waitOwnDelay(delayMs);
-            const reply = await execute('speedUpResearch', { dishId, count: 1 });
+            const reply = await spendFoodCoinByReceipt(`speed-research:${dishId}`,
+                () => execute('speedUpResearch', { dishId, count: 1 }),
+                (result: any) => toNum((Array.isArray(result?.costs) ? result.costs : []).find((c: any) => toNum(c?.id) === 1034)?.count));
             const name = cfg.getRestaurantDish(dishId)?.name || String(dishId);
             const costs = (Array.isArray(reply?.costs) ? reply.costs : [])
                 .filter((c: any) => toNum(c?.count) > 0)
@@ -1540,7 +1626,14 @@ async function autoHire(delayMs = 0, restaurant: any = null): Promise<number> {
         cfg_id: best.cfgId,
     };
     await waitOwnDelay(delayMs);
-    await execute('hireStaff', { targets: [target] });
+    try {
+        await spendFoodCoin(`hire:${best.source}:${best.targetId || best.cfgId}:${best.job}`,
+            Math.max(0, toNum(best.tier.wage)), balance,
+            () => execute('hireStaff', { targets: [target] }));
+    } catch (error) {
+        if (isSpendingBlockedError(error)) { noteSpendingBlock('雇佣', error); return 0; }
+        throw error;
+    }
     const name = String(best.candidate?.target?.name || (best.source === 2 ? `好友 ${best.targetId}` : `员工 #${best.cfgId}`));
     log('餐厅', `自动雇佣 ${name} 担任${STAFF_JOB_NAMES[best.job] || `岗位${best.job}`}${best.bestGrade > 0 ? `（品阶 ${best.bestGrade}）` : ''}`, {
         module: 'restaurant',
@@ -1667,11 +1760,13 @@ async function autoBuild(restaurant: any, delayMs = 0): Promise<number> {
             for (const cells of [{ xCells: size, yCells: 0 }, { xCells: 0, yCells: size }]) {
                 try {
                     await waitOwnDelay(delayMs);
-                    await execute('expandLayout', cells);
+                    await spendFoodCoin(`expand:${toNum(expansion.count) + 1}:${size}`, cost, balance,
+                        () => execute('expandLayout', cells));
                     featureBlockedUntil.delete('place_tables');
                     log('餐厅', `自动扩建餐厅 ×${size}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
                     return 1;
                 } catch (error) {
+                    if (isSpendingBlockedError(error)) { noteSpendingBlock('扩建', error); break; }
                     if (isBusyError(error)) throw error;
                     const text = String((error as any)?.message || error || '');
                     if (text.includes('1054429') || text.includes('扩建所需餐厅等级不足') || text.includes('等级不足') || isLockedError(error)) {
@@ -1702,10 +1797,12 @@ async function autoBuild(restaurant: any, delayMs = 0): Promise<number> {
         if (cost > balance) continue;
         try {
             await waitOwnDelay(delayMs);
-            await execute('upgradeFurniture', { instanceId: toNum(item.instance_id) });
+            await spendFoodCoin(`furniture:${toNum(item.instance_id)}:${nextLevel}`, cost, balance,
+                () => execute('upgradeFurniture', { instanceId: toNum(item.instance_id) }));
             log('餐厅', `自动升级家具 ${config.furniture_type} Lv.${currentLevel}→${nextLevel}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
             return 1;
         } catch (error) {
+            if (isSpendingBlockedError(error)) { noteSpendingBlock('家具升级', error); return 0; }
             if (isLockedError(error)) { blockFeature('build', '装修功能未解锁，暂停自动装修与换肤'); return 0; }
             if (isBusyError(error)) throw error;
         }
