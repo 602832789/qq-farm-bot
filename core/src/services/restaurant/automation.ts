@@ -3,6 +3,8 @@ export {};
 import type { ShelfSlot, ShelfDish, ShelfPlan, ShelfStrategy } from './auto-shelf';
 
 const { planShelfKind } = require('./auto-shelf');
+const { activeStudyTaskTargets } = require('./study-targets');
+const { computeHireRoleTargets, planStaffRoleRebalance } = require('./staff-roles');
 const { getAutomation } = require('../../models/store');
 const { toNum, log, getServerTimeSec, getSystemClockMinutes, getSystemDateKey } = require('../../utils/utils');
 const {
@@ -347,7 +349,7 @@ function dishCoinAmount(text: string | null | undefined): number {
 }
 
 /**
- * 自动上架 / 换菜（移植自 muyuewang auto-dishes 的放置策略）。
+ * 自动上架 / 换菜（放置策略：按等级 / 经验 / 收益 / 指定菜品择优）。
  * 服务端规则：ReplaceDish 对每一类（主餐/配餐）**只允许替换售价最低的那个槽**。
  * 因此本函数每类只规划「至多一条」replaceDish：
  *  - 空槽：直接上架按策略最优的菜；
@@ -756,6 +758,21 @@ async function settleStudyTuition(record: any, isRecallFirst = false): Promise<{
     }
 }
 
+// 餐厅任务指定的偷师对象是机器人餐厅：即使它出现在普通好友列表里，进入与派遣都必须带 host_type=1。
+const HOST_TYPE_BOT_RESTAURANT = 1;
+
+async function getStudyTaskTargets(): Promise<Array<{ gid: string; recipeId: number; recipeName: string }>> {
+    try {
+        const reply = await tasks.getTaskInfoRaw();
+        const info = reply?.task_info;
+        if (!info) return [];
+        return activeStudyTaskTargets(tasks.taskList(info), cfg.dishes || []);
+    }
+    catch {
+        return [];
+    }
+}
+
 async function autoStudy(studyDelayMs = 0, sliceDeadline = Date.now() + PATROL_SLICE_MS, fastStudy = false): Promise<{ label: string; resumeAt?: number }> {
     const effectiveDelayMs = fastStudy ? 0 : studyDelayMs;
     const dispatchReply = await execute('getStudyDispatches');
@@ -807,6 +824,69 @@ async function autoStudy(studyDelayMs = 0, sliceDeadline = Date.now() + PATROL_S
             .sort((a: any, b: any) => (toNum(b?.end_at_ms) || toNum(b?.start_at_ms) || toNum(b?.dispatch_id))
                 - (toNum(a?.end_at_ms) || toNum(a?.start_at_ms) || toNum(a?.dispatch_id)))[0]?.host_gid,
     );
+    // 任务定向偷师：优先按任务指定餐厅（机器人餐厅 host_type=1）与指定菜品派遣。
+    const studyTaskTargets = await getStudyTaskTargets();
+    for (const target of studyTaskTargets) {
+        const hostGid = toNum(target.gid);
+        if (!hostGid) continue;
+        if (busyUntil > Date.now()) return { label: '' };
+        // 服务端禁止连续两次在同一店主处偷师（1054108），恰好是上次店主时先跳过，交给下一轮/普通轮换
+        if (lastStudyHostGid > 0 && hostGid === lastStudyHostGid) continue;
+        if ((studyBlocked.get(hostGid) || 0) > now) continue;
+        if (Date.now() >= sliceDeadline) {
+            return { label: '', resumeAt: Math.max(Date.now() + 10_000, lastStudyActionAt + effectiveDelayMs) };
+        }
+        const waitMs = studyDelayRemainingMs(effectiveDelayMs);
+        if (waitMs > MAX_IN_LOCK_DELAY_MS) return { label: '', resumeAt: Date.now() + waitMs };
+        if (waitMs > 0) await sleep(waitMs);
+        lastStudyActionAt = Date.now();
+        try {
+            const dispatched = await withFriendRestaurant(hostGid, HOST_TYPE_BOT_RESTAURANT, async () => {
+                const reply = await rpc('getStudyCandidates', { host_gid: hostGid, host_type: HOST_TYPE_BOT_RESTAURANT });
+                const candidates = (Array.isArray(reply?.candidates) ? reply.candidates : [])
+                    .filter((row: any) => toNum(row.dish_id) > 0 && toNum(row.total_proficiency) < toNum(row.proficiency_cap));
+                const exact = candidates.find((row: any) => toNum(row.dish_id) === target.recipeId);
+                const candidate = exact || candidates.slice().sort((a: any, b: any) => compareStudyCandidate(a, b, fastStudy))[0];
+                if (!candidate) return null;
+                await rpc('dispatchStudy', { host_gid: hostGid, dish_id: toNum(candidate.dish_id), host_type: HOST_TYPE_BOT_RESTAURANT }, true);
+                return candidate;
+            });
+            if (!dispatched) {
+                studyBlocked.set(hostGid, Date.now() + 10 * 60_000);
+                continue;
+            }
+            studyCursorGid = hostGid;
+            const dish = cfg.getRestaurantDish(toNum(dispatched.dish_id));
+            const exactHit = toNum(dispatched.dish_id) === target.recipeId;
+            log('餐厅', `定向偷师 ${dish?.name || dispatched.dish_id}（任务指定餐厅 ${hostGid}${exactHit ? '' : '，指定菜暂不可学已改学同店最优'}）`, {
+                module: 'restaurant',
+                event: 'restaurant_study',
+                result: 'ok',
+            });
+            return { label: `${dish?.name || dispatched.dish_id}（定向）` };
+        }
+        catch (error) {
+            if (isBusyError(error)) {
+                noteBusy('偷师');
+                return { label: '' };
+            }
+            if (isStudyAlreadyDispatchedError(error)) return { label: '' };
+            if (isStudyTuitionPendingError(error)) {
+                blockFeature('study_tuition', '存在待缴学费的偷师记录（1054111），暂缓自动派遣偷师', 30);
+                return { label: '' };
+            }
+            if (isStudyHostUnavailableError(error)) {
+                studyBlocked.set(hostGid, Date.now() + 30 * 60_000);
+                continue;
+            }
+            if (isNonMutualFriendError(error)) {
+                studyBlocked.set(hostGid, Date.now() + 6 * 60 * 60_000);
+                continue;
+            }
+            studyBlocked.set(hostGid, Date.now() + 10 * 60_000);
+            noteError('定向偷师', error);
+        }
+    }
     const friends = await service.getFriendsPlain();
     if (!friends.length) return { label: '' };
 
@@ -1262,7 +1342,7 @@ async function autoStaffClaim(delayMs = 0): Promise<number> {
     }
     let total = 0;
     // 兼职工资（ClaimWage）可能落在 active（在职中）或 history（已结束的雇佣）里。
-    // 参考 zhengchalei Go：`active + history` 两处都扫，status===2 且 employment_id>0。
+    // `active + history` 两处都扫，status===2 且 employment_id>0。
     // 旧实现只扫 active，导致「已结束兼职的两份待领工资」永远领不到。
     const active = reply?.employee_state?.active || [];
     const history = reply?.employee_state?.history || [];
@@ -1281,7 +1361,7 @@ async function autoStaffClaim(delayMs = 0): Promise<number> {
         total += wageIds.length;
     }
     // 另外还有「雇佣结算奖励」（与工资是不同到账项，走 ClaimEmploymentReward）：
-    // GetEmploymentRecords.records 中 claimed_at===0 且 claimable_rewards 非空者。参考 zhengchalei。
+    // GetEmploymentRecords.records 中 claimed_at===0 且 claimable_rewards 非空者。
     // 旧实现完全没有自动领取这部分，面板「待领雇佣结算奖励」会一直堆积。
     let recordsReply: any = null;
     try {
@@ -1306,13 +1386,14 @@ async function autoStaffClaim(delayMs = 0): Promise<number> {
     return total;
 }
 
-const STAFF_JOB_NAMES: Record<number, string> = { 1: '服务员', 2: '厨师', 3: '安保' };
+// 岗位编号与服务端 / 前端面板一致：1 = 厨师，2 = 服务员，3 = 安保。
+const STAFF_JOB_NAMES: Record<number, string> = { 1: '厨师', 2: '服务员', 3: '安保' };
 
 /**
  * 服务端 StaffQuota.max === 0 表示该岗位（如服务员/厨师）无单岗硬上限，仅受总人数 max_staffs 限制；
  * 只有 max > 0（如安保 max=1）才受单岗配额限制。
  */
-function getOpenJobs(overview: any): number[] {
+function getOpenJobs(overview: any, targets?: { 1: number; 2: number; 3: number } | null): number[] {
     const employer = overview?.employer_state || {};
     const staffs = Array.isArray(employer.staffs) ? employer.staffs : [];
     const maxStaffs = toNum(employer.max_staffs);
@@ -1323,7 +1404,11 @@ function getOpenJobs(overview: any): number[] {
         const quota = quotas.find((row: any) => toNum(row?.job) === job);
         const current = staffs.filter((row: any) => toNum(row?.job) === job).length;
         const max = quota ? toNum(quota.max) : 0;
-        if (!quota || max === 0 || current < max) open.push(job);
+        if (!quota || max === 0 || current < max) {
+            // 按灶台数配比：厨师不超过灶台数、安保 1 人、服务员补足剩余名额
+            if (targets && current >= targets[job as 1 | 2 | 3]) continue;
+            open.push(job);
+        }
     }
     return open;
 }
@@ -1371,7 +1456,7 @@ function pickBestHireCost(candidate: any, balance: number): any {
     return affordable || null;
 }
 
-async function autoHire(delayMs = 0): Promise<number> {
+async function autoHire(delayMs = 0, restaurant: any = null): Promise<number> {
     if (isFeatureBlocked('staff')) return 0;
     let overview: any;
     try {
@@ -1380,7 +1465,9 @@ async function autoHire(delayMs = 0): Promise<number> {
         if (isLockedError(error)) { blockFeature('staff', '员工功能未解锁，暂停自动雇佣与领工资'); return 0; }
         throw error;
     }
-    const openJobs = getOpenJobs(overview);
+    // 布局可读时按灶台数配比限制各岗位雇佣人数；布局不可读则退回仅受名额限制的旧逻辑
+    const roleTargets = restaurant ? computeHireRoleTargets(overview, restaurant) : null;
+    const openJobs = getOpenJobs(overview, roleTargets);
     if (!openJobs.length) return 0;
 
     let reply: any;
@@ -1461,6 +1548,45 @@ async function autoHire(delayMs = 0): Promise<number> {
         result: 'ok',
     });
     return 1;
+}
+
+/**
+ * 自动调整在岗员工岗位：按当前布局灶台数把厨师/安保/服务员调到目标配比（优先保留岗位特长对口者）。
+ * 仅在换岗计划非空时提交 ChangeStaffJob；计划基于同一份员工概览快照，任一单失败即中止本轮。
+ */
+async function autoRebalanceStaff(delayMs = 0, restaurant: any = null): Promise<number> {
+    if (isFeatureBlocked('staff') || !restaurant) return 0;
+    let overview: any;
+    try {
+        overview = await execute('getEmployOverview');
+    }
+    catch (error) {
+        if (isLockedError(error)) { blockFeature('staff', '员工功能未解锁，暂停自动换岗'); return 0; }
+        throw error;
+    }
+    const plans = planStaffRoleRebalance(overview, restaurant);
+    if (!plans.length) return 0;
+    let changed = 0;
+    for (const plan of plans) {
+        if (busyUntil > Date.now()) break;
+        try {
+            await waitOwnDelay(delayMs);
+            await execute('changeStaffJob', { employmentId: plan.employmentId, job: plan.to });
+            changed++;
+            log('餐厅', `自动换岗：${plan.name} ${STAFF_JOB_NAMES[plan.from] || plan.from}→${STAFF_JOB_NAMES[plan.to] || plan.to}`, {
+                module: 'restaurant',
+                event: 'restaurant_staff',
+                result: 'ok',
+            });
+        }
+        catch (error) {
+            if (isBusyError(error)) { noteBusy('员工换岗'); break; }
+            if (isLockedError(error)) { blockFeature('staff', '员工功能未解锁，暂停自动换岗'); break; }
+            noteError('员工换岗', error);
+            break;
+        }
+    }
+    return changed;
 }
 
 async function autoUseTakeout(delayMs = 0): Promise<number> {
@@ -1843,7 +1969,10 @@ async function run(): Promise<void> {
                     try { const n = await autoTrustCheck(ownDelayMs); if (n) actions.push(`信任应答${n}`); } catch (error) { noteError('信任检查应答', error); }
                 }
                 if (!quietNonSpending && enabled('restaurant_auto_hire')) {
-                    try { const n = await autoHire(ownDelayMs); if (n) actions.push(`雇佣${n}`); } catch (error) { noteError('雇佣', error); }
+                    try { const n = await autoHire(ownDelayMs, restaurant); if (n) actions.push(`雇佣${n}`); } catch (error) { noteError('雇佣', error); }
+                }
+                if (!quietNonSpending && enabled('restaurant_auto_rebalance_staff')) {
+                    try { const n = await autoRebalanceStaff(ownDelayMs, restaurant); if (n) actions.push(`换岗${n}`); } catch (error) { noteError('员工换岗', error); }
                 }
                 if (!quietNonSpending && enabled('restaurant_auto_use_takeout')) {
                     try { const n = await autoUseTakeout(ownDelayMs); if (n) actions.push(`使用外卖${n}`); } catch (error) { noteError('使用外卖', error); }

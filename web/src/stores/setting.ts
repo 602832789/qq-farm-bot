@@ -203,6 +203,7 @@ export interface AutomationConfig {
   restaurant_flower_friend_gids?: string[]
   restaurant_auto_staff_claim?: boolean
   restaurant_auto_hire?: boolean
+  restaurant_auto_rebalance_staff?: boolean
   restaurant_auto_trust_check?: boolean
   restaurant_auto_use_takeout?: boolean
   restaurant_event_claim?: boolean

@@ -290,7 +290,7 @@ function decodeInt64MapKey(key: any): number {
 
 /**
  * 把 RecipeProgressOverview.recipes 展开为 [{ dishId, progress }]。
- * 参考 muyuewang / Xb-Fishing 两个成熟实现的做法：**map 键就是权威 dish_id**，
+ * **map 键就是权威 dish_id**，
  * value.dish_id 只是可选的冗余字段；二者不一致说明该行不可信，直接丢弃（避免把菜品进度错配到别的菜上）。
  * protobufjs 8.x 在 keepCase 下把 int64 映射键解码为原始字节串，需先还原。
  */
@@ -989,8 +989,7 @@ async function getUsableItems(existingScene3Reply?: any): Promise<any[]> {
  * 场景登录快照（loginGameScene 回包的 restaurant_scene_ext_data.restaurant）未必携带实时顾客订单，
  * 而 inScene 每次结束都会把场景切回原场景、下一次概览又走「切到场景 3 的登录快照」路径，
  * 直接使用快照会导致「在桌顾客订单」恒空、补货阈值判定失真。故恒以 GetRestaurant 为准，
- * 快照仅在 GetRestaurant 失败时兜底（与「自动上菜/结账」同一数据源；参考 zhengchalei GetRestaurant、
- * muyuewang GetRestaurant 的 open_orders）。
+ * 快照仅在 GetRestaurant 失败时兜底（与「自动上菜/结账」同一数据源，均取 GetRestaurant 的 open_orders）。
  */
 async function resolveOverviewRestaurant(sceneRestaurant?: any): Promise<any> {
     const fresh = await safe(getRestaurantRaw, null);

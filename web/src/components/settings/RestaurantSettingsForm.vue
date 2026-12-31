@@ -67,6 +67,7 @@ const automationKeys = new Set([
   'restaurant_auto_staff_claim',
   'restaurant_auto_trust_check',
   'restaurant_auto_hire',
+  'restaurant_auto_rebalance_staff',
   'restaurant_auto_build',
   'restaurant_auto_skin',
 ])
@@ -95,6 +96,7 @@ const DEFAULTS: Record<string, boolean | number | string | string[]> = {
   restaurant_auto_research: false,
   restaurant_auto_speed_research: false,
   restaurant_auto_hire: false,
+  restaurant_auto_rebalance_staff: false,
   restaurant_auto_build: false,
   restaurant_auto_skin: false,
   restaurant_check_seconds: 300,

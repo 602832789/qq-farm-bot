@@ -89,6 +89,7 @@ export const AUTOMATION_SPACE_SWITCH_KEYS: Record<AutomationSpace, readonly stri
     'restaurant_auto_staff_claim',
     'restaurant_auto_trust_check',
     'restaurant_auto_hire',
+    'restaurant_auto_rebalance_staff',
     'restaurant_auto_build',
     'restaurant_auto_skin',
   ],

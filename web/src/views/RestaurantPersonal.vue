@@ -83,7 +83,7 @@ const dishMap = computed(() => new Map(dishes.value.map(d => [Number(d.dishId), 
 
 // 配餐（dish_type=配餐，多为饮料）不可研发、不走 recipeState，靠餐厅等级解锁；
 // 主餐才走菜谱研发（recipeState=2 为「已掌握」）。旧逻辑把两者都按 recipeState===2 过滤，
-// 导致副餐槽位换菜候选恒为空、恒显「暂无已掌握菜品」。语义对齐 muyuewang：
+// 导致副餐槽位换菜候选恒为空、恒显「暂无已掌握菜品」。语义：
 // mastered: isSide ? status !== 3 : status === 2，即配餐只要等级够即可上架。
 const restaurantLevel = computed(() => Number(profile.value?.level || 0))
 function isSideDishType(d: any): boolean {
