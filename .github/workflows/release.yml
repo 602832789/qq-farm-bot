@@ -103,7 +103,8 @@ jobs:
   publish:
     name: 发布到 GitHub Releases
     needs: [package, docker]
-    if: ${{ always() && needs.package.result == 'success' && needs.docker.result == 'success' }}
+    # Docker 镜像失败不再阻塞安装包发布：只要三平台打包成功就产出 GitHub Release
+    if: ${{ always() && needs.package.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

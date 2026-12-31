@@ -1,5 +1,12 @@
 # 更新日志
 
+## [v3.85.16](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.16) · 2026-12-31
+
+### 发布与下载
+
+- **修复发布流程**：此前每次发布都会在推送镜像这一步中断，导致发布页一直没有可下载的安装包；现在 Windows / macOS / Linux 安装包会正常上传到发布页。
+- **Docker 镜像照常发布**：镜像发布到 GHCR（`ghcr.io/602832789/qq-farm-bot`）；配置好 Docker Hub 凭据后会自动同步推送到 Docker Hub。
+
 ## [v3.85.15](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.15) · 2026-12-31
 
 ### 我的餐厅 · 偷师状态与换菜排序
