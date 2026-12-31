@@ -15,9 +15,13 @@ on:
         default: ''
     secrets:
       DOCKERHUB_TOKEN:
-        required: true
+        required: false
       DOCKERHUB_OVERVIEW_TOKEN:
         required: false
+    outputs:
+      has_dockerhub:
+        description: 是否配置了 Docker Hub 凭据并发布了 Docker Hub 镜像
+        value: ${{ jobs.publish.outputs.has_dockerhub }}
   workflow_dispatch:
     inputs:
       version:
@@ -51,17 +55,26 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       ARCH: ${{ matrix.arch }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
-      - name: 校验版本
+      - name: 校验版本并检测镜像仓库
+        id: detect
         run: |
+          set -euo pipefail
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9]+$ ]]; then
-            echo "::error::Set the DOCKERHUB_USERNAME repository variable."
-            exit 1
+          GHCR_IMAGE="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "GHCR_IMAGE=$GHCR_IMAGE" >> "$GITHUB_ENV"
+          if [[ "$DOCKERHUB_USERNAME" =~ ^[a-z0-9]+$ && -n "$DOCKERHUB_TOKEN" ]]; then
+            echo "HAS_DOCKERHUB=true" >> "$GITHUB_ENV"
+            echo "IMAGE=docker.io/$DOCKERHUB_USERNAME/$IMAGE_REPOSITORY" >> "$GITHUB_ENV"
+            echo "has_dockerhub=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "HAS_DOCKERHUB=false" >> "$GITHUB_ENV"
+            echo "has_dockerhub=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 Docker Hub 凭据（vars.DOCKERHUB_USERNAME / secrets.DOCKERHUB_TOKEN），跳过 Docker Hub，仅发布 GHCR 镜像。"
           fi
-          echo "IMAGE=docker.io/$DOCKERHUB_USERNAME/$IMAGE_REPOSITORY" >> "$GITHUB_ENV"
-          echo "GHCR_IMAGE=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: 登录 Docker Hub
+        if: steps.detect.outputs.has_dockerhub == 'true'
         uses: docker/login-action@v3
         with:
           registry: docker.io
@@ -102,21 +115,37 @@ jobs:
           done
       - name: 推送平台镜像
         run: |
-          docker tag qq-farm-bot:latest "$IMAGE:$VERSION-$ARCH"
-          docker push "$IMAGE:$VERSION-$ARCH"
+          set -euo pipefail
           docker tag qq-farm-bot:latest "$GHCR_IMAGE:$VERSION-$ARCH"
           docker push "$GHCR_IMAGE:$VERSION-$ARCH"
+          if [[ "$HAS_DOCKERHUB" == "true" ]]; then
+            docker tag qq-farm-bot:latest "$IMAGE:$VERSION-$ARCH"
+            docker push "$IMAGE:$VERSION-$ARCH"
+          fi
 
   publish:
     name: 发布多架构镜像
     needs: build
     runs-on: ubuntu-24.04
+    outputs:
+      has_dockerhub: ${{ steps.detect.outputs.has_dockerhub }}
     env:
       VERSION: ${{ inputs.version }}
       PUBLISH_LATEST: ${{ inputs.publish_latest }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
+      - name: 检测 Docker Hub 凭据
+        id: detect
+        run: |
+          if [[ "$DOCKERHUB_USERNAME" =~ ^[a-z0-9]+$ && -n "$DOCKERHUB_TOKEN" ]]; then
+            echo "has_dockerhub=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerhub=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 Docker Hub 凭据（vars.DOCKERHUB_USERNAME / secrets.DOCKERHUB_TOKEN），跳过 Docker Hub，仅发布 GHCR 多架构镜像。"
+          fi
       - uses: docker/setup-buildx-action@v3
       - name: 登录 Docker Hub
+        if: steps.detect.outputs.has_dockerhub == 'true'
         uses: docker/login-action@v3
         with:
           registry: docker.io
@@ -129,25 +158,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: 创建并检查多架构标签
+        env:
+          HAS_DOCKERHUB: ${{ steps.detect.outputs.has_dockerhub }}
         run: |
           set -euo pipefail
-          image="docker.io/$DOCKERHUB_USERNAME/$IMAGE_REPOSITORY"
           ghcr_image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          tags=(--tag "$image:$VERSION")
           ghcr_tags=(--tag "$ghcr_image:$VERSION")
           if [[ "$PUBLISH_LATEST" == true ]]; then
-            tags+=(--tag "$image:latest")
             ghcr_tags+=(--tag "$ghcr_image:latest")
           fi
-          docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
-          docker buildx imagetools inspect "$image:$VERSION"
           docker buildx imagetools create "${ghcr_tags[@]}" "$ghcr_image:$VERSION-amd64" "$ghcr_image:$VERSION-arm64"
           docker buildx imagetools inspect "$ghcr_image:$VERSION"
+          if [[ "$HAS_DOCKERHUB" == "true" ]]; then
+            image="docker.io/$DOCKERHUB_USERNAME/$IMAGE_REPOSITORY"
+            tags=(--tag "$image:$VERSION")
+            if [[ "$PUBLISH_LATEST" == true ]]; then
+              tags+=(--tag "$image:latest")
+            fi
+            docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
+            docker buildx imagetools inspect "$image:$VERSION"
+          fi
 
   overview:
     name: 同步 Docker Hub Overview
     needs: publish
-    if: ${{ inputs.publish_latest }}
+    if: ${{ inputs.publish_latest && needs.publish.outputs.has_dockerhub == 'true' }}
     uses: ./.github/workflows/docker-overview.yml
     with:
       version: ${{ inputs.version }}

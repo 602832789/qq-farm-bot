@@ -85,6 +85,50 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  package_win:
+    name: 打包 windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.30.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: 构建 Windows 单文件图形化版本
+        shell: pwsh
+        run: node tools/build-win-gui.cjs
+      - name: 冒烟验证单文件
+        shell: pwsh
+        run: |
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $exe = Join-Path $PWD 'releases\QQ-Farm-Bot.exe'
+          $report = Join-Path $PWD 'releases\smoke-report.txt'
+          $proc = Start-Process -FilePath $exe -ArgumentList '--smoke-test', "$port", '127.0.0.1', $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($proc.ExitCode -ne 0) { throw "smoke-test exited with $($proc.ExitCode)" }
+          if (-not (Test-Path $report)) { throw 'smoke-test report missing' }
+          if (-not (Select-String -Path $report -Pattern '^PASS' -Quiet)) { throw 'smoke-test did not report PASS' }
+      - name: 准备资产
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item 'releases\QQ-Farm-Bot.exe' 'release-assets\QQ-Farm-Bot.exe'
+          Get-ChildItem release-assets | Format-Table Name, Length -AutoSize
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-windows-x64
+          path: release-assets/*
+          if-no-files-found: error
+
   docker:
     name: 发布 Docker 镜像
     needs: validate
@@ -102,8 +146,9 @@ jobs:
 
   publish:
     name: 发布到 GitHub Releases
-    needs: [package, docker]
-    if: ${{ always() && needs.package.result == 'success' && needs.docker.result == 'success' }}
+    needs: [package, package_win, docker]
+    # Docker 镜像失败不再阻塞安装包发布：只要各平台打包成功就产出 GitHub Release
+    if: ${{ always() && needs.package.result == 'success' && needs.package_win.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -128,7 +173,7 @@ jobs:
               cd release-assets
               sha256sum -- * > checksums.txt
             )
-            assets=(release-assets/QQ-Farm-Bot-* release-assets/checksums.txt)
+            assets=(release-assets/QQ-Farm-Bot* release-assets/checksums.txt)
             test "$(git ls-remote origin "refs/tags/$RELEASE_TAG" | cut -f1)" = "$EXPECTED_TAG"
             gh release upload "$RELEASE_TAG" --clobber "${assets[@]}"
             git -c user.name=github-actions -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
@@ -137,5 +182,5 @@ jobs:
             gh release edit "$RELEASE_TAG" --notes-file "$notes"
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft \
-              --title "QQ Farm Bot $RELEASE_TAG" --notes-file "$notes" release-assets/QQ-Farm-Bot-*
+              --title "QQ Farm Bot $RELEASE_TAG" --notes-file "$notes" release-assets/QQ-Farm-Bot*
           fi

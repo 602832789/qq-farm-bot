@@ -75,6 +75,7 @@ export const AUTOMATION_SPACE_SWITCH_KEYS: Record<AutomationSpace, readonly stri
     'restaurant_auto_orders',
     'restaurant_auto_restock',
     'restaurant_auto_shelf',
+    'restaurant_auto_recycle',
     'restaurant_auto_tasks',
     'restaurant_auto_daily_gift',
     'restaurant_auto_share',

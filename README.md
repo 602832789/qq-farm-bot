@@ -109,6 +109,8 @@ docker compose up -d
 
 默认拉取预构建镜像，无需本地编译；要从源码构建改用 `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`。
 
+镜像仓库：[Docker Hub](https://hub.docker.com/r/602832789/qq-farm-bot)（默认） · [GitHub Container Registry](https://github.com/602832789/qq-farm-bot/pkgs/container/qq-farm-bot)，可用 `FARM_IMAGE` 切换。
+
 | 项目 | 位置 |
 | --- | --- |
 | 面板 | `http://localhost:3007`，端口由 `.env` 的 `PORT` 控制（可 `cp .env.example .env` 后修改，不建默认 3007） |

@@ -135,6 +135,7 @@ export interface AutomationConfig extends RanchAutomationConfig {
   restaurant_auto_orders?: boolean;
   restaurant_auto_restock?: boolean;
   restaurant_auto_shelf?: boolean;
+  restaurant_auto_recycle?: boolean;
   restaurant_dish_strategy?: string;
   restaurant_fallback_strategy?: string;
   restaurant_main_dish?: number;
