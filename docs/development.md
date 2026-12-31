@@ -47,7 +47,7 @@ QQ-Farm-Bot/
 
 ## 版本规则
 
-核心（`core/package.json`）、Web UI（`web/package.json`）与根目录 `package.json` 采用统一的语义化版本号 `MAJOR.MINOR.PATCH`（如 `3.85.1`），同一发布批次三处版本保持一致；`packages/session-contract` 单独维护自身版本。发布时以该版本号打 Git 标签（如 `v3.85.1`），并同步推送 GHCR 同名镜像标签（`vX.Y.Z` 与 `latest`，amd64/arm64 多架构）；仓库配置了 Docker Hub 凭据时会额外推送 Docker Hub 同名镜像。每次发布前同步核对界面、文档与匿名数据（头像使用 `/icon.png`，账号名称使用「测试」，其余数据随机生成），并更新 `CHANGELOG.md` 与 `docs/CHANGELOG.md`。
+核心（`core/package.json`）、Web UI（`web/package.json`）与根目录 `package.json` 采用统一的语义化版本号 `MAJOR.MINOR.PATCH`（如 `3.85.1`），同一发布批次三处版本保持一致；`packages/session-contract` 单独维护自身版本。发布时以该版本号打 Git 标签（如 `v3.85.1`），并同步推送 Docker Hub 与 GHCR 同名镜像标签（`vX.Y.Z` 与 `latest`，amd64/arm64 多架构）。每次发布前同步核对界面、文档与匿名数据（头像使用 `/icon.png`，账号名称使用「测试」，其余数据随机生成），并更新 `CHANGELOG.md` 与 `docs/CHANGELOG.md`。
 
 > **⚠️ 升版本必须同步重建前端（强制规程）**
 >
@@ -55,9 +55,9 @@ QQ-Farm-Bot/
 >
 > 正确顺序：①改三处 `package.json` 版本号 → ②`pnpm build:web`（或 `pnpm -C web build`）重建 `web/dist` → ③校验 `web/dist/version.json` 的 `appVersion` 已等于新版本，再刷新面板确认版本号同步。
 
-### Docker Hub（可选）
+### Docker Hub
 
-镜像默认发布到 GitHub Container Registry（`ghcr.io/<owner>/qq-farm-bot`），无需 Docker Hub 账号。只有仓库配置了 Variables `DOCKERHUB_USERNAME` 与 Secrets `DOCKERHUB_TOKEN`（可选 `DOCKERHUB_OVERVIEW_TOKEN`）时，发布流程才会同步推送 Docker Hub 镜像；没配置时自动跳过 Docker Hub 步骤，只发 GHCR。
+镜像同步发布到 Docker Hub（`docker.io/<owner>/qq-farm-bot`，Compose 默认镜像源）与 GitHub Container Registry（`ghcr.io/<owner>/qq-farm-bot`）。仓库需要配置 Variables `DOCKERHUB_USERNAME` 与 Secrets `DOCKERHUB_TOKEN`（权限 Read, Write, Delete；可选 `DOCKERHUB_OVERVIEW_TOKEN`）；未配置时会自动跳过 Docker Hub 步骤，只发 GHCR。
 
 Docker Hub 的页面正文维护在 [Overview 模板](dockerhub-overview.md)。配置了 Docker Hub 凭据后，发布流程会在多架构镜像和 `latest` 就绪后填入本次版本号，同步 Overview，并回读公开页面核对。只更新页面文案时，可在 Actions 运行「同步 Docker Hub Overview」，填写当前 `latest` 对应的正式版本。
 

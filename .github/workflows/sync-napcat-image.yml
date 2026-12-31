@@ -24,12 +24,15 @@ permissions:
 
 env:
   TARGET_REPO: napcat-docker
+  DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
 
 jobs:
   sync:
-    name: 同步多架构镜像到 GHCR
+    name: 同步多架构镜像到 Docker Hub 与 GHCR
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
       - name: 校验参数
         env:
@@ -41,6 +44,10 @@ jobs:
             echo "::error::Invalid repository owner: ${GITHUB_REPOSITORY_OWNER}"
             exit 1
           fi
+          if [[ ! "$DOCKERHUB_USERNAME" =~ ^[a-z0-9]+$ || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::error::Set DOCKERHUB_USERNAME variable and DOCKERHUB_TOKEN secret."
+            exit 1
+          fi
           if [[ ! "$TARGET_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9]+)?$ ]]; then
             echo "::error::Invalid target_tag: $TARGET_TAG"
             exit 1
@@ -49,6 +56,12 @@ jobs:
             echo "::error::source_image is required"
             exit 1
           fi
+      - name: 登录 Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: 登录 GHCR
         uses: docker/login-action@v3
         with:
@@ -63,10 +76,13 @@ jobs:
           PUBLISH_LATEST: ${{ inputs.publish_latest }}
         run: |
           set -euo pipefail
-          TARGET_BASE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$TARGET_REPO"
-          TAGS=(--tag "$TARGET_BASE:$TARGET_TAG")
+          TAGS=(--tag "docker.io/$DOCKERHUB_USERNAME/$TARGET_REPO:$TARGET_TAG")
+          GHCR_TAGS=(--tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$TARGET_REPO:$TARGET_TAG")
           if [[ "$PUBLISH_LATEST" == "true" ]]; then
-            TAGS+=(--tag "$TARGET_BASE:latest")
+            TAGS+=(--tag "docker.io/$DOCKERHUB_USERNAME/$TARGET_REPO:latest")
+            GHCR_TAGS+=(--tag "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$TARGET_REPO:latest")
           fi
           docker buildx imagetools create "${TAGS[@]}" "$SOURCE_IMAGE"
-          docker buildx imagetools inspect "$TARGET_BASE:$TARGET_TAG"
+          docker buildx imagetools inspect "docker.io/$DOCKERHUB_USERNAME/$TARGET_REPO:$TARGET_TAG"
+          docker buildx imagetools create "${GHCR_TAGS[@]}" "$SOURCE_IMAGE"
+          docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$TARGET_REPO:$TARGET_TAG"

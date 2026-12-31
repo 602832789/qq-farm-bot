@@ -2,7 +2,15 @@
 
 [← 返回项目首页](../README.md)
 
-本页记录 QQ Farm Bot 的重要功能与版本更新，最新记录在最前。当前版本 **v3.85.17**（2026-12-31），Core 与 WebUI 构建均为 `3.85.17`。
+本页记录 QQ Farm Bot 的重要功能与版本更新，最新记录在最前。当前版本 **v3.85.18**（2026-12-31），Core 与 WebUI 构建均为 `3.85.18`。
+
+## v3.85.18 · 2026-12-31
+
+### Docker 镜像
+
+- 默认镜像改回 Docker Hub：`docker compose up -d` 默认拉取 `602832789/qq-farm-bot:latest`；GHCR 镜像继续同步发布，可在 `.env` 用 `FARM_IMAGE` 切换。
+- NapCat 伴生容器基础镜像默认 `602832789/napcat-docker:v4.18.38`，同时继续同步到 GHCR。
+- README 的 Docker 部署说明补充两个镜像仓库的入口链接。
 
 ## v3.85.17 · 2026-12-31
 

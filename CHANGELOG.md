@@ -1,5 +1,13 @@
 # 更新日志
 
+## [v3.85.18](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.18) · 2026-12-31
+
+### Docker 镜像
+
+- **默认镜像改回 Docker Hub**：`docker compose up -d` 默认拉取 `602832789/qq-farm-bot:latest`；GitHub Container Registry 镜像 `ghcr.io/602832789/qq-farm-bot` 继续同步发布，可在 `.env` 用 `FARM_IMAGE` 切换。
+- **NapCat 伴生容器基础镜像同步发布到 Docker Hub**：默认 `602832789/napcat-docker:v4.18.38`，同时继续同步到 GHCR。
+- README 的 Docker 部署说明补上了两个镜像仓库的入口链接。
+
 ## [v3.85.17](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.17) · 2026-12-31
 
 ### Docker 镜像
