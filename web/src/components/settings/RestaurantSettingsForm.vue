@@ -8,6 +8,7 @@ import SettingsSaveBar from '@/components/settings/SettingsSaveBar.vue'
 import StrategySettingsCard from '@/components/settings/StrategySettingsCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import QuietHoursFields from '@/components/ui/QuietHoursFields.vue'
@@ -33,6 +34,11 @@ const strategyKeys = new Set([
   'restaurant_action_delay_seconds',
   'restaurant_study_delay_seconds',
   'restaurant_restock_threshold_percent',
+  'restaurant_dish_strategy',
+  'restaurant_fallback_strategy',
+  'restaurant_main_dish',
+  'restaurant_side_dish',
+  'restaurant_allow_stock_loss',
 ])
 
 const patrolFields = [
@@ -45,6 +51,7 @@ const patrolFields = [
 const automationKeys = new Set([
   'restaurant_auto_orders',
   'restaurant_auto_restock',
+  'restaurant_auto_shelf',
   'restaurant_auto_tasks',
   'restaurant_auto_daily_gift',
   'restaurant_auto_share',
@@ -67,6 +74,12 @@ const automationKeys = new Set([
 const DEFAULTS: Record<string, boolean | number | string | string[]> = {
   restaurant_auto_orders: true,
   restaurant_auto_restock: true,
+  restaurant_auto_shelf: false,
+  restaurant_dish_strategy: 'level',
+  restaurant_fallback_strategy: 'level',
+  restaurant_main_dish: 0,
+  restaurant_side_dish: 0,
+  restaurant_allow_stock_loss: false,
   restaurant_auto_tasks: true,
   restaurant_auto_daily_gift: true,
   restaurant_auto_share: true,
@@ -161,6 +174,17 @@ function buildPatch() {
     }
     else if (key === 'restaurant_restock_threshold_percent') {
       out[key] = clampInt(auto[key], 1, 100, 20)
+    }
+    else if (key === 'restaurant_dish_strategy') {
+      const v = String(auto[key] ?? '')
+      out[key] = ['level', 'exp', 'profit', 'preferred'].includes(v) ? v : 'level'
+    }
+    else if (key === 'restaurant_fallback_strategy') {
+      const v = String(auto[key] ?? '')
+      out[key] = ['level', 'exp', 'profit'].includes(v) ? v : 'level'
+    }
+    else if (key === 'restaurant_main_dish' || key === 'restaurant_side_dish') {
+      out[key] = clampInt(auto[key], 0, 99999999, 0)
     }
     else if (key === 'restaurant_quiet_start' || key === 'restaurant_quiet_end') {
       out[key] = String(auto[key] || (key === 'restaurant_quiet_start' ? '01:00' : '07:30'))
@@ -364,6 +388,56 @@ async function confirmSaveAll() {
               </div>
             </StrategySettingsCard>
           </div>
+
+          <StrategySettingsCard title="自动上架策略" icon="i-carbon-catalog" tone="blue">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <BaseSelect
+                v-model="model.automation.restaurant_dish_strategy"
+                label="上架菜优先策略"
+                :options="[
+                  { label: '按餐厅等级（等级高优先）', value: 'level' },
+                  { label: '按经验（经验高优先）', value: 'exp' },
+                  { label: '按利润（售价-成本高优先）', value: 'profit' },
+                  { label: '指定菜品', value: 'preferred' },
+                ]"
+              />
+              <BaseSelect
+                v-model="model.automation.restaurant_fallback_strategy"
+                label="指定菜品不可用时的回退策略"
+                :options="[
+                  { label: '按餐厅等级', value: 'level' },
+                  { label: '按经验', value: 'exp' },
+                  { label: '按利润', value: 'profit' },
+                ]"
+                :disabled="model.automation.restaurant_dish_strategy !== 'preferred'"
+              />
+              <BaseInput
+                v-model.number="model.automation.restaurant_main_dish"
+                label="指定主餐菜品 ID（策略=指定时生效，0=不指定）"
+                type="number"
+                min="0"
+                step="1"
+                :disabled="model.automation.restaurant_dish_strategy !== 'preferred'"
+              />
+              <BaseInput
+                v-model.number="model.automation.restaurant_side_dish"
+                label="指定配餐菜品 ID（策略=指定时生效，0=不指定）"
+                type="number"
+                min="0"
+                step="1"
+                :disabled="model.automation.restaurant_dish_strategy !== 'preferred'"
+              />
+            </div>
+            <div class="rst-compact-switch mt-3">
+              <BaseSwitch
+                v-model="model.automation.restaurant_allow_stock_loss"
+                label="允许带库存换菜（会浪费旧菜未售库存）"
+              />
+            </div>
+            <p class="m-0 text-xs text-[var(--ui-muted)]">
+              开启「自动上架菜品」后生效：空槽按策略上架已掌握主餐/已解锁配餐；已占用槽默认仅在售完后换成更优菜，避免浪费库存。「自动上架」开关在「经营自动化」面板配置。
+            </p>
+          </StrategySettingsCard>
         </template>
 
         <AutomationSettingsForm

@@ -1,5 +1,8 @@
 export {};
 
+import type { ShelfSlot, ShelfDish, ShelfPlan, ShelfStrategy } from './auto-shelf';
+
+const { planShelfKind } = require('./auto-shelf');
 const { getAutomation } = require('../../models/store');
 const { toNum, log, getServerTimeSec, getSystemClockMinutes, getSystemDateKey } = require('../../utils/utils');
 const {
@@ -325,6 +328,125 @@ async function autoRestock(restaurant: any, thresholdPercent: number, delayMs = 
                 break;
             }
             noteError('补货', error);
+        }
+    }
+    return count;
+}
+
+function dishKindOf(dish: any): 1 | 2 | 0 {
+    const type = String(dish?.dish_type || '').trim();
+    if (type === '主餐' || type === '主菜' || type === 'main') return 1;
+    if (type === '配餐' || type === 'side') return 2;
+    return 0;
+}
+
+function dishCoinAmount(text: string | null | undefined): number {
+    const rows = cfg.parseRestaurantCosts(text);
+    const coin = rows.find((row: any) => row.id === 1034);
+    return coin ? coin.count : (rows[0]?.count || 0);
+}
+
+/**
+ * 自动上架 / 换菜（移植自 muyuewang auto-dishes 的放置策略）。
+ * 服务端规则：ReplaceDish 对每一类（主餐/配餐）**只允许替换售价最低的那个槽**。
+ * 因此本函数每类只规划「至多一条」replaceDish：
+ *  - 空槽：直接上架按策略最优的菜；
+ *  - 已占用槽：默认可售完（remaining<=0）后才换，避免浪费未售库存（allow_stock_loss 才强换）；
+ *  - preferred 策略：优先放置指定菜品，否则回退 scoring 策略；
+ *  - level/exp/profit 策略：必须严格更优才换，避免无意义来回换。
+ * 真正的纯计算在 auto-shelf.ts 的 planShelfKind，本函数负责取数、组装与执行。返回成功上架数。
+ */
+async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<number> {
+    if (isFeatureBlocked('shelf')) return 0;
+    const slotsRaw = restaurant?.dish_slots || {};
+    const mapSlot = (row: any, kind: 1 | 2): ShelfSlot => ({
+        slotId: toNum(row?.slot_id),
+        dishId: toNum(row?.dish_id),
+        remaining: toNum(row?.remaining),
+        capacity: toNum(row?.capacity),
+        unlocked: !!row?.unlocked && toNum(row?.capacity) > 0,
+        kind,
+    });
+    const mainSlots: ShelfSlot[] = (Array.isArray(slotsRaw.main_slot) ? slotsRaw.main_slot : []).map((r: any) => mapSlot(r, 1));
+    const sideSlots: ShelfSlot[] = (Array.isArray(slotsRaw.side_slot) ? slotsRaw.side_slot : []).map((r: any) => mapSlot(r, 2));
+    const allSlots = [...mainSlots, ...sideSlots];
+    if (!allSlots.some(s => s.unlocked)) return 0;
+
+    const level = toNum(restaurant?.profile?.level);
+    const decorLevel = toNum(restaurant?.score?.decor_level);
+
+    // 已掌握状态：主餐需 recipe_state===2（已研发完成）；配餐只要不是 3（等级不足）即可上架。
+    const statusById = new Map<number, number>();
+    try {
+        const overview = await service.getRecipeRaw();
+        for (const row of service.recipeList(overview)) {
+            const id = toNum(row?.dish_id);
+            if (id > 0) statusById.set(id, toNum(row?.recipe_state));
+        }
+    } catch { return 0; }
+
+    // 组装菜品静态表（含售价/成本/经验/等级），并筛出本轮可上架的候选菜。
+    const dishById = new Map<number, ShelfDish>();
+    const candidates: ShelfDish[] = [];
+    for (const dish of (cfg.dishes || [])) {
+        const id = toNum(dish?.dish_id);
+        const kind = dishKindOf(dish);
+        if (!id || !kind) continue;
+        const price = dishCoinAmount(dish.sell_price);
+        const cost = dishCoinAmount(dish.buy_price);
+        const info: ShelfDish = {
+            id, kind,
+            level: cfg.parseRestaurantCondition(dish.cond).restaurantLevel,
+            exp: toNum(dish.exp),
+            price,
+            profit: price - cost,
+            available: false,
+        };
+        dishById.set(id, info);
+        const status = statusById.has(id) ? statusById.get(id)! : 0;
+        const mastered = kind === 2 ? status !== 3 : status === 2;
+        if (mastered && conditionMet(dish.cond, level, decorLevel)) {
+            info.available = true;
+            candidates.push(info);
+        }
+    }
+    if (!candidates.length) return 0;
+
+    const occupied = new Set<number>(allSlots.filter(s => s.dishId > 0).map(s => s.dishId));
+    const strategy = String(auto?.restaurant_dish_strategy || 'level') as ShelfStrategy;
+    const fallbackStrategy = String(auto?.restaurant_fallback_strategy || 'level');
+    const allowStockLoss = auto?.restaurant_allow_stock_loss === true;
+    const mainPreferred = toNum(auto?.restaurant_main_dish);
+    const sidePreferred = toNum(auto?.restaurant_side_dish);
+
+    const plans: ShelfPlan[] = [];
+    for (const kind of [1, 2] as const) {
+        const kindSlots = kind === 1 ? mainSlots : sideSlots;
+        const plan = planShelfKind(kindSlots, candidates, occupied, {
+            strategy,
+            fallbackStrategy: fallbackStrategy as any,
+            preferredId: kind === 1 ? mainPreferred : sidePreferred,
+            allowStockLoss,
+        }, dishById);
+        if (plan) { plans.push(plan); occupied.add(plan.toDishId); }
+    }
+    if (!plans.length) return 0;
+
+    let count = 0;
+    for (const plan of plans) {
+        if (busyUntil > Date.now()) break;
+        const toName = cfg.getRestaurantDish(plan.toDishId)?.name || String(plan.toDishId);
+        try {
+            await waitOwnDelay(delayMs);
+            await execute('replaceDish', { slotId: plan.slotId, dishId: plan.toDishId });
+            count++;
+            log('餐厅', `自动上架：槽${plan.slotId} ${plan.fromDishId ? '换为' : '上架'} ${toName}（${plan.reason}）`, {
+                module: 'restaurant', event: 'restaurant_auto_shelf', result: 'ok', slotId: plan.slotId, dishId: plan.toDishId,
+            });
+        } catch (error) {
+            if (isNotOpenError(error)) { blockFeature('shelf', '餐厅上架功能暂未开启，暂停自动上架', 10); break; }
+            if (isBusyError(error)) { noteBusy('上架'); break; }
+            noteError('上架', error);
         }
     }
     return count;
@@ -1696,6 +1818,10 @@ async function run(): Promise<void> {
             if (ownDue) {
                 if (enabled('restaurant_auto_orders')) {
                     try { const n = await autoOrders(restaurant, ownDelayMs); if (n) actions.push(`上菜/结账${n}`); } catch (error) { noteError('上菜', error); }
+                }
+                if (busyUntil > Date.now()) return;
+                if (enabled('restaurant_auto_shelf')) {
+                    try { const n = await autoShelf(restaurant, auto, ownDelayMs); if (n) actions.push(`上架${n}`); } catch (error) { noteError('上架', error); }
                 }
                 if (busyUntil > Date.now()) return;
                 if (enabled('restaurant_auto_restock')) {

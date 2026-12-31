@@ -3,6 +3,12 @@ import { quietMinutesRemaining } from '../utils/quiet-hours';
 export const RESTAURANT_AUTOMATION_DEFAULTS = {
     restaurant_auto_orders: true,
     restaurant_auto_restock: true,
+    restaurant_auto_shelf: false,
+    restaurant_dish_strategy: 'level',
+    restaurant_fallback_strategy: 'level',
+    restaurant_main_dish: 0,
+    restaurant_side_dish: 0,
+    restaurant_allow_stock_loss: false,
     restaurant_auto_research: false,
     restaurant_auto_speed_research: false,
     restaurant_auto_study: false,
@@ -46,6 +52,7 @@ const PATROL_INTERVAL_FIELDS = [
 export const RESTAURANT_OWN_SWITCH_KEYS = [
     'restaurant_auto_orders',
     'restaurant_auto_restock',
+    'restaurant_auto_shelf',
     'restaurant_auto_research',
     'restaurant_auto_speed_research',
     'restaurant_auto_staff_claim',
@@ -161,6 +168,26 @@ export function normalizeRestaurantSetting(key: string, value: unknown): boolean
             throw Object.assign(new Error('餐厅低库存补货阈值必须是 1–100 的整数百分比'), { code: 'INVALID_CONFIG' });
         }
         return number;
+    }
+    if (key === 'restaurant_dish_strategy' || key === 'restaurant_fallback_strategy') {
+        const allowed = key === 'restaurant_fallback_strategy'
+            ? ['level', 'exp', 'profit']
+            : ['level', 'exp', 'profit', 'preferred'];
+        const text = String(value ?? '').trim();
+        if (!allowed.includes(text)) {
+            throw Object.assign(new Error('菜品上架策略取值无效（等级/经验/利润/指定）'), { code: 'INVALID_CONFIG' });
+        }
+        return text;
+    }
+    if (key === 'restaurant_main_dish' || key === 'restaurant_side_dish') {
+        const number = value === null || value === '' ? 0 : Number(value);
+        if (!Number.isInteger(number)) {
+            throw Object.assign(new Error('指定菜品 ID 必须是非负整数'), { code: 'INVALID_CONFIG' });
+        }
+        if (number < 0) {
+            throw Object.assign(new Error('指定菜品 ID 必须是非负整数'), { code: 'INVALID_CONFIG' });
+        }
+        return Math.floor(number);
     }
     if (typeof value !== 'boolean') {
         return !!value;
