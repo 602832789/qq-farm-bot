@@ -61,7 +61,7 @@ jobs:
         id: detect
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           GHCR_IMAGE="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           echo "GHCR_IMAGE=$GHCR_IMAGE" >> "$GITHUB_ENV"
           if [[ "$DOCKERHUB_USERNAME" =~ ^[a-z0-9]+$ && -n "$DOCKERHUB_TOKEN" ]]; then
