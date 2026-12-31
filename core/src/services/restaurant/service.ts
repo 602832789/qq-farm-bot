@@ -371,9 +371,16 @@ function recipeList(overview: any): any[] {
     });
 }
 
+function dishCoinAmountFromText(text: any): number {
+    const rows = cfg.parseRestaurantCosts(text);
+    const coin = rows.find((entry: any) => Number(entry?.id) === 1034);
+    return coin ? Math.max(0, toNum(coin.count)) : 0;
+}
+
 function decorateDish(row: any, progress?: any, restaurantLevel = 0) {
     const idle = cfg.getRestaurantDish(toNum(row?.dish_id));
     const isSide = idle?.dish_type === '配餐';
+    const recyclePrice = dishCoinAmountFromText(idle?.recycle_price);
     const requiredLevel = toNum(String(idle?.cond || '').match(/餐厅等级\s*[:：]\s*(\d+)/)?.[1] || 0);
     // 配餐不通过试配/研发解锁，服务端 recipe_state 恒为 0；按餐厅等级换算为 2(已解锁) / 3(等级不足)
     const levelUnlocked = isSide
@@ -396,6 +403,8 @@ function decorateDish(row: any, progress?: any, restaurantLevel = 0) {
         ...(levelUnlocked !== undefined ? { levelUnlocked } : {}),
         buyPrice: idle?.buy_price || '',
         sellPrice: idle?.sell_price || '',
+        recyclePrice,
+        recyclable: recyclePrice > 0,
         researchCost: idle?.research_cost || '',
         ingredientCount: toNum(idle?.ingredient_count),
         candidateIngredients: String(idle?.candidate_ingredients || ''),

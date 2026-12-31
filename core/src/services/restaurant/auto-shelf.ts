@@ -27,6 +27,7 @@ export interface ShelfDish {
     price: number;   // 售价（美食金币）
     profit: number;  // 售价 - 成本
     available: boolean;
+    recyclePrice?: number; // 回收可退回的美食金币（0 表示免费起始菜，服务端拒绝回收）
 }
 
 export interface ShelfOptions {

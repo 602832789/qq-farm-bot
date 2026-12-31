@@ -83,6 +83,11 @@ const dishMap = computed(() => new Map(dishes.value.map(d => [Number(d.dishId), 
 function dishExp(dishId: unknown): number {
   return Number(dishMap.value.get(Number(dishId))?.exp || 0)
 }
+// 免费起始菜（回收价为 0）服务端不支持回收，界面不展示回收按钮
+function dishRecyclable(dishId: unknown): boolean {
+  const dish: any = dishMap.value.get(Number(dishId))
+  return Number(dish?.recyclePrice ?? 0) > 0
+}
 
 // 配餐（dish_type=配餐，多为饮料）不可研发、不走 recipeState，靠餐厅等级解锁；
 // 主餐才走菜谱研发（recipeState=2 为「已掌握」）。旧逻辑把两者都按 recipeState===2 过滤，
@@ -584,7 +589,7 @@ function slotPct(slot: any) {
                     换菜
                   </BaseButton>
                   <BaseButton
-                    v-if="Number(slot.remaining) > 0"
+                    v-if="Number(slot.remaining) > 0 && dishRecyclable(slot.dish_id)"
                     variant="text"
                     size="sm"
                     :disabled="busy"
@@ -644,7 +649,7 @@ function slotPct(slot: any) {
                     换菜
                   </BaseButton>
                   <BaseButton
-                    v-if="Number(slot.remaining) > 0"
+                    v-if="Number(slot.remaining) > 0 && dishRecyclable(slot.dish_id)"
                     variant="text"
                     size="sm"
                     :disabled="busy"

@@ -489,6 +489,7 @@ async function buildShelfContext(restaurant: any): Promise<ShelfContext | null> 
         if (!id || !kind) continue;
         const price = dishCoinAmount(dish.sell_price);
         const cost = dishCoinAmount(dish.buy_price);
+        const recyclePrice = dishCoinAmount(dish.recycle_price);
         const info: ShelfDish = {
             id, kind,
             level: cfg.parseRestaurantCondition(dish.cond).restaurantLevel,
@@ -496,6 +497,7 @@ async function buildShelfContext(restaurant: any): Promise<ShelfContext | null> 
             price,
             profit: price - cost,
             available: false,
+            recyclePrice,
         };
         dishById.set(id, info);
         const status = statusById.has(id) ? statusById.get(id)! : 0;
@@ -584,7 +586,9 @@ async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<numbe
         if (remaining > 0) {
             // 槽内还有未售库存：只有「自动回收」或「允许带库存换菜」才动，否则留到卖完再说
             if (!autoRecycle && !allowStockLoss) continue;
-            if (autoRecycle && !(await recycleSlotStock(plan, remaining, delayMs))) continue;
+            // 回收价为 0 的免费起始菜服务端会拒绝回收（1000020），直接替换不会损失任何可退收益
+            const canRecycle = (dishById.get(plan.fromDishId)?.recyclePrice || 0) > 0;
+            if (autoRecycle && canRecycle && !(await recycleSlotStock(plan, remaining, delayMs))) continue;
         }
         const toName = cfg.getRestaurantDish(plan.toDishId)?.name || String(plan.toDishId);
         try {
