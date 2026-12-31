@@ -51,7 +51,7 @@ docker compose up -d --no-build
 docker compose ps
 ```
 
-如需固定版本，在 `.env` 设置 `FARM_IMAGE=602832789/qq-farm-bot:v3.89`；如需改用 GitHub Container Registry 镜像源，可设置 `FARM_IMAGE=ghcr.io/602832789/qq-farm-bot:latest`（或对应版本标签）。两个服务使用同一个镜像，面板会等待会话宿主就绪。
+如需固定版本，在 `.env` 设置 `FARM_IMAGE=602832789/qq-farm-bot:v3.90.0`；如需改用 GitHub Container Registry 镜像源，可设置 `FARM_IMAGE=ghcr.io/602832789/qq-farm-bot:latest`（或对应版本标签）。两个服务使用同一个镜像，面板会等待会话宿主就绪。
 
 ### 从源码构建镜像
 
