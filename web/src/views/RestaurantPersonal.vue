@@ -80,6 +80,9 @@ const profile = computed(() => overview.value?.profile || null)
 const restaurant = computed(() => overview.value?.restaurant || null)
 const dishes = computed<any[]>(() => overview.value?.dishes || [])
 const dishMap = computed(() => new Map(dishes.value.map(d => [Number(d.dishId), d])))
+function dishExp(dishId: unknown): number {
+  return Number(dishMap.value.get(Number(dishId))?.exp || 0)
+}
 
 // 配餐（dish_type=配餐，多为饮料）不可研发、不走 recipeState，靠餐厅等级解锁；
 // 主餐才走菜谱研发（recipeState=2 为「已掌握」）。旧逻辑把两者都按 recipeState===2 过滤，
@@ -107,6 +110,53 @@ const unlockedSideDishes = computed(() => dishes.value.filter((d) => {
 const mainSlots = computed<any[]>(() => restaurant.value?.dish_slots?.main_slot || [])
 const sideSlots = computed<any[]>(() => restaurant.value?.dish_slots?.side_slot || [])
 const openOrders = computed<any[]>(() => restaurant.value?.open_orders || [])
+
+// 当前偷师状态：与 RestaurantOverview 的 activeStudySummary 口径一致，
+// 优先展示「已完成待召回(state=2)」，其次「偷师中(state=1)」。
+const studyRecords = computed<any[]>(() => overview.value?.study || [])
+const currentStudy = computed(() => studyRecords.value.find(r => Number(r.state) === 2)
+  || studyRecords.value.find(r => Number(r.state) === 1)
+  || null)
+function formatStudyDuration(sec: unknown) {
+  const total = Math.max(0, Math.round(Number(sec) || 0))
+  if (total <= 0)
+    return ''
+  if (total < 60)
+    return `${total}秒`
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  if (h > 0)
+    return m > 0 ? `${h}小时${m}分` : `${h}小时`
+  return `${m}分钟`
+}
+const currentStudySummary = computed(() => {
+  const rec = currentStudy.value
+  if (!rec)
+    return ''
+  const prefix = Number(rec.state) === 2 ? '已完成待召回' : '偷师中'
+  const dishName = dishMap.value.get(Number(rec.dish_id))?.name || `菜品 #${rec.dish_id}`
+  const cap = Number(rec.proficiencyCap || 0)
+  const acc = Number(rec.accumulatedProficiency ?? rec.dishProficiency ?? 0)
+  const parts = [`${prefix}：${dishName}`]
+  if (cap > 0)
+    parts.push(`累计熟练度 ${acc} / ${cap}`)
+  const remain = Number(rec.state) === 1 ? formatStudyDuration(rec.remainingSec) : ''
+  if (remain)
+    parts.push(`剩余 ${remain}`)
+  return parts.join(' · ')
+})
+
+async function recallCurrentStudy() {
+  const rec = currentStudy.value
+  const id = String(currentAccountId.value || '')
+  if (!rec || !id)
+    return
+  const res = await restaurantStore.runAction(id, 'recallStudy', { dispatchId: Number(rec.dispatch_id) }, ['study', 'overview'])
+  if (res.ok)
+    toast.success('已召回偷师分身')
+  else
+    toast.error(res.error || '召回失败')
+}
 
 const renameOpen = ref(false)
 const renameDraft = ref('')
@@ -224,7 +274,9 @@ const replaceCandidates = computed(() => {
     return []
   const wantSide = replaceSlotTarget.value.slotType === '副餐'
   // 副餐槽位：配餐由餐厅等级解锁，不研发；主餐槽位：仅已掌握主餐。
-  return wantSide ? unlockedSideDishes.value : masteredDishes.value
+  // 按菜谱经验 exp 从大到小展示，经验相同按 dishId 升序稳定排序。
+  const list = wantSide ? unlockedSideDishes.value : masteredDishes.value
+  return [...list].sort((a, b) => Number(b.exp || 0) - Number(a.exp || 0) || Number(a.dishId) - Number(b.dishId))
 })
 
 async function confirmReplaceDish(dishId: number) {
@@ -455,9 +507,21 @@ function slotPct(slot: any) {
               <p class="rst-muted">
                 当前在桌订单 {{ openOrders.length }} 桌 · 美食金币 {{ Number(overview?.currencies?.foodCoin || 0).toLocaleString('zh-CN') }}
               </p>
+              <p class="rst-muted">
+                当前偷师：{{ currentStudySummary || '暂无进行中的偷师派遣' }}
+              </p>
             </div>
           </div>
           <div class="rst-banner__actions">
+            <BaseButton
+              v-if="currentStudy && (Number(currentStudy.state) === 1 || Number(currentStudy.state) === 2)"
+              variant="secondary"
+              size="sm"
+              :disabled="busy"
+              @click="recallCurrentStudy"
+            >
+              召回偷师
+            </BaseButton>
             <BaseButton v-if="roles.length > 1" variant="secondary" size="sm" :disabled="busy" @click="openRolePicker">
               切换形象
             </BaseButton>
@@ -493,7 +557,9 @@ function slotPct(slot: any) {
                     >
                     <div class="min-w-0">
                       <strong class="block truncate">{{ Number(slot.dish_id) > 0 ? (dishMap.get(Number(slot.dish_id))?.name || `菜品 #${slot.dish_id}`) : (slot.unlocked === false ? '未解锁' : '空槽位') }}</strong>
-                      <span class="rst-muted">主餐 #{{ slot.slot_id }}</span>
+                      <span class="rst-muted">
+                        主餐 #{{ slot.slot_id }}<template v-if="Number(slot.dish_id) > 0 && dishExp(slot.dish_id) > 0"> · 经验 {{ dishExp(slot.dish_id).toLocaleString('zh-CN') }}</template>
+                      </span>
                     </div>
                   </div>
                   <span class="rst-num">{{ slot.unlocked === false ? '未解锁' : `${slot.remaining || 0} / ${slot.capacity || 0}` }}</span>
