@@ -82,6 +82,30 @@ echo Working tree is clean.
 
 echo.
 echo ==== [3/5] Fetch and merge upstream ====
+rem GitHub proxy: this machine uses 127.0.0.1:7897 (ProxyEnable=0), while
+rem direct 443 times out and WorkBuddy's 50524 proxy returns 502.
+rem Restore original proxy env after the git steps so pnpm/npmmirror stay direct.
+set "FARM_OLD_HTTP_PROXY=%HTTP_PROXY%"
+set "FARM_OLD_HTTPS_PROXY=%HTTPS_PROXY%"
+set "FARM_OLD_http_proxy=%http_proxy%"
+set "FARM_OLD_https_proxy=%https_proxy%"
+if not "%FARM_GIT_PROXY%"=="" (
+    set "HTTP_PROXY=%FARM_GIT_PROXY%"
+    set "HTTPS_PROXY=%FARM_GIT_PROXY%"
+    set "http_proxy=%FARM_GIT_PROXY%"
+    set "https_proxy=%FARM_GIT_PROXY%"
+) else (
+    netstat -ano | findstr /C:"127.0.0.1:7897" | findstr /C:"LISTENING" >nul 2>&1
+    if not errorlevel 1 (
+        set "HTTP_PROXY=http://127.0.0.1:7897"
+        set "HTTPS_PROXY=http://127.0.0.1:7897"
+        set "http_proxy=http://127.0.0.1:7897"
+        set "https_proxy=http://127.0.0.1:7897"
+        echo Proxy: http://127.0.0.1:7897
+    ) else (
+        echo Proxy: not detected, using current environment
+    )
+)
 git fetch upstream
 if errorlevel 1 goto :fail
 
@@ -128,6 +152,11 @@ echo.
 echo Syncing personal fork ...
 git push origin main
 if errorlevel 1 goto :fail
+
+set "HTTP_PROXY=%FARM_OLD_HTTP_PROXY%"
+set "HTTPS_PROXY=%FARM_OLD_HTTPS_PROXY%"
+set "http_proxy=%FARM_OLD_http_proxy%"
+set "https_proxy=%FARM_OLD_https_proxy%"
 
 echo.
 echo ==== [4/5] Start service ^(official start.sh^) ====
