@@ -1,6 +1,6 @@
 services:
   qq-farm-bot:
-    image: &app-image ${FARM_IMAGE:-602832789/qq-farm-bot:latest}
+    image: &app-image ${FARM_IMAGE:-ghcr.io/602832789/qq-farm-bot:latest}
     container_name: qq-farm-bot
     restart: unless-stopped
     ports:
@@ -62,7 +62,7 @@ services:
       context: .
       dockerfile: napcat/Dockerfile
       args:
-        NAPCAT_IMAGE: ${NAPCAT_IMAGE:-602832789/napcat-docker:v4.18.38}
+        NAPCAT_IMAGE: ${NAPCAT_IMAGE:-ghcr.io/602832789/napcat-docker:v4.18.38}
     image: ${FARM_NAPCAT_IMAGE:-qq-farm-bot-napcat:latest}
     container_name: qq-farm-bot-napcat
     hostname: ${NAPCAT_DEVICE_NAME:-qq-farm-bot-NapCat}

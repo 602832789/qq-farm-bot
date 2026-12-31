@@ -1,7 +1,7 @@
 {
   "name": "qq-farm-bot-web",
   "type": "module",
-  "version": "3.85.16",
+  "version": "3.85.17",
   "license": "SEE LICENSE IN ../LICENSE",
   "private": true,
   "scripts": {
