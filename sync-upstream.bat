@@ -54,8 +54,12 @@ if exist "%FARM_DATA_DIR%" (
     for /f "delims=" %%T in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss" 2^>nul') do set "STAMP=%%T"
     if not defined STAMP set "STAMP=%RANDOM%"
     set "BACKUP=%TEMP%\qq-farm-bot-data-backup-!STAMP!"
-    xcopy /E /I /Q /Y "%FARM_DATA_DIR%" "!BACKUP!" >nul
-    echo Backup: !BACKUP!
+    robocopy "%FARM_DATA_DIR%" "!BACKUP!" /E /COPY:DAT /R:0 /W:0 /NFL /NDL /NJH /NJS /NP >nul 2>&1
+    if errorlevel 8 (
+        echo [WARN] Backup incomplete ^(robocopy code !ERRORLEVEL!^). Check "!BACKUP!"
+    ) else (
+        echo Backup: !BACKUP!
+    )
 ) else (
     echo Data dir not found yet: %FARM_DATA_DIR%
 )
