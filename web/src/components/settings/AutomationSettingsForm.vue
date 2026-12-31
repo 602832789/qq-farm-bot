@@ -197,6 +197,7 @@ const restaurantDailySwitches = [
   ['restaurant_auto_orders', '自动上菜与结账'],
   ['restaurant_auto_restock', '低库存自动补货'],
   ['restaurant_auto_shelf', '自动上架菜品（空槽/售罄后按策略换菜）'],
+  ['restaurant_auto_recycle', '自动回收旧菜（按进货价退回，腾槽换更好的菜）'],
   ['restaurant_auto_use_takeout', '自动使用外卖道具'],
   ['restaurant_auto_tasks', '自动领取餐厅任务'],
   ['restaurant_auto_daily_gift', '自动领每日免费礼包'],

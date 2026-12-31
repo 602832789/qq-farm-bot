@@ -15,7 +15,7 @@ const {
     restaurantQuietMinutesRemaining,
 } = require('../../config/restaurant-automation');
 const { rpc, inScene, rpcActivity, withFriendRestaurant } = require('./transport');
-const { execute, executeActivity } = require('./actions');
+const { execute, executeActivity, normalizeRestaurantRewards } = require('./actions');
 const service = require('./service');
 const cfg = require('../../config/restaurantConfig');
 const tasks = require('./tasks');
@@ -430,18 +430,19 @@ function dishCoinAmount(text: string | null | undefined): number {
     return coin ? coin.count : (rows[0]?.count || 0);
 }
 
+interface ShelfContext {
+    mainSlots: ShelfSlot[];
+    sideSlots: ShelfSlot[];
+    allSlots: ShelfSlot[];
+    candidates: ShelfDish[];
+    dishById: Map<number, ShelfDish>;
+}
+
 /**
- * 自动上架 / 换菜（放置策略：按等级 / 经验 / 收益 / 指定菜品择优）。
- * 服务端规则：ReplaceDish 对每一类（主餐/配餐）**只允许替换售价最低的那个槽**。
- * 因此本函数每类只规划「至多一条」replaceDish：
- *  - 空槽：直接上架按策略最优的菜；
- *  - 已占用槽：默认可售完（remaining<=0）后才换，避免浪费未售库存（allow_stock_loss 才强换）；
- *  - preferred 策略：优先放置指定菜品，否则回退 scoring 策略；
- *  - level/exp/profit 策略：必须严格更优才换，避免无意义来回换。
- * 真正的纯计算在 auto-shelf.ts 的 planShelfKind，本函数负责取数、组装与执行。返回成功上架数。
+ * 组装自动上架 / 自动回收共用的槽位快照、候选菜品与静态属性表。
+ * 返回 null 表示本轮无需处理（无解锁槽位 / 菜品进度读取失败 / 无可用候选菜）。
  */
-async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<number> {
-    if (isFeatureBlocked('shelf')) return 0;
+async function buildShelfContext(restaurant: any): Promise<ShelfContext | null> {
     const slotsRaw = restaurant?.dish_slots || {};
     const mapSlot = (row: any, kind: 1 | 2): ShelfSlot => ({
         slotId: toNum(row?.slot_id),
@@ -454,7 +455,7 @@ async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<numbe
     const mainSlots: ShelfSlot[] = (Array.isArray(slotsRaw.main_slot) ? slotsRaw.main_slot : []).map((r: any) => mapSlot(r, 1));
     const sideSlots: ShelfSlot[] = (Array.isArray(slotsRaw.side_slot) ? slotsRaw.side_slot : []).map((r: any) => mapSlot(r, 2));
     const allSlots = [...mainSlots, ...sideSlots];
-    if (!allSlots.some(s => s.unlocked)) return 0;
+    if (!allSlots.some(s => s.unlocked)) return null;
 
     const level = toNum(restaurant?.profile?.level);
     const decorLevel = toNum(restaurant?.score?.decor_level);
@@ -467,7 +468,7 @@ async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<numbe
             const id = toNum(row?.dish_id);
             if (id > 0) statusById.set(id, toNum(row?.recipe_state));
         }
-    } catch { return 0; }
+    } catch { return null; }
 
     // 组装菜品静态表（含售价/成本/经验/等级），并筛出本轮可上架的候选菜。
     const dishById = new Map<number, ShelfDish>();
@@ -494,12 +495,59 @@ async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<numbe
             candidates.push(info);
         }
     }
-    if (!candidates.length) return 0;
+    if (!candidates.length) return null;
+    return { mainSlots, sideSlots, allSlots, candidates, dishById };
+}
+
+/**
+ * 回收某个待换菜槽位的剩余库存：按回收价（与进货价一致，等于原价退款）退回后再上架新菜。
+ * 返回 false 表示本轮放弃这个槽位（接口未开放 / 繁忙 / 报错），不继续提交换菜。
+ */
+async function recycleSlotStock(plan: ShelfPlan, remaining: number, delayMs: number): Promise<boolean> {
+    const fromName = cfg.getRestaurantDish(plan.fromDishId)?.name || String(plan.fromDishId);
+    try {
+        await waitOwnDelay(delayMs);
+        const reply: any = await execute('recycleDish', { slotId: plan.slotId, dishId: plan.fromDishId, count: remaining });
+        const refund = normalizeRestaurantRewards(reply?.refund);
+        if (refund.length) {
+            const { recordAccountReceipt } = require('../account-ledger');
+            recordAccountReceipt('餐厅 · 回收菜品', refund.map((item: any) => ({ id: item.id, count: String(item.count) })));
+        }
+        const refundText = refund.map((item: any) => `${item.name} ×${item.count}`).join('、');
+        log('餐厅', `自动回收：槽${plan.slotId} ${fromName} ×${remaining}${refundText ? ` → ${refundText}` : ''}`, {
+            module: 'restaurant', event: 'restaurant_auto_recycle', result: 'ok', slotId: plan.slotId, dishId: plan.fromDishId, count: remaining,
+        });
+        return true;
+    } catch (error) {
+        if (isBusyError(error)) { noteBusy('回收菜品'); return false; }
+        noteError('回收菜品', error);
+        return false;
+    }
+}
+
+/**
+ * 自动上架 / 换菜（放置策略：按等级 / 经验 / 收益 / 指定菜品择优）。
+ * 服务端规则：ReplaceDish 对每一类（主餐/配餐）**只允许替换售价最低的那个槽**。
+ * 因此本函数每类只规划「至多一条」replaceDish：
+ *  - 空槽：直接上架按策略最优的菜；
+ *  - 已占用槽：默认可售完（remaining<=0）后才换，避免浪费未售库存；
+ *  - 自动回收：先把剩余库存按进货价退回，再换菜，等于无损换代（recycle_price 与 buy_price 一致）；
+ *  - 允许带库存换菜：不回收直接换，旧库存会被丢弃；
+ *  - preferred 策略：优先放置指定菜品，否则回退 scoring 策略；
+ *  - level/exp/profit 策略：必须严格更优才换，避免无意义来回换。
+ * 真正的纯计算在 auto-shelf.ts 的 planShelfKind，本函数负责取数、组装与执行。返回成功上架数。
+ */
+async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<number> {
+    if (isFeatureBlocked('shelf')) return 0;
+    const context = await buildShelfContext(restaurant);
+    if (!context) return 0;
+    const { mainSlots, sideSlots, allSlots, candidates, dishById } = context;
 
     const occupied = new Set<number>(allSlots.filter(s => s.dishId > 0).map(s => s.dishId));
     const strategy = String(auto?.restaurant_dish_strategy || 'level') as ShelfStrategy;
     const fallbackStrategy = String(auto?.restaurant_fallback_strategy || 'level');
     const allowStockLoss = auto?.restaurant_allow_stock_loss === true;
+    const autoRecycle = auto?.restaurant_auto_recycle === true;
     const mainPreferred = toNum(auto?.restaurant_main_dish);
     const sidePreferred = toNum(auto?.restaurant_side_dish);
 
@@ -510,7 +558,8 @@ async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<numbe
             strategy,
             fallbackStrategy: fallbackStrategy as any,
             preferredId: kind === 1 ? mainPreferred : sidePreferred,
-            allowStockLoss,
+            // 自动回收会先退掉剩余库存，因此可以安全地做「带库存换菜」
+            allowStockLoss: allowStockLoss || autoRecycle,
         }, dishById);
         if (plan) { plans.push(plan); occupied.add(plan.toDishId); }
     }
@@ -519,6 +568,12 @@ async function autoShelf(restaurant: any, auto: any, delayMs = 0): Promise<numbe
     let count = 0;
     for (const plan of plans) {
         if (busyUntil > Date.now()) break;
+        const remaining = toNum(allSlots.find(s => s.kind === plan.kind && s.slotId === plan.slotId)?.remaining);
+        if (remaining > 0) {
+            // 槽内还有未售库存：只有「自动回收」或「允许带库存换菜」才动，否则留到卖完再说
+            if (!autoRecycle && !allowStockLoss) continue;
+            if (autoRecycle && !(await recycleSlotStock(plan, remaining, delayMs))) continue;
+        }
         const toName = cfg.getRestaurantDish(plan.toDishId)?.name || String(plan.toDishId);
         try {
             await waitOwnDelay(delayMs);

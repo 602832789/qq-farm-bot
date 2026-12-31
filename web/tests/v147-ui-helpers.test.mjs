@@ -83,6 +83,7 @@ test('RestaurantSettingsForm persists every restaurant automation toggle without
     'restaurant_auto_share',
     'restaurant_auto_clean_social',
     'restaurant_auto_friend_interact',
+    'restaurant_auto_recycle',
     'restaurant_auto_study',
     'restaurant_fast_study',
     'restaurant_auto_send_flower',

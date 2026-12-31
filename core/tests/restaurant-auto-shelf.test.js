@@ -153,7 +153,7 @@ test('新增上架配置项通过归一化且进入白名单', () => {
     assert.equal(normalizeRestaurantSetting('restaurant_side_dish', ''), 0);
     assert.throws(() => normalizeRestaurantSetting('restaurant_dish_strategy', 'bad'));
     assert.throws(() => normalizeRestaurantSetting('restaurant_main_dish', '-1'));
-    for (const key of ['restaurant_auto_shelf', 'restaurant_dish_strategy', 'restaurant_fallback_strategy',
+    for (const key of ['restaurant_auto_shelf', 'restaurant_auto_recycle', 'restaurant_dish_strategy', 'restaurant_fallback_strategy',
         'restaurant_main_dish', 'restaurant_side_dish', 'restaurant_allow_stock_loss']) {
         assert.ok(ALLOWED_AUTOMATION_KEYS.has(key), `白名单缺 ${key}`);
     }
