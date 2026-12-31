@@ -1,5 +1,12 @@
 # 更新日志
 
+## [v3.85.19](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.19) · 2026-12-31
+
+### 发布与下载
+
+- **发布页补齐 Windows 单文件版**：GitHub Releases 现在同时提供 `QQ-Farm-Bot.exe`（Windows 单文件图形化版本，免装 Node.js、双击即用），与 Linux / macOS 安装包一起下载。
+- 安装包发布流程新增 Windows 构建与冒烟验证（解压内置运行时 → 启动面板 → 校验版本接口），Windows 产物异常会直接拦住发布。
+
 ## [v3.85.18](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.18) · 2026-12-31
 
 ### Docker 镜像
