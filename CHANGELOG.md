@@ -1,5 +1,13 @@
 # 更新日志
 
+## [v3.85.19](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.19) · 2026-12-31
+
+### 发布与下载
+
+- **发布页补齐 Windows 单文件版**：GitHub Releases 现在同时提供 `QQ-Farm-Bot.exe`（Windows 单文件图形化版本，免装 Node.js、双击即用），与 Linux / macOS 安装包一起下载。
+- **发布页恢复可下载**：此前发布中断导致下载页一直没有安装包，现在 Windows / macOS / Linux 安装包都能正常下载。
+- **Docker 镜像双仓库发布**：镜像同步提供 Docker Hub（`602832789/qq-farm-bot`，Compose 默认镜像源）与 GitHub Container Registry（`ghcr.io/602832789/qq-farm-bot`），可在 `.env` 用 `FARM_IMAGE` 切换；NapCat 伴生容器基础镜像同样提供两个来源。
+
 ## [v3.85.15](https://github.com/602832789/qq-farm-bot/releases/tag/v3.85.15) · 2026-12-31
 
 ### 我的餐厅 · 偷师状态与换菜排序

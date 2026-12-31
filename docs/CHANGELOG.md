@@ -2,7 +2,15 @@
 
 [← 返回项目首页](../README.md)
 
-本页记录 QQ Farm Bot 的重要功能与版本更新，最新记录在最前。当前版本 **v3.85.15**（2026-12-31），Core 与 WebUI 构建均为 `3.85.15`。
+本页记录 QQ Farm Bot 的重要功能与版本更新，最新记录在最前。当前版本 **v3.85.19**（2026-12-31），Core 与 WebUI 构建均为 `3.85.19`。
+
+## v3.85.19 · 2026-12-31
+
+### 发布与下载
+
+- 发布页补齐 Windows 单文件版：GitHub Releases 同时提供 `QQ-Farm-Bot.exe`（Windows 单文件图形化版本，免装 Node.js），与 Linux / macOS 安装包一起下载。
+- 发布页恢复可下载：此前下载页缺少安装包的问题已修复，现在 Windows / macOS / Linux 安装包都会正常提供。
+- Docker 镜像同时提供两个来源：Docker Hub（`602832789/qq-farm-bot`，默认）与 GHCR（`ghcr.io/602832789/qq-farm-bot`），可在 `.env` 用 `FARM_IMAGE` 切换；NapCat 容器的运行镜像也同步提供两个来源。
 
 ## v3.85.15 · 2026-12-31
 
