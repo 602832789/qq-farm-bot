@@ -83,6 +83,11 @@ const dishMap = computed(() => new Map(dishes.value.map(d => [Number(d.dishId), 
 function dishExp(dishId: unknown): number {
   return Number(dishMap.value.get(Number(dishId))?.exp || 0)
 }
+// 免费起始菜（回收价为 0）服务端不支持回收，界面不展示回收按钮
+function dishRecyclable(dishId: unknown): boolean {
+  const dish: any = dishMap.value.get(Number(dishId))
+  return Number(dish?.recyclePrice ?? 0) > 0
+}
 
 // 配餐（dish_type=配餐，多为饮料）不可研发、不走 recipeState，靠餐厅等级解锁；
 // 主餐才走菜谱研发（recipeState=2 为「已掌握」）。旧逻辑把两者都按 recipeState===2 过滤，
@@ -110,7 +115,6 @@ const unlockedSideDishes = computed(() => dishes.value.filter((d) => {
 const mainSlots = computed<any[]>(() => restaurant.value?.dish_slots?.main_slot || [])
 const sideSlots = computed<any[]>(() => restaurant.value?.dish_slots?.side_slot || [])
 const openOrders = computed<any[]>(() => restaurant.value?.open_orders || [])
-
 // 当前偷师状态：与 RestaurantOverview 的 activeStudySummary 口径一致，
 // 优先展示「已完成待召回(state=2)」，其次「偷师中(state=1)」。
 const studyRecords = computed<any[]>(() => overview.value?.study || [])
@@ -520,7 +524,7 @@ function slotPct(slot: any) {
               :disabled="busy"
               @click="recallCurrentStudy"
             >
-              召回偷师
+              {{ Number(currentStudy.state) === 2 ? '收取偷师' : '召回偷师' }}
             </BaseButton>
             <BaseButton v-if="roles.length > 1" variant="secondary" size="sm" :disabled="busy" @click="openRolePicker">
               切换形象
@@ -585,7 +589,7 @@ function slotPct(slot: any) {
                     换菜
                   </BaseButton>
                   <BaseButton
-                    v-if="Number(slot.remaining) > 0"
+                    v-if="Number(slot.remaining) > 0 && dishRecyclable(slot.dish_id)"
                     variant="text"
                     size="sm"
                     :disabled="busy"
@@ -617,7 +621,9 @@ function slotPct(slot: any) {
                     >
                     <div class="min-w-0">
                       <strong class="block truncate">{{ Number(slot.dish_id) > 0 ? (dishMap.get(Number(slot.dish_id))?.name || `菜品 #${slot.dish_id}`) : (slot.unlocked === false ? '未解锁' : '空槽位') }}</strong>
-                      <span class="rst-muted">副餐 #{{ slot.slot_id }}</span>
+                      <span class="rst-muted">
+                        副餐 #{{ slot.slot_id }}<template v-if="Number(slot.dish_id) > 0 && dishMap.get(Number(slot.dish_id))?.exp"> · 经验 {{ dishMap.get(Number(slot.dish_id))?.exp }}</template>
+                      </span>
                     </div>
                   </div>
                   <span class="rst-num">{{ slot.unlocked === false ? '未解锁' : `${slot.remaining || 0} / ${slot.capacity || 0}` }}</span>
@@ -643,7 +649,7 @@ function slotPct(slot: any) {
                     换菜
                   </BaseButton>
                   <BaseButton
-                    v-if="Number(slot.remaining) > 0"
+                    v-if="Number(slot.remaining) > 0 && dishRecyclable(slot.dish_id)"
                     variant="text"
                     size="sm"
                     :disabled="busy"

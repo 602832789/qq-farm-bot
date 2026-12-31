@@ -333,6 +333,61 @@ export async function fetchAllFriendsForScene(sceneId: 1 | 2 | 3, priority: 'low
     return types.GetAllFriendsReply.decode(replyBody);
 }
 
+/**
+ * 从 SyncAll 回包里补捞新好友 GID：
+ * - 回包含现有游戏好友（game_friends）与 QQ 好友推荐授权后下发的推荐好友（recommended_friends）；
+ * - 新出现的 GID 先经 GetGameFriends 校验确实能作为游戏好友返回，再并入已知好友 GID，
+ *   这样在游戏里新开启「更多好友授权」后，项目里也能自动看到并可互动，不必等对方来访或手填 GID。
+ * 注：QQ 平台服务端已禁用 GetAll，只能走 SyncAll/GetGameFriends。
+ */
+export async function discoverQqFriendsFromSyncAll(priority: 'low' | 'normal' = 'normal'): Promise<number[]> {
+    const syncReq: any = types.SyncAllRequest || types.SyncAllFriendsRequest;
+    const syncRep: any = types.SyncAllReply || types.SyncAllFriendsReply;
+    if (!syncReq || !syncRep) return [];
+    try {
+        const body = syncReq.encode(syncReq.create({ open_ids: [], global_scene_id: 1 })).finish();
+        const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'SyncAll', body, { priority });
+        const reply: any = syncRep.decode(replyBody);
+        const rows = [
+            ...extractReplyFriends(reply),
+            ...(Array.isArray(reply?.recommended_friends) ? reply.recommended_friends : []),
+        ];
+        const selfGid = toNum(getUserState().gid);
+        const known = new Set<number>(normalizeFriendGids(getKnownFriendGids()));
+        const invalid = getInvalidKnownFriendGidSet();
+        const candidates = normalizeFriendGids(rows.map((row: any) => row?.gid))
+            .filter((gid: number) => gid !== selfGid && !known.has(gid) && !invalid.has(gid));
+        if (!candidates.length) return [];
+
+        const verified: number[] = [];
+        for (let i = 0; i < candidates.length; i += QQ_FRIEND_LIST_BATCH_SIZE) {
+            const batch = candidates.slice(i, i + QQ_FRIEND_LIST_BATCH_SIZE);
+            try {
+                const validRows = await fetchFriendsByGids(batch, 1, priority);
+                const validSet = new Set<number>(validRows.map((row: any) => toNum(row?.gid)));
+                for (const gid of batch) {
+                    if (validSet.has(gid)) verified.push(gid);
+                }
+            } catch (e: any) {
+                if (shouldStopFriendRead(e)) throw e;
+            }
+        }
+        if (verified.length) {
+            addKnownFriendGids(verified);
+            log('好友', `已从好友同步回包补充 ${verified.length} 个好友 GID`, {
+                module: 'friend',
+                event: '同步好友GID',
+                result: 'ok',
+                addedFromSyncAll: verified.length,
+            });
+        }
+        return verified;
+    } catch (e: any) {
+        if (shouldStopFriendRead(e)) throw e;
+        return [];
+    }
+}
+
 export async function fetchQqFriendsByKnownGids(priority: 'low' | 'normal' = 'normal', forceSync = false) {
     if (!types.GetGameFriendsRequest || !types.GetAllFriendsReply) {
         throw new Error('GetGameFriends 接口类型未加载');

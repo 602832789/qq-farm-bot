@@ -38,7 +38,7 @@ jobs:
       - name: 核对镜像版本并生成 Overview
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           [[ "$REPOSITORY" =~ ^[a-z0-9]+/qq-farm-bot$ ]]
           git ls-remote --exit-code origin "refs/tags/$VERSION"
           docker buildx imagetools inspect --raw "$REPOSITORY:$VERSION" > "$RUNNER_TEMP/version-manifest.json"

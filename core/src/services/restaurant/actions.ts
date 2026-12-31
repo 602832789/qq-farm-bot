@@ -16,6 +16,67 @@ function toPlainMessage(message: any): any {
     return message;
 }
 
+function toStrictInt(value: any): number {
+    const n = Number(toNum(value));
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
+function normalizePlacedFurnitureList(rows: any): any[] {
+    if (!Array.isArray(rows)) return [];
+    return rows.map((row: any) => {
+        const pos = row?.placement || row?.pos || {};
+        const instanceId = toStrictInt(row?.instance_id ?? row?.instanceId);
+        const itemId = toStrictInt(row?.item_id ?? row?.itemId ?? row?.furnitureCfgId);
+        const skinId = toStrictInt(row?.skin?.skin_id ?? row?.skinId ?? row?.skin_id);
+        const entry: Record<string, any> = {
+            placement: {
+                zone_id: toStrictInt(pos.zone_id ?? pos.zoneId) || 102,
+                position_x: toStrictInt(pos.position_x ?? pos.positionX ?? pos.x),
+                position_y: toStrictInt(pos.position_y ?? pos.positionY ?? pos.y),
+                direction: Math.max(1, Math.min(4, toStrictInt(pos.direction) || 1)),
+            },
+        };
+        if (instanceId > 0) entry.instance_id = instanceId;
+        if (itemId > 0) entry.item_id = itemId;
+        if (skinId > 0) entry.skin = { skin_id: skinId };
+        return entry;
+    });
+}
+
+function normalizeLayoutCovers(rows: any): any[] {
+    if (!Array.isArray(rows)) return [];
+    return rows
+        .map((row: any) => {
+            const itemId = toStrictInt(row?.item_id ?? row?.itemId);
+            const cellIds = Array.isArray(row?.cell_ids ?? row?.cellIds)
+                ? (row?.cell_ids ?? row?.cellIds).map(toStrictInt).filter((n: number) => n > 0)
+                : [];
+            if (!itemId || !cellIds.length) return null;
+            return { item_id: itemId, cell_ids: cellIds };
+        })
+        .filter(Boolean);
+}
+
+function normalizeLayoutChangePayload(rawChange: any) {
+    const src = rawChange || {};
+    const removedRaw = src.removed_instance_ids ?? src.removedInstanceIds;
+    return {
+        added: normalizePlacedFurnitureList(src.added),
+        updated: normalizePlacedFurnitureList(src.updated),
+        removed_instance_ids: Array.isArray(removedRaw) ? removedRaw.map(toStrictInt).filter((n: number) => n > 0) : [],
+        covers: normalizeLayoutCovers(src.covers),
+    };
+}
+
+function sumDiamondCost(costs: any): number {
+    if (!Array.isArray(costs)) return 0;
+    return costs.reduce((sum: number, item: any) => {
+        const id = toNum(item?.id ?? item?.item_id ?? item?.itemId);
+        if (id !== 1004) return sum;
+        return sum + Math.abs(toNum(item?.count ?? item?.amount));
+    }, 0);
+}
+
 async function autoEquipBestSkins(): Promise<{ updatedCount: number; scoreGain: number }> {
     const restReply = await rpc('getRestaurant');
     const restaurant = restReply?.restaurant;
@@ -107,6 +168,12 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
         return false;
     };
 
+    const footprintOf = (itemId: number, dir: number) => {
+        const meta = cfg.getRestaurantFurniture(itemId);
+        const rawW = Math.max(1, toNum(meta?.grid_size?.width) || 1);
+        const rawH = Math.max(1, toNum(meta?.grid_size?.height) || 1);
+        return (dir === 2 || dir === 4) ? { w: rawH, h: rawW } : { w: rawW, h: rawH };
+    };
     const occupied = new Set<string>();
     const markOccupied = (fx: number, fy: number, w: number, h: number) => {
         for (let dx = 0; dx < Math.max(1, w); dx++) {
@@ -119,68 +186,54 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
         const p = f?.placement;
         if (!p) continue;
         const meta = cfg.getRestaurantFurniture(toNum(f.item_id));
-        const w = toNum(meta?.grid_size?.width) || 1;
-        const h = toNum(meta?.grid_size?.height) || 1;
-        markOccupied(toNum(p.position_x), toNum(p.position_y), w, h);
+        if (meta?.furniture_type === '地毯' || meta?.furniture_type === '地板' || meta?.furniture_type === '墙纸') continue;
+        const fp = footprintOf(toNum(f.item_id), toNum(p.direction) || 1);
+        markOccupied(toNum(p.position_x), toNum(p.position_y), fp.w, fp.h);
     }
 
-    // 优先只在地面铺装区域内找空位：cell_id 编码为 y*10000 + x
-    const covers = Array.isArray(layout.covers) ? layout.covers : [];
-    let floorCells: Array<{ x: number; y: number }> = [];
-    let floorCellSet = new Set<string>();
-    for (const cover of covers) {
-        const ids = Array.isArray(cover?.cell_ids) ? cover.cell_ids : [];
-        const cells: Array<{ x: number; y: number }> = [];
-        const set = new Set<string>();
-        for (const raw of ids) {
-            const cell = toNum(raw);
-            if (cell <= 0) continue;
-            const x = cell % 10000;
-            const y = Math.floor(cell / 10000);
-            cells.push({ x, y });
-            set.add(`${x},${y}`);
-        }
-        if (cells.length > floorCells.length) {
-            floorCells = cells;
-            floorCellSet = set;
-        }
-    }
-    const useFloorCells = floorCells.length > 0;
-    const maxX = Math.max(10, toNum(restaurant?.expansion?.x) || toNum(layoutReply?.expansion?.x) || 14);
-    const maxY = Math.max(10, toNum(restaurant?.expansion?.y) || toNum(layoutReply?.expansion?.y) || 14);
+    const expX = toNum(restaurant?.expansion?.x) || toNum(layoutReply?.expansion?.x) || 0;
+    const expY = toNum(restaurant?.expansion?.y) || toNum(layoutReply?.expansion?.y) || 0;
+    const maxX = expX > 0 && expX <= 10 ? 14 + expX : Math.max(14, expX || 14);
+    const maxY = expY > 0 && expY <= 10 ? 14 + expY : Math.max(14, expY || 14);
+    const zoneRect = (zoneId: number) => {
+        if (zoneId === 101) return { minX: 3, maxX: 5, minY: 5, maxY };
+        if (zoneId === 102) return { minX: 7, maxX, minY: 3, maxY };
+        if (zoneId === 103) return { minX: 6, maxX: 6, minY: 3, maxY };
+        if (zoneId === 107) return { minX: 3, maxX: 5, minY: 3, maxY: 4 };
+        return { minX: 3, maxX, minY: 3, maxY };
+    };
 
     // 把此前占住门口格的桌椅迁到同区空闲位置，保留朝向与皮肤。
     const placedTables = placedFurnitures.filter((f: any) => cfg.getRestaurantFurniture(toNum(f?.item_id))?.furniture_type === '桌椅');
+    const moveZone = zoneRect(AUTO_PLACE_DOORWAY_ZONE_ID);
     const moveCandidates: Array<{ x: number; y: number }> = [];
-    if (useFloorCells) {
-        for (const cell of [...floorCells].sort((a, b) => (a.y - b.y) || (a.x - b.x))) moveCandidates.push(cell);
-    } else {
-        for (let y = 2; y < maxY; y++) for (let x = 2; x < maxX; x++) moveCandidates.push({ x, y });
+    for (let y = moveZone.minY; y <= moveZone.maxY; y++) {
+        for (let x = moveZone.minX; x <= moveZone.maxX; x++) moveCandidates.push({ x, y });
     }
+    moveCandidates.sort((a, b) => (a.y - b.y) || (a.x - b.x));
     const moved: any[] = [];
     for (const table of placedTables) {
         const placement = table?.placement;
         if (!placement) continue;
         const tableZone = toNum(placement.zone_id) || AUTO_PLACE_DOORWAY_ZONE_ID;
         if (tableZone !== AUTO_PLACE_DOORWAY_ZONE_ID) continue;
-        const meta = cfg.getRestaurantFurniture(toNum(table.item_id));
-        const w = toNum(meta?.grid_size?.width) || 1;
-        const h = toNum(meta?.grid_size?.height) || 2;
+        const tableDirection = toNum(placement.direction) || 2;
+        const tfp = footprintOf(toNum(table.item_id), tableDirection);
         const oldX = toNum(placement.position_x);
         const oldY = toNum(placement.position_y);
-        if (!overlapsBlocked(oldX, oldY, w, h)) continue;
-        const tableDirection = toNum(placement.direction) || 2;
+        if (!overlapsBlocked(oldX, oldY, tfp.w, tfp.h)) continue;
+        const zone = zoneRect(tableZone);
         let chosen: any = null;
         let attempts = 0;
         for (const pos of moveCandidates) {
             if (chosen || attempts >= 24) break;
-            if (overlapsBlocked(pos.x, pos.y, w, h)) continue;
+            if (pos.x + tfp.w - 1 > zone.maxX || pos.y + tfp.h - 1 > zone.maxY) continue;
+            if (overlapsBlocked(pos.x, pos.y, tfp.w, tfp.h)) continue;
             let fits = true;
-            for (let dx = 0; dx < w && fits; dx++) {
-                for (let dy = 0; dy < h && fits; dy++) {
+            for (let dx = 0; dx < tfp.w && fits; dx++) {
+                for (let dy = 0; dy < tfp.h && fits; dy++) {
                     const key = `${pos.x + dx},${pos.y + dy}`;
                     if (occupied.has(key)) fits = false;
-                    if (useFloorCells && !floorCellSet.has(key)) fits = false;
                 }
             }
             if (!fits) continue;
@@ -194,7 +247,7 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
             try {
                 await rpc('previewSaveLayout', { layout_id: layoutId, change: { updated: [...moved, candidate] } });
                 chosen = candidate;
-                markOccupied(pos.x, pos.y, w, h);
+                markOccupied(pos.x, pos.y, tfp.w, tfp.h);
             } catch {}
         }
         if (chosen) moved.push(chosen);
@@ -209,6 +262,7 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
         const template = placedOfType[0];
         const zoneId = toNum(template?.placement?.zone_id) || FALLBACK_ZONE[type] || 0;
         if (!zoneId) continue;
+        const zb = zoneRect(zoneId);
         const direction = toNum(template?.placement?.direction) || (type === '桌椅' ? 2 : 1);
         const limit = limitByType(typeIdByName[type] || 0);
         if (limit > 0 && placedOfType.length >= limit) continue;
@@ -217,7 +271,7 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
         const candidates: Array<{ x: number; y: number }> = [];
         const candidateKeys = new Set<string>();
         const pushCandidate = (x: number, y: number) => {
-            if (x < 1 || y < 1 || x >= maxX || y >= maxY) return;
+            if (x < zb.minX || y < zb.minY || x > zb.maxX || y > zb.maxY) return;
             const key = `${x},${y}`;
             if (candidateKeys.has(key)) return;
             candidateKeys.add(key);
@@ -235,30 +289,25 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
                 }
             }
         }
-        if (useFloorCells) {
-            const sorted = [...floorCells].sort((a, b) => (a.y - b.y) || (a.x - b.x));
-            for (const cell of sorted) pushCandidate(cell.x, cell.y);
-        } else {
-            for (let y = 2; y < maxY; y++) for (let x = 2; x < maxX; x++) pushCandidate(x, y);
+        for (let y = zb.minY; y <= zb.maxY; y++) {
+            for (let x = zb.minX; x <= zb.maxX; x++) pushCandidate(x, y);
         }
 
         const tableBlockedZone = type === '桌椅' && zoneId === AUTO_PLACE_DOORWAY_ZONE_ID;
         for (let idx = 0; idx < maxPlace; idx++) {
             const furniture = idleOfType[idx];
-            const meta = cfg.getRestaurantFurniture(toNum(furniture.item_id));
-            const w = toNum(meta?.grid_size?.width) || 1;
-            const h = toNum(meta?.grid_size?.height) || 1;
+            const fp = footprintOf(toNum(furniture.item_id), direction);
             let chosen: any = null;
             let attempts = 0;
             for (const pos of candidates) {
-                if (attempts >= 10 || chosen) break;
+                if (attempts >= 12 || chosen) break;
+                if (pos.x + fp.w - 1 > zb.maxX || pos.y + fp.h - 1 > zb.maxY) continue;
+                if (tableBlockedZone && overlapsBlocked(pos.x, pos.y, fp.w, fp.h)) continue;
                 let fits = true;
-                for (let dx = 0; dx < w && fits; dx++) {
-                    for (let dy = 0; dy < h && fits; dy++) {
+                for (let dx = 0; dx < fp.w && fits; dx++) {
+                    for (let dy = 0; dy < fp.h && fits; dy++) {
                         const key = `${pos.x + dx},${pos.y + dy}`;
                         if (occupied.has(key)) { fits = false; break; }
-                        if (useFloorCells && !floorCellSet.has(key)) { fits = false; break; }
-                        if (tableBlockedZone && blockedCells.has(key)) { fits = false; break; }
                     }
                 }
                 if (!fits) continue;
@@ -279,7 +328,7 @@ async function autoPlaceTables(): Promise<{ placedCount: number; movedCount?: nu
                         { expectedErrorCodes: [1054405, 1054406, 1054407, 1054408] },
                     );
                     chosen = candidate;
-                    markOccupied(pos.x, pos.y, w, h);
+                    markOccupied(pos.x, pos.y, fp.w, fp.h);
                 } catch (error: any) {
                     lastPreviewError = String(error?.message || error || '');
                     if (/1020002|网络繁忙/.test(lastPreviewError)) throw error;
@@ -355,7 +404,22 @@ async function execute(action: string, input: any = {}): Promise<any> {
         case 'trialRecipe': return rpc('trialRecipe', { dish_id: toNum(data.dishId ?? data.dish_id), ingredient_ids: (data.ingredientIds || data.ingredient_ids || []).map(toNum) }, true);
         case 'revealRecipe': return rpc('revealRecipe', { dish_id: toNum(data.dishId ?? data.dish_id) }, true);
         case 'replaceDish': return rpc('replaceDish', { slot_id: toNum(data.slotId ?? data.slot_id), dish_id: toNum(data.dishId ?? data.dish_id) }, true);
-        case 'recycleDish': return rpc('recycleDish', { slot_id: toNum(data.slotId ?? data.slot_id), dish_id: toNum(data.dishId ?? data.dish_id), count: toNum(data.count) }, true);
+        case 'recycleDish': {
+            const slotId = toNum(data.slotId ?? data.slot_id);
+            const dishId = toNum(data.dishId ?? data.dish_id);
+            const count = toNum(data.count);
+            if (slotId <= 0 || dishId <= 0 || count <= 0) {
+                throw Object.assign(new Error('回收参数无效：需要有效的槽位、菜品与数量'), { code: 'INVALID_CONFIG' });
+            }
+            // 免费起始菜（buy_price / recycle_price 为 0）服务端 RecycleDish 会返回 1000020 请求参数错误；
+            // 这类菜直接 ReplaceDish 换掉即可，无需回收。
+            const dish = cfg.getRestaurantDish(dishId);
+            const recycleCoin = cfg.parseRestaurantCosts(dish?.recycle_price).find((row: any) => toNum(row?.id) === 1034);
+            if (!recycleCoin || toNum(recycleCoin.count) <= 0) {
+                throw Object.assign(new Error('该菜品回收价为 0，无需回收，可直接换菜'), { code: 'RECYCLE_NOT_AVAILABLE' });
+            }
+            return rpc('recycleDish', { slot_id: slotId, dish_id: dishId, count }, true);
+        }
         case 'expandLayout': return rpc('expandLayout', { x_cells: toNum(data.xCells ?? data.x_cells), y_cells: toNum(data.yCells ?? data.y_cells) }, true);
         case 'upgradeFurniture': return rpc('upgradeFurniture', { instance_id: toNum(data.instanceId ?? data.instance_id) }, true);
         case 'switchLayout': return rpc('switchLayout', { layout_id: toNum(data.layoutId ?? data.layout_id) }, true);
@@ -363,31 +427,22 @@ async function execute(action: string, input: any = {}): Promise<any> {
         case 'renameLayout': return rpc('renameLayout', { layout_id: toNum(data.layoutId ?? data.layout_id), name: String(data.name || '') }, true);
         case 'saveLayout': {
             const layoutId = toNum(data.layoutId ?? data.layout_id) || 1;
-            const rawChange = data.change || {};
-            const change = {
-                added: Array.isArray(rawChange.added) ? rawChange.added : [],
-                updated: Array.isArray(rawChange.updated) ? rawChange.updated : [],
-                removed_instance_ids: Array.isArray(rawChange.removed_instance_ids)
-                    ? rawChange.removed_instance_ids.map(toNum).filter(Boolean)
-                    : [],
-                covers: Array.isArray(rawChange.covers) ? rawChange.covers : [],
-            };
+            const change = normalizeLayoutChangePayload(data.change);
             if (data.skipPreview !== true) {
-                await rpc('previewSaveLayout', { layout_id: layoutId, change });
+                const previewReply = await rpc('previewSaveLayout', { layout_id: layoutId, change });
+                const diamondCost = sumDiamondCost(previewReply?.costs);
+                if (diamondCost > 0 && data.allowDiamond !== true) {
+                    throw Object.assign(
+                        new Error(`本次保存布局将消耗钻石 ×${diamondCost}，请先预览确认后再保存`),
+                        { code: 'LAYOUT_DIAMOND_PROTECTED', diamondCost },
+                    );
+                }
             }
             return rpc('saveLayout', { layout_id: layoutId, change, name: String(data.name || '') }, true);
         }
         case 'previewSaveLayout': {
             const layoutId = toNum(data.layoutId ?? data.layout_id) || 1;
-            const rawChange = data.change || {};
-            const change = {
-                added: Array.isArray(rawChange.added) ? rawChange.added : [],
-                updated: Array.isArray(rawChange.updated) ? rawChange.updated : [],
-                removed_instance_ids: Array.isArray(rawChange.removed_instance_ids)
-                    ? rawChange.removed_instance_ids.map(toNum).filter(Boolean)
-                    : [],
-                covers: Array.isArray(rawChange.covers) ? rawChange.covers : [],
-            };
+            const change = normalizeLayoutChangePayload(data.change);
             return rpc('previewSaveLayout', { layout_id: layoutId, change });
         }
         case 'getLayoutSet': return rpc('getLayoutSet');
@@ -709,4 +764,4 @@ async function manual(action: string, input: any = {}): Promise<any> {
     return plain;
 }
 
-module.exports = { execute, executeActivity, manual, toPlainMessage, normalizeRestaurantRewards };
+module.exports = { execute, executeActivity, manual, toPlainMessage, normalizeRestaurantRewards, normalizeLayoutChangePayload };

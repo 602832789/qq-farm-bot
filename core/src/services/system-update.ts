@@ -113,14 +113,23 @@ const RELEASE_FETCH_TIMEOUT_MS = 5000;
 
 function normalizeSemverTag(value: unknown): string {
     const raw = String(value || '').trim();
-    const match = raw.match(/^v?(\d+\.\d+\.\d+)$/i);
-    return match ? `v${match[1]}` : '';
+    // 现行版本号为两段式 x.xx（如 3.86）；同时兼容历史三段式版本号（如 3.85.19）
+    const match = raw.match(/^v?(\d+)\.(\d+)(?:\.(\d+))?$/i);
+    if (!match) return '';
+    return match[3] === undefined ? `v${match[1]}.${match[2]}` : `v${match[1]}.${match[2]}.${match[3]}`;
 }
 
 function compareSemver(a: string, b: string): number {
-    const na = normalizeSemverTag(a).slice(1).split('.').map(Number);
-    const nb = normalizeSemverTag(b).slice(1).split('.').map(Number);
-    if (na.length !== 3 || nb.length !== 3 || na.some(Number.isNaN) || nb.some(Number.isNaN)) return 0;
+    const parse = (value: string): number[] | null => {
+        const tag = normalizeSemverTag(value);
+        if (!tag) return null;
+        const parts = tag.slice(1).split('.').map(Number);
+        while (parts.length < 3) parts.push(0);
+        return parts;
+    };
+    const na = parse(a);
+    const nb = parse(b);
+    if (!na || !nb || na.some(Number.isNaN) || nb.some(Number.isNaN)) return 0;
     for (let i = 0; i < 3; i++) {
         if (na[i] !== nb[i]) return na[i] > nb[i] ? 1 : -1;
     }
