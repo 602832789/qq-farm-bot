@@ -512,29 +512,60 @@ async function buildShelfContext(restaurant: any): Promise<ShelfContext | null> 
 }
 
 /**
+ * 读取某个槽位当前真实剩余库存，用于发回收 RPC 前校准 count。
+ * 自动上菜/结账（autoOrders）会消耗槽内库存，本轮开头快照的 remaining 可能已过期；
+ * 用过期的较大 count 调 recycleDish 会触发 1000020 请求参数错误。
+ */
+async function fetchSlotRemaining(slotId: number): Promise<number | null> {
+    try {
+        const reply: any = await execute('getRestaurant');
+        const slots = reply?.restaurant?.dish_slots || {};
+        const rows = [
+            ...(Array.isArray(slots.main_slot) ? slots.main_slot : []),
+            ...(Array.isArray(slots.side_slot) ? slots.side_slot : []),
+        ];
+        for (const row of rows) {
+            if (toNum(row?.slot_id) === slotId) return toNum(row?.remaining);
+        }
+    } catch { /* 刷新失败时沿用调用方传入的快照值 */ }
+    return null;
+}
+
+/**
  * 回收某个待换菜槽位的剩余库存：按回收价（与进货价一致，等于原价退款）退回后再上架新菜。
  * 返回 false 表示本轮放弃这个槽位（接口未开放 / 繁忙 / 报错），不继续提交换菜。
  */
 async function recycleSlotStock(plan: ShelfPlan, remaining: number, delayMs: number): Promise<boolean> {
     const fromName = cfg.getRestaurantDish(plan.fromDishId)?.name || String(plan.fromDishId);
-    try {
-        await waitOwnDelay(delayMs);
-        const reply: any = await execute('recycleDish', { slotId: plan.slotId, dishId: plan.fromDishId, count: remaining });
-        const refund = normalizeRestaurantRewards(reply?.refund);
-        if (refund.length) {
-            const { recordAccountReceipt } = require('../account-ledger');
-            recordAccountReceipt('餐厅 · 回收菜品', refund.map((item: any) => ({ id: item.id, count: String(item.count) })));
+    const fresh = await fetchSlotRemaining(plan.slotId);
+    let count = fresh === null ? remaining : Math.min(remaining, fresh);
+    if (count <= 0) return true; // 已被顾客买完，无需回收，可直接换菜
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            await waitOwnDelay(delayMs);
+            const reply: any = await execute('recycleDish', { slotId: plan.slotId, dishId: plan.fromDishId, count });
+            const refund = normalizeRestaurantRewards(reply?.refund);
+            if (refund.length) {
+                const { recordAccountReceipt } = require('../account-ledger');
+                recordAccountReceipt('餐厅 · 回收菜品', refund.map((item: any) => ({ id: item.id, count: String(item.count) })));
+            }
+            const refundText = refund.map((item: any) => `${item.name} ×${item.count}`).join('、');
+            log('餐厅', `自动回收：槽${plan.slotId} ${fromName} ×${count}${refundText ? ` → ${refundText}` : ''}`, {
+                module: 'restaurant', event: 'restaurant_auto_recycle', result: 'ok', slotId: plan.slotId, dishId: plan.fromDishId, count,
+            });
+            return true;
+        } catch (error) {
+            if (isBusyError(error)) { noteBusy('回收菜品'); return false; }
+            // 刷新与 RPC 之间库存可能再次被消费；按最新 remaining 降额重试一次
+            if (attempt === 0 && String(error?.code || error?.message || '').includes('1000020')) {
+                const latest = await fetchSlotRemaining(plan.slotId);
+                if (latest !== null && latest > 0 && latest < count) { count = latest; continue; }
+            }
+            noteError('回收菜品', error);
+            return false;
         }
-        const refundText = refund.map((item: any) => `${item.name} ×${item.count}`).join('、');
-        log('餐厅', `自动回收：槽${plan.slotId} ${fromName} ×${remaining}${refundText ? ` → ${refundText}` : ''}`, {
-            module: 'restaurant', event: 'restaurant_auto_recycle', result: 'ok', slotId: plan.slotId, dishId: plan.fromDishId, count: remaining,
-        });
-        return true;
-    } catch (error) {
-        if (isBusyError(error)) { noteBusy('回收菜品'); return false; }
-        noteError('回收菜品', error);
-        return false;
     }
+    return false;
 }
 
 /**
